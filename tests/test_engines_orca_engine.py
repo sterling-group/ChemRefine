@@ -2,23 +2,37 @@
 
 from __future__ import annotations
 
-import logging
+import re
 import shutil
 from collections.abc import Collection
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+import synthetic
 from ase import Atoms
 
 from chemrefine import cache, lifecycle, slurm
 from chemrefine.config import StepConfig
 from chemrefine.engines import _execution as submit
-from chemrefine.engines.api import NmsCapableEngine, get_engine
+from chemrefine.engines.api import (
+    NmsCapableEngine,
+    get_engine,
+    operation_notice,
+    preflight_steps,
+    resolve_operation,
+)
 from chemrefine.errors import ConfigError
-from chemrefine.ids import step_template_path
+from chemrefine.ids import require_template, step_template_path
 from chemrefine.slurm import dispatch
-from chemrefine.state import JobBatch, PipelineState, StepContext, StepInputs, Structure
+from chemrefine.state import (
+    FailureKind,
+    JobBatch,
+    PipelineState,
+    StepContext,
+    StepInputs,
+    Structure,
+)
 
 FIXTURE = Path(__file__).parent / "data" / "engines" / "orca" / "dft" / "step1_0.out"
 
@@ -32,26 +46,30 @@ def _ctx(
     tmp_path: Path,
     structures: tuple[Structure, ...],
     step_cfg: StepConfig | None = None,
+    template: str = "! B3LYP def2-SVP\n%pal\n  nprocs 2\nend\n",
 ) -> StepContext:
-    """Build a StepContext with a usable template + SLURM header on disk."""
+    """Build a StepContext with a usable template + SLURM header on disk.
+
+    The operation is resolved as the run resolves it, from the step and this template.
+    """
     template_dir = tmp_path / "templates"
     template_dir.mkdir(parents=True, exist_ok=True)
-    (template_dir / "step1.inp").write_text(
-        "! B3LYP def2-SVP\n%pal\n  nprocs 2\nend\n", encoding="utf-8"
-    )
+    (template_dir / "step1.inp").write_text(template, encoding="utf-8")
     (template_dir / "cpu.slurm.header").write_text(
         "#!/bin/bash\n#SBATCH --partition=normal\n#SBATCH --time=24:00:00\nmodule load orca/6.0\n",
         encoding="utf-8",
     )
     step_cfg = step_cfg or StepConfig(step=1, engine="orca", operation="opt_sp")
     step_dir = tmp_path / "outputs" / step_cfg.dir_name()
+    template_path = step_template_path(
+        template_dir, step_cfg.step, template=step_cfg.template, suffix="inp"
+    )
     return StepContext(
         step_cfg=step_cfg,
         step_dir=step_dir,
         template_dir=template_dir,
-        template=step_template_path(
-            template_dir, step_cfg.step, template=step_cfg.template, suffix="inp"
-        ),
+        template=template_path,
+        operation=resolve_operation(get_engine("orca"), step_cfg, template_path),
         scratch_dir=tmp_path / "scratch",
         prev_state=PipelineState(structures=structures),
         charge=0,
@@ -103,6 +121,7 @@ def test_prepare_input_contains_charge_and_multiplicity(tmp_path: Path):
         step_dir=ctx.step_dir,
         template_dir=ctx.template_dir,
         template=ctx.template,
+        operation=ctx.operation,
         scratch_dir=ctx.scratch_dir,
         prev_state=ctx.prev_state,
         charge=-2,
@@ -156,8 +175,19 @@ def test_prepare_missing_template_raises(tmp_path: Path):
     ctx = _ctx(tmp_path, structures=(_seed_structure(),))
     # Delete the template after _ctx wrote it.
     (ctx.template_dir / "step1.inp").unlink()
-    with pytest.raises(ConfigError):
+    with pytest.raises(ConfigError, match="ORCA template not found"):
         engine.prepare(ctx)
+
+
+def test_a_template_that_is_not_utf8_is_refused_by_every_reader(tmp_path: Path):
+    """The inputs and the PAL count read the template through one reader, on one rule."""
+    engine = get_engine("orca")
+    ctx = _ctx(tmp_path, structures=(_seed_structure(),))
+    (ctx.template_dir / "step1.inp").write_bytes("! B3LYP\n# Grüße\n".encode("latin-1"))
+    with pytest.raises(ConfigError, match=r"ORCA template .* is not UTF-8 text"):
+        engine.prepare(ctx)
+    with pytest.raises(ConfigError, match=r"ORCA template .* is not UTF-8 text"):
+        engine.pal(ctx)
 
 
 def test_prepare_uses_step_specific_template_when_given(tmp_path: Path):
@@ -205,6 +235,23 @@ def test_submit_script_contains_orca_executable_invocation(_submit, _finished_jo
     # ORCA's output_globs ClassVar flows through chemrefine.engines._execution.run_batch.
     assert "*.gbw" in script_text
     assert "*.hess" in script_text
+
+
+@patch.object(slurm, "finished_jobs", side_effect=lambda ids, **_: set(ids))
+@patch.object(slurm, "submit", return_value="9001")
+def test_the_runlog_says_what_the_step_ran_as(_submit, _finished_jobs, tmp_path: Path):
+    """An omitted ``operation:`` is recorded as the one the template infers, not as blank."""
+    engine = get_engine("orca")
+    ctx = _ctx(
+        tmp_path,
+        structures=(_seed_structure(),),
+        step_cfg=StepConfig(step=1, engine="orca"),
+        template="! GOAT XTB\n%pal\n  nprocs 2\nend\n",
+    )
+    inputs = engine.prepare(ctx)
+    engine.submit(inputs, ctx)
+    script_text = inputs.files[0][0].with_suffix(".slurm").read_text(encoding="utf-8")
+    assert "\n  operation=goat\n" in script_text
 
 
 def test_the_restart_and_readable_property_files_are_copied_back():
@@ -358,97 +405,81 @@ def test_parse_unknown_operation_raises(tmp_path: Path):
 
 
 def test_an_inferred_operation_without_a_reader_still_runs_and_reads_the_final_structure(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """A reaction path runs today, read as its final structure with a warning; it fans out
-    once the dispatch has a reader for ``irc`` — with no edit to the engine.
+    """A reaction path runs today, read as its final structure, and the run says so once
+    when it starts; it fans out once the dispatch has a reader for ``irc`` — with no edit
+    to the engine.
 
     A run kind is never refused for want of a reader: the template names a feature the
-    program has, and the step has to run. The inferred ``operation`` used to fall through
-    to ``sp`` for every run kind the inspector did not know, so nothing said the output was
-    a path; now the word is inferred, the log says the final structure is all that was
-    read, and the same step fans out the day the reader joins the dispatch. An explicit
-    ``operation:`` is still held to the readers' vocabulary.
+    program has, and the step has to run. The word is inferred, the notice the run's t=0
+    walk logs says the final structure is all that will be read, and the same step fans out
+    the day the reader joins the dispatch. An explicit ``operation:`` is still held to the
+    readers' vocabulary.
     """
     from chemrefine.engines.orca.output import coordinator
 
     engine = get_engine("orca")
     inferred = StepConfig(step=1, engine="orca")
-    ctx = _ctx(tmp_path, structures=(_seed_structure(),), step_cfg=inferred)
-    assert ctx.template is not None
-    ctx.template.write_text("! B3LYP def2-SVP IRC\n%pal\n  nprocs 2\nend\n", encoding="utf-8")
+    ctx = _ctx(
+        tmp_path,
+        structures=(_seed_structure(),),
+        step_cfg=inferred,
+        template="! B3LYP def2-SVP IRC\n%pal\n  nprocs 2\nend\n",
+    )
+    assert ctx.operation == "irc" and ctx.template is not None
     inputs = engine.prepare(ctx)  # not refused
     out = inputs.files[0][1]
     shutil.copy(FIXTURE, out)
 
-    with caplog.at_level(logging.WARNING, logger="chemrefine.engines.orca.engine"):
-        parsed = engine.parse_one(out, "0", ctx)
+    parsed = engine.parse_one(out, "0", ctx)
     assert len(parsed) == 1 and parsed[0].positions.shape == (77, 3)
-    assert "'irc'" in caplog.text and "final structure" in caplog.text
+    template = require_template(ctx.template, label="ORCA")
+    notice = operation_notice(engine, inferred, template)
+    assert notice is not None and "'irc'" in notice and "final structure" in notice
 
     explicit = StepConfig(step=1, engine="orca", operation="irc")
-    with pytest.raises(ConfigError, match="irc"):  # explicit: held to the vocabulary
-        engine.check_step(explicit, charge=0, multiplicity=1)
+    with pytest.raises(ConfigError, match=re.escape("unknown operation 'irc' for engine 'orca'")):
+        preflight_steps([explicit], charge=0, multiplicity=1)  # explicit: held to the vocabulary
 
-    caplog.clear()
     monkeypatch.setattr(coordinator, "_DFT_OPERATIONS", coordinator._DFT_OPERATIONS | {"irc"})
-    monkeypatch.setattr(
-        coordinator, "TEXT_BASED_OPERATIONS", coordinator.TEXT_BASED_OPERATIONS | {"irc"}
+    monkeypatch.setattr(type(engine), "operations", (*engine.operations, "irc"))
+    assert len(engine.parse_one(out, "0", ctx)) == 1
+    assert operation_notice(engine, inferred, template) is None
+
+
+# ---------------------------------------------------------------------------
+# The t=0 walk holds an explicit operation to what ORCA reads
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "operation",
+    ["docker", "freq", "goat", "opt_sp", "pes", "solvator", "sp", None, "OPT+SP", "GOAT"],
+)
+def test_the_preflight_walk_passes_every_operation_orca_reads(operation: str | None):
+    """The vocabulary in any spelling the config folds, and an omitted one to infer."""
+    preflight_steps(
+        [StepConfig(step=1, engine="orca", operation=operation)], charge=0, multiplicity=1
     )
-    with caplog.at_level(logging.WARNING, logger="chemrefine.engines.orca.engine"):
-        assert len(engine.parse_one(out, "0", ctx)) == 1
-    assert "final structure" not in caplog.text
 
 
-# ---------------------------------------------------------------------------
-# check_step — the parser's operation refusal, before any job is paid for
-# ---------------------------------------------------------------------------
-
-
-def test_check_step_refuses_an_operation_the_parser_cannot_dispatch():
-    """A typo'd ``operation:`` must be refused from the config alone, naming the vocabulary.
+@pytest.mark.parametrize("operation", ["opt-sp", "dft"])
+def test_the_preflight_walk_refuses_an_operation_orca_does_not_read(operation: str):
+    """A typo'd ``operation:`` is refused from the config alone, naming the vocabulary.
 
     Unchecked, it is first refused by the *parser* — after every job in the step has run
     at full cost — and because the operation is part of every row key, correcting the typo
-    re-keys the rows so no recovery command adopts the paid outputs. The refusal has to
-    fire where the other config-decidable ones do: at preflight, and in ``validate``.
+    re-keys the rows so no recovery command adopts the paid outputs. ``dft`` was never in
+    ORCA's vocabulary, and is refused like any other unknown name.
     """
-    engine = get_engine("orca")
-    with pytest.raises(ConfigError, match="opt-sp") as excinfo:
-        engine.check_step(
-            StepConfig(step=1, engine="orca", operation="opt-sp"), charge=0, multiplicity=1
-        )
-    assert "opt_sp" in str(excinfo.value), "the vocabulary the parser dispatches is named"
-
-
-def test_check_step_accepts_everything_the_parser_dispatches():
-    """The accepted set is the parser's own — offered names, the legacy ``dft``, any case.
-
-    ``GOAT`` covers the normalisation branch: the legacy YAML rewriter lowercases an
-    operation, but a :class:`StepConfig` built directly (tests, the GUI's form state)
-    arrives unrewritten, and the parser normalises at dispatch — so the check must too.
-    ``None`` is the inferred-from-template case and is not this check's business.
-    """
-    from chemrefine.engines.orca.output import known_operations
-
-    engine = get_engine("orca")
-    for operation in (*sorted(known_operations()), "dft", "GOAT", None):
-        engine.check_step(
-            StepConfig(step=1, engine="orca", operation=operation), charge=0, multiplicity=1
-        )
-
-
-def test_the_operation_refusal_fires_at_the_runs_preflight_walk():
-    """The same refusal at t=0 — before any upstream step is paid for.
-
-    The hook rides :class:`~chemrefine.engines.api.PreflightChecking`, so
-    ``pipeline.run``'s walk and ``chemrefine validate`` both make it; this holds the walk.
-    """
-    from chemrefine.engines.api import preflight_steps
-
-    step_cfg = StepConfig(step=2, engine="orca", operation="opt-sp")
-    with pytest.raises(ConfigError, match="opt-sp"):
+    step_cfg = StepConfig(step=2, engine="orca", operation=operation)
+    with pytest.raises(ConfigError) as excinfo:
         preflight_steps([step_cfg], charge=0, multiplicity=1)
+    assert str(excinfo.value) == (
+        f"step 2: unknown operation {operation!r} for engine 'orca', which reads docker, "
+        f"freq, goat, opt_sp, pes, solvator, sp. Correct it, or omit `operation:`."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -467,33 +498,55 @@ def test_parse_without_operation_infers_parser_from_template(tmp_path: Path):
     inputs = engine.prepare(ctx)
     shutil.copy(FIXTURE, inputs.files[0][1])
     # The default template (`! B3LYP def2-SVP`, no Opt) inspects to sp → parse_dft.
-    assert engine._resolve_operation(ctx) == "sp"
+    assert ctx.operation == "sp"
     results = engine.parse(inputs, ctx)
     assert results.structures[0].energy_hartree == pytest.approx(-6044.555726221861)
 
 
-def test_effective_operation_explicit_wins_over_template(tmp_path: Path):
-    """An explicit ``operation`` overrides what the template would imply."""
+def test_outputs_are_read_as_the_operation_the_step_resolved(tmp_path: Path):
+    """A template edited while its step runs does not change how the step's outputs are read:
+    each is read as the operation its row was keyed by."""
     engine = get_engine("orca")
     ctx = _ctx(
-        tmp_path / "explicit",
-        structures=(_seed_structure(),),
-        step_cfg=StepConfig(step=1, engine="orca", operation="opt_sp"),
+        tmp_path, structures=(_seed_structure(),), step_cfg=StepConfig(step=1, engine="orca")
     )
-    (ctx.template_dir / "step1.inp").write_text("! GOAT XTB\n", encoding="utf-8")
-    assert engine._resolve_operation(ctx) == "opt_sp"
+    assert ctx.operation == "sp" and ctx.template is not None
+    inputs = engine.prepare(ctx)
+    shutil.copy(FIXTURE, inputs.files[0][1])
+    ctx.template.write_text("! GOAT XTB\n", encoding="utf-8")
+    [parsed] = engine.parse_one(inputs.files[0][1], "0", ctx)
+    assert parsed.energy_hartree == pytest.approx(-6044.555726221861)
 
 
-def test_effective_operation_falls_back_to_inspection(tmp_path: Path):
-    """Without ``operation``, the template's keywords decide the run type."""
+@pytest.mark.parametrize(
+    ("declared", "template", "said"),
+    [
+        ("opt_sp", "! GOAT XTB\n", "'goat' run"),
+        ("goat", "! B3LYP def2-SVP Opt\n", "'opt_sp' run"),
+        ("pes", "! XTB Opt\n%geom Scan B 0 1 = 1.0, 2.0, 5 end end\n", None),
+        ("sp", "! B3LYP def2-SVP Opt Freq\n", None),
+        ("goat", "! GOAT-EXPLORE XTB\n", None),
+        ("opt_sp", "! B3LYP def2-SVP IRC\n", None),
+    ],
+    ids=["one-off-an-ensemble", "an-ensemble-off-one", "pes", "final-structure", "goat", "irc"],
+)
+def test_a_declared_operation_is_said_only_when_it_reads_unlike_the_template(
+    tmp_path: Path, declared: str, template: str, said: str | None
+):
+    """The run reads the outputs as declared either way; it says so only when that is not
+    how the template's run would be read."""
     engine = get_engine("orca")
     ctx = _ctx(
-        tmp_path / "infer",
+        tmp_path,
         structures=(_seed_structure(),),
-        step_cfg=StepConfig(step=1, engine="orca"),  # operation omitted
+        step_cfg=StepConfig(step=1, engine="orca", operation=declared),
+        template=template,
     )
-    (ctx.template_dir / "step1.inp").write_text("! GOAT XTB\n", encoding="utf-8")
-    assert engine._resolve_operation(ctx) == "goat"
+    notice = operation_notice(engine, ctx.step_cfg, require_template(ctx.template, label="ORCA"))
+    if said is None:
+        assert notice is None
+    else:
+        assert notice is not None and said in notice and "omit `operation:`" in notice
 
 
 def test_template_digest_tracks_template_contents(tmp_path: Path):
@@ -567,6 +620,67 @@ def test_crashed_goat_job_is_ledgered_not_silently_accepted(tmp_path: Path):
     successes, failures = lifecycle.parse_with_failures(get_engine("orca"), inputs, ctx)
     assert successes == []
     assert [(f.sid, f.reason) for f in failures] == [("0", "did not terminate normally")]
+
+
+_DIED = synthetic.ORCA_ERROR_TERMINATION_OUT
+_FINISHED = "                             ****ORCA TERMINATED NORMALLY****\n"
+
+
+@pytest.mark.parametrize(
+    ("operation", "out_text", "sidecar", "kind", "named"),
+    [
+        # A single-structure output that died: named, and its `.err` quoted.
+        ("opt_sp", _DIED, None, FailureKind.NOT_TERMINATED_NORMALLY, "0/step1_0.out"),
+        # A scan that died before a point converged reads the same way as any other run
+        # that died — it is read through the same route as every declared operation.
+        ("pes", _DIED, None, FailureKind.NOT_TERMINATED_NORMALLY, "0/step1_0.out"),
+        # A sidecar is named by its own file, beside the output, under the same step.
+        (
+            "goat",
+            _FINISHED,
+            "step1_0.finalensemble.xyz",
+            FailureKind.UNPARSEABLE,
+            "0/step1_0.finalensemble.xyz",
+        ),
+    ],
+)
+def test_a_failure_reason_names_its_output_relative_to_its_step(
+    tmp_path: Path,
+    operation: str,
+    out_text: str,
+    sidecar: str | None,
+    kind: FailureKind,
+    named: str,
+):
+    """The ledgered reason must still point at the file after the tree is copied or moved.
+
+    Spelled absolute, it named the directory the step ran in — a cluster's scratch, another
+    machine's home — so a tree copied off the cluster reported locations that are not there.
+    The `.err` is still read from where it lies, and quoted.
+    """
+    ctx = _ctx(
+        tmp_path,
+        (_seed_structure("0"),),
+        StepConfig(step=1, engine="orca", operation=operation),
+    )
+    job_dir = ctx.step_dir / "0"
+    job_dir.mkdir(parents=True)
+    out = job_dir / "step1_0.out"
+    out.write_text(out_text, encoding="utf-8")
+    out.with_suffix(".err").write_text(synthetic.ORCA_ERROR_TERMINATION_ERR, encoding="utf-8")
+    if sidecar is not None:
+        (job_dir / sidecar).write_text("no frames here\n", encoding="utf-8")
+
+    _, failures = lifecycle.parse_with_failures(
+        get_engine("orca"), StepInputs(files=((job_dir / "step1_0.inp", out, "0"),)), ctx
+    )
+
+    [failure] = failures
+    assert failure.kind is kind
+    assert f" {named}" in failure.detail
+    assert str(tmp_path) not in failure.detail
+    if kind is FailureKind.NOT_TERMINATED_NORMALLY:
+        assert "step1_0.err ends: sh: 1: /opt/orca/orca_startup: not found" in failure.detail
 
 
 # ---------------------------------------------------------------------------

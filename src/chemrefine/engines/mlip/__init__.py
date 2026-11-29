@@ -1,14 +1,13 @@
 """MLIP engine — importing this module registers ``mlip``, ``mlip-extopt``, ``mlip-train``.
 
-Legacy ``mlff`` / ``mlff-extopt`` / ``mlff-train`` engine keys (and other v1.3.1
-spellings) are rewritten to these canonical names by the config normalizer
-(:func:`chemrefine.config_legacy.normalize`) — the single place that knows the
-old vocabulary — so existing YAML keeps working.
+v1.3.1's spellings of these engines are rewritten to their canonical names by the
+config normalizer (:func:`chemrefine.config_legacy.normalize`), the single place that
+knows the old vocabulary.
 
 Engines shipped in this package:
 
 * ``MlipEngine`` (``"mlip"``) — in-process MLIP inference, no ORCA, for fast
-  pre-screening. The model loads once per pipeline run.
+  pre-screening. Each structure is its own job: one process that loads the model.
 * ``MlipExtOptEngine`` (``"mlip-extopt"``) — drives ORCA's external optimizer
   protocol with an MLIP gradient server. The HTTP / backend-server plumbing
   lives in :mod:`chemrefine.engines._backend_server`; only the per-call

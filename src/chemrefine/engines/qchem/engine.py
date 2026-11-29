@@ -5,33 +5,32 @@ write the ``.in`` (:mod:`chemrefine.engines.qchem.input`), give the run command,
 ``.out`` (:mod:`chemrefine.engines.qchem.output`) — while the shared base handles
 ``prepare`` / ``submit`` / ``parse`` and :mod:`chemrefine.engines._execution` runs the batch.
 
-Where Q-Chem differs from ORCA, and how each difference is answered:
+What shapes this engine, and how each is answered:
 
 * **Parallelism is CLI-side** (``-nt`` threads, ``-mpi -np`` ranks), never in the input
   file — so the numbers live in the YAML (``options.cores`` / ``options.nprocs``) and
   :meth:`QchemEngine.slurm_layout` spells them to SLURM as ``(1, threads)`` or
-  ``(ranks, threads)``, where ORCA's ranks are ``(pal, 1)``.
+  ``(ranks, threads)``.
 * **The install is an environment**, not one binary: the ``qchem`` wrapper needs ``QC`` (and
   ``QCAUX``, which Q-Chem itself defaults to ``$QC/qcaux`` when unset — the manual says so,
   and the run block spells that default visibly). Both come from the config's
-  ``executables`` map (machine facts, like the ``orca`` binary); a cluster with
+  ``executables`` map (machine facts); a cluster with
   ``module load qchem`` in its header needs neither.
 * **Scratch is ``QCSCRATCH`` + a savename**: the per-job ``$WORK_DIR`` *is* the QCSCRATCH
   role, and the savename (the structure stem, derived in bash so the array sentinel
   survives) is what makes Q-Chem keep its key scratch files instead of deleting them —
   ``options.save`` then copies that directory home via the run block's cleanup.
-* **Memory is ``mem_total``** in the ``$rem`` block, ORCA's ``%maxcore`` counterpart —
-  declared to the scheduler through :meth:`memory_mb`, no headroom factor (qqchem accepts a
+* **Memory is ``mem_total``** in the ``$rem`` block — declared to the scheduler through
+  :meth:`memory_mb`, no headroom factor (qqchem accepts a
   ``mem_total`` up to the full allocation).
 
-NMS-capable like ORCA: :meth:`nms_input_info` reads the template's ``JOBTYPE`` facts, and
+NMS-capable: :meth:`nms_input_info` reads the template's ``JOBTYPE`` facts, and
 the frequency values ride on each parsed structure (see the output module's mode-index
 contract).
 """
 
 from __future__ import annotations
 
-import logging
 import shlex
 from pathlib import Path
 from typing import ClassVar
@@ -43,10 +42,8 @@ from chemrefine.engines.qchem import input as qchem_input
 from chemrefine.engines.qchem import inspect, output
 from chemrefine.engines.qchem.options import QchemOptions
 from chemrefine.errors import ConfigError
-from chemrefine.ids import require_template
+from chemrefine.ids import StepTemplate, require_template, step_relative
 from chemrefine.state import StepContext
-
-logger = logging.getLogger(__name__)
 
 
 @register("qchem")
@@ -80,24 +77,32 @@ class QchemEngine(JobEngine):
         "$end\n"
     )
     """What ``chemrefine scaffold`` writes for a missing ``stepN.in`` — see
-    :class:`~chemrefine.engines.api.StarterProviding`."""
+    :attr:`~chemrefine.engines.api.TemplateDriven.template_starter`."""
     preflight_refuses: ClassVar[str] = (
-        "an `operation:` the Q-Chem parser dispatch does not know, and a `device: cuda` or "
-        "`backend_python` the shared options accept but nothing here reads — each refused "
-        "before a job runs rather than after every output is ledgered UNPARSEABLE or a GPU "
-        "has been charged for a job that launches the same command either way"
+        "a `device: cuda` or `backend_python` the shared options accept but nothing here "
+        "reads, refused before a GPU is charged or an interpreter named for a job that "
+        "launches the same command either way; and a template a structure's geometry cannot "
+        "be put into faithfully — `input_bohr`, or a job-1 `$molecule` split into fragments"
     )
     operations: ClassVar[tuple[str, ...]] = tuple(sorted(output.known_operations()))
     """The ``operation:`` vocabulary this engine interprets — the parser dispatch's own
     set (see :class:`~chemrefine.engines.api.OperationsDeclaring`), derived rather than
-    restated so the dropdown, the schema document and the preflight refusal cannot
-    disagree with what :func:`~chemrefine.engines.qchem.output.parse_output`
-    accepts."""
+    restated so the dropdown, the schema document and the t=0 check cannot disagree with
+    what :func:`~chemrefine.engines.qchem.output.parse_output` accepts."""
+    executable_keys: ClassVar[tuple[str, ...]] = ("qchem", "qc", "qcaux")
+    """Satisfies :class:`~chemrefine.engines.api.ExecutablesDeclaring`: the launcher, then
+    the two install roots the run block exports as ``QC`` and ``QCAUX``."""
+    frequency_request: ClassVar[str] = (
+        "`jobtype freq`, alone or chained after another job with @@@, or "
+        "`final_vibrational_analysis true` in the $geom_opt block"
+    )
+    """Satisfies :class:`~chemrefine.engines.api.NmsCapableEngine`: every spelling
+    :func:`~chemrefine.engines.qchem.inspect.inspect_template` counts as a frequency job."""
     output_globs: ClassVar[tuple[str, ...]] = ("*.out", "*.fchk")
     """Result files copied back out of ``$WORK_DIR``.
 
-    The ``.out`` is written straight to ``$OUTPUT_DIR`` (ORCA's redirect pattern, so it
-    live-tails); the glob still covers a template that writes extra ``.out`` artifacts.
+    The ``.out`` is written straight to ``$OUTPUT_DIR`` (a redirect, so it live-tails); the
+    glob still covers a template that writes extra ``.out`` artifacts.
     ``.fchk`` is what a ``GUI=2`` job leaves beside the run for visualisation tooling."""
 
     options_cls: ClassVar[type[QchemOptions]] = QchemOptions
@@ -108,7 +113,7 @@ class QchemEngine(JobEngine):
         self,
         *,
         xyz_path: Path,
-        template_path: Path,
+        template: StepTemplate,
         input_path: Path,
         output_path: Path,
         ctx: StepContext,
@@ -116,7 +121,7 @@ class QchemEngine(JobEngine):
         """Write one Q-Chem ``.in`` — the geometry into job 1's ``$molecule`` block."""
         qchem_input.build_input(
             xyz_path=xyz_path,
-            template_path=template_path,
+            template=template,
             output_path=input_path,
             charge=ctx.charge,
             multiplicity=ctx.multiplicity,
@@ -127,17 +132,13 @@ class QchemEngine(JobEngine):
     def check_step(self, step_cfg: StepConfig, *, charge: int, multiplicity: int) -> None:
         """Refuse what is decidable from the config alone, before any job runs.
 
-        Two things. An ``operation`` outside the parser dispatch's vocabulary: it never
-        changes the generated input — it only picks the parser — so left to run it fails
-        after every job has run at full cost, each output ledgered ``UNPARSEABLE``.
-        And the two knobs the shared options model accepts that nothing here reads:
+        The two knobs the shared options model accepts that nothing here reads:
         ``device: cuda`` would charge a GPU against ``max_gpus`` and pick the cuda header
         (:func:`chemrefine.engines._execution._header_name`) for a job that launches the
         same command whatever the device — Q-Chem's own GPU path, the wrapper's ``-gpu``
         flag, is not wired — and ``backend_python`` names an interpreter for a program that
         is not a Python backend. Both fire at the run's t=0 walk and in ``chemrefine
-        validate``. ``None`` for ``operation`` is untouched: the template inspection
-        decides. ``charge`` / ``multiplicity`` are unread — the signature is the
+        validate``. ``charge`` / ``multiplicity`` are unread — the signature is the
         capability's.
         """
         opts = self.options_cls.from_raw(step_cfg.engine_options())
@@ -153,15 +154,14 @@ class QchemEngine(JobEngine):
                 f"step {step_cfg.step}: `backend_python` on a Q-Chem step — Q-Chem is a program "
                 f"named in `executables`, not a Python backend, so nothing reads it. Remove it."
             )
-        if step_cfg.operation is None:
-            return
-        normalized = step_cfg.operation.lower().replace("+", "_")
-        if normalized not in output.known_operations():
-            raise ConfigError(
-                f"step {step_cfg.step}: unknown Q-Chem operation {step_cfg.operation!r} — "
-                f"this engine parses {sorted(output.known_operations())}. Correct it, or "
-                f"omit `operation:` to infer the run type from the template's JOBTYPE."
-            )
+
+    def check_template(self, ctx: StepContext, template: StepTemplate) -> None:
+        """Satisfies :class:`~chemrefine.engines.api.TemplateChecking`: the template must be
+        one each structure's geometry can be put into faithfully
+        (:func:`~chemrefine.engines.qchem.input.require_fillable`), refused by the run's t=0
+        walk and by ``chemrefine validate`` before anything runs. ``ctx`` is unread — the
+        signature is the capability's."""
+        qchem_input.require_fillable(template)
 
     # -- run ---------------------------------------------------------------
 
@@ -171,8 +171,8 @@ class QchemEngine(JobEngine):
         Strict, over the engine's share of the mapping (:meth:`~chemrefine.config.StepConfig.
         engine_options`, which keeps the NMS knobs out of the read): every knob here reaches
         the command line and the SLURM layout, and nothing else reads the mapping, so a
-        misspelled one has no reader to fall back on. Read leniently, ``core: 8`` was
-        dropped and the job ran on one thread at full wall-clock cost.
+        misspelled one has no reader to fall back on. Read leniently, ``core: 8`` would be
+        dropped and the job would run on one thread at full wall-clock cost.
         """
         return self.options_cls.from_raw(ctx.step_cfg.engine_options())
 
@@ -186,8 +186,9 @@ class QchemEngine(JobEngine):
 
         The pure-OpenMP case clamps to ``max_cores`` like every default layout — one
         process can use fewer threads than asked. An MPI layout is **not** clamped: its
-        factorization is the job's shape, so exceeding the budget is refused upstream
-        (:class:`~chemrefine.engines._execution._BatchPlan`) rather than silently reshaped.
+        factorization is the job's shape, so exceeding the budget is refused
+        (:func:`~chemrefine.engines.check_batch`, at the run's start) rather than silently
+        reshaped.
         """
         opts = self._opts(ctx)
         if opts.nprocs is None:
@@ -195,14 +196,14 @@ class QchemEngine(JobEngine):
         return (opts.nprocs, opts.cores)
 
     def memory_mb(self, ctx: StepContext) -> int | None:
-        """The peak ``mem_total`` the template declares — Q-Chem's ``%maxcore`` counterpart.
+        """The peak ``mem_total`` the template declares.
 
-        No headroom factor, unlike ORCA's 75% rule: ``mem_total`` is the whole job's
+        No headroom factor: ``mem_total`` is the whole job's
         declaration and qqchem accepts one up to the full SLURM allocation. ``None`` when
         the template declares nothing — the header's memory policy stands.
         """
         return inspect.inspect_template(
-            require_template(ctx.template, label=self.label)
+            require_template(ctx.template, label=self.label).text
         ).mem_total_mb
 
     def _executable(self, ctx: StepContext) -> str:
@@ -272,9 +273,12 @@ class QchemEngine(JobEngine):
         # suppress nounset). The `-n` test also keeps an empty QCSAVE from turning the
         # source into a bare scratch root. The rule is held for every engine by
         # `test_every_cleanup_survives_the_armed_trap_window`.
+        # A save directory the job never wrote is nothing to copy; one it wrote and cannot
+        # bring home is a result left in scratch, which the handler is told the way it
+        # tells itself (`scratch_kept`, see `RunBlock.cleanup`).
         cleanup = (
-            'if [ -n "${QCSAVE:-}" ]; then '
-            'cp -r "${QCSCRATCH:-}/${QCSAVE:-}" "$OUTPUT_DIR/" 2>/dev/null || true; fi'
+            'if [ -n "${QCSAVE:-}" ] && [ -e "${QCSCRATCH:-}/${QCSAVE:-}" ]; then '
+            'cp -r -- "${QCSCRATCH:-}/${QCSAVE:-}" "$OUTPUT_DIR/" || scratch_kept=true; fi'
             if opts.save
             else ""
         )
@@ -283,17 +287,15 @@ class QchemEngine(JobEngine):
     def extra_header_fields(self, ctx: StepContext) -> tuple[tuple[str, object], ...]:
         """Record which qchem binary ran in the runlog header — as raw text, never ``$QC``.
 
-        ORCA's raw-value convention, deliberately not :meth:`_executable`'s quoted
-        invocation. This used to record ``"$QC/bin/qchem"`` on the belief that the header
-        heredoc would expand ``$QC`` "to the run's real root when set" — but the header
-        executes *before* the run block that exports ``QC``, under the script's
-        ``set -euo pipefail``, where an unset ``$QC`` in a heredoc is fatal. Every job
-        configured the documented way (``executables: {qc: …}``, no explicit ``qchem``)
-        died at its own header, before the trap was armed: no footer, no copy-back, the
-        whole step ledgered ``output missing``. The recorded value is now the configured
-        path text itself, derived by the same precedence :meth:`_executable` uses —
-        and :func:`chemrefine.job_log.bash_header` refuses any ``$``-carrying field
-        value outright, so this cannot quietly regress.
+        The configured path text itself, derived by the same precedence
+        :meth:`_executable` uses, and deliberately not its quoted invocation; never
+        ``$QC``. The header executes *before* the run block that exports ``QC``, under the
+        script's ``set -euo pipefail``, where an unset ``$QC`` in a heredoc is fatal, so
+        every job configured the documented way (``executables: {qc: …}``, no explicit
+        ``qchem``) would die at its own header, before the trap is armed: no footer, no
+        copy-back, the whole step ledgered ``output missing``.
+        :func:`chemrefine.job_log.bash_header` refuses any ``$``-carrying field value
+        outright.
         """
         explicit = ctx.executables.get("qchem")
         qc = ctx.executables.get("qc")
@@ -302,48 +304,53 @@ class QchemEngine(JobEngine):
 
     # -- parse -------------------------------------------------------------
 
-    def _resolve_operation(self, ctx: StepContext) -> str:
-        """Operation for parsing: an explicit ``operation`` wins, else inspect the template.
+    def infer_operation(self, template: StepTemplate) -> str:
+        """Satisfies :class:`~chemrefine.engines.api.OperationInferring`: the run type the
+        template's ``JOBTYPE`` facts name, through the one reader
+        :mod:`~chemrefine.engines.qchem.inspect` already is."""
+        return inspect.inspect_template(template.text).operation
 
-        The template's ``JOBTYPE`` facts pick the parser when ``operation`` is omitted,
-        through the one reader :mod:`~chemrefine.engines.qchem.inspect` already is.
-        """
-        if ctx.step_cfg.operation is not None:
-            return ctx.step_cfg.operation
-        return inspect.inspect_template(require_template(ctx.template, label=self.label)).operation
+    def reads_alike(self, first: str, second: str) -> bool:
+        """Satisfies :class:`~chemrefine.engines.api.OperationInferring`: always, because one
+        assembler (:mod:`~chemrefine.engines.qchem.output`) reads every operation's output,
+        and a job type with no reader of its own yet, as its final structure."""
+        return True
 
     def parse_one(
         self, output_path: Path, structure_id: str, ctx: StepContext
     ) -> list[ParsedResult]:
         """Parse one Q-Chem output — energy, final geometry, and the NMS frequency feed.
 
-        An *inferred* operation the parser dispatch has no reader for yet — a scan's
+        The output is read as the step's operation (:attr:`~chemrefine.state.StepContext.
+        operation`), resolved once with its context and keyed by every row, so no output
+        re-reads the template. One the parser dispatch has no reader for yet — a scan's
         ``pes``, a reaction path's ``irc``, a trajectory's ``md`` — is read as its final
-        structure, and the log says so: a job type runs and yields something usable the
-        day it appears in a template, and fans out into its geometries the day its reader
-        joins the dispatch, with no edit here. An explicit ``operation:`` is held to the
-        vocabulary by :meth:`check_step`, so only an inferred one takes this path.
+        structure, as the run said when it started
+        (:func:`~chemrefine.engines.api.operation_notice`): a job type runs and yields
+        something usable the day it appears in a template, and fans out into its geometries
+        the day its reader joins the dispatch, with no edit here. An explicit ``operation:``
+        is held to :attr:`operations` at the run's t=0 walk
+        (:func:`~chemrefine.engines.api.check_operation`), so only an inferred one is read this
+        way. A context built while its template could not be read carries no operation; the
+        output then reads the template itself, through the reader that refuses it by name.
+
+        A reason for an output it cannot use names that output relative to the step
+        (:func:`~chemrefine.ids.step_relative`), so it still points at the file once the
+        tree is copied or moved.
         """
-        operation = self._resolve_operation(ctx)
-        inferred = ctx.step_cfg.operation is None
-        if inferred and operation.lower().replace("+", "_") not in output.known_operations():
-            template = require_template(ctx.template, label=self.label)
-            jobtypes = ", ".join(sorted(inspect.inspect_template(template).jobtypes))
-            logger.warning(
-                "%s: JOBTYPE %s infers operation %r, which has no reader of its own yet — "
-                "reading the final structure only",
-                output_path.name,
-                jobtypes,
-                operation,
-            )
-            return output.parse_qchem(output_path)
-        return output.parse_output(output_path, operation)
+        operation = ctx.operation
+        if operation is None:
+            operation = self.infer_operation(require_template(ctx.template, label=self.label))
+        src = step_relative(output_path, ctx.step_dir)
+        if ctx.step_cfg.operation is None and operation not in output.known_operations():
+            return output.parse_qchem(output_path, src=src)
+        return output.parse_output(output_path, operation, src=src)
 
     # -- nms hook (the only engine-specific half of chemrefine.nms) --------
 
     def nms_input_info(self, ctx: StepContext) -> NmsInputInfo:
         """Whether the template runs a TS search and computes frequencies (``JOBTYPE`` scan)."""
-        info = inspect.inspect_template(require_template(ctx.template, label=self.label))
+        info = inspect.inspect_template(require_template(ctx.template, label=self.label).text)
         return NmsInputInfo(is_transition_state=info.is_ts, computes_frequencies=info.has_freq)
 
     def parse_frequency_output(self, output_path: Path) -> list[ParsedResult]:

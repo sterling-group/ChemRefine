@@ -11,6 +11,7 @@ import pytest
 from chemrefine.config import StepConfig
 from chemrefine.engines.qiskit.engine import QiskitEngine
 from chemrefine.engines.qiskit.options import QiskitOptions
+from chemrefine.ids import require_template
 from chemrefine.state import PipelineState, StepContext
 
 
@@ -39,6 +40,7 @@ def test_rendered_aer_options_use_the_granted_budget(
         step_dir=tmp_path,
         template_dir=tmp_path,
         template=None,
+        operation=None,
         scratch_dir=None,
         prev_state=PipelineState(),
         charge=0,
@@ -60,7 +62,7 @@ def test_rendered_aer_options_use_the_granted_budget(
     output = tmp_path / "step1_0.json"
     engine.build_input(
         xyz_path=tmp_path / "seed.xyz",
-        template_path=template,
+        template=require_template(template, label=engine.label),
         input_path=rendered,
         output_path=output,
         ctx=ctx,

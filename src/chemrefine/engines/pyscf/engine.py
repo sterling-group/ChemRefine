@@ -18,7 +18,6 @@ from chemrefine.engines._script import ScriptEngine
 from chemrefine.engines.api import register
 from chemrefine.engines.pyscf.backend import PyscfBackend
 from chemrefine.engines.pyscf.options import PyscfOptions
-from chemrefine.state import StepContext, StepInputs
 
 
 @register("pyscf")
@@ -54,8 +53,8 @@ class PyscfEngine(PyscfBackend, ScriptEngine[PyscfOptions]):
         "converged = bool(mf.converged)\n"
     )
     """What ``chemrefine scaffold`` writes for a missing ``stepN.py`` — see
-    :class:`~chemrefine.engines.api.StarterProviding`; ``$OUTPUT_CONTRACT`` becomes the
-    comment naming this engine's output fields."""
+    :attr:`~chemrefine.engines.api.TemplateDriven.template_starter`; ``$OUTPUT_CONTRACT``
+    becomes the comment naming this engine's output fields."""
     preflight_refuses: ClassVar[str] = (
         "a step naming no level of theory (`basis`, and `xc` under `method: dft`), the one "
         "engine that would otherwise compute at defaults nobody chose"
@@ -64,10 +63,9 @@ class PyscfEngine(PyscfBackend, ScriptEngine[PyscfOptions]):
     def check_step(self, step_cfg: StepConfig, *, charge: int, multiplicity: int) -> None:
         """Refuse a step that names no level of theory, before anything runs.
 
-        ORCA takes its level of theory from the template's ``!`` line and Q-Chem from
-        ``$rem``; a direct pyscf step that omitted ``basis`` (or ``xc`` under
-        ``method: dft``) silently rendered the model defaults into ``$BASIS``/``$XC``
-        — the one engine computing at a level the user never chose. The rule is
+        A direct pyscf step names its level of theory in its options, so one that omits
+        ``basis`` (or ``xc`` under ``method: dft``) is refused rather than rendered with
+        defaults into ``$BASIS``/``$XC`` — a level the user never chose. The rule is
         :meth:`~chemrefine.engines.pyscf.options.PyscfOptions.require_level_of_theory`,
         shared with the ExtOpt engine's strict read; asked through the preflight hook
         rather than a strict validation because the script engines read leniently by
@@ -76,13 +74,3 @@ class PyscfEngine(PyscfBackend, ScriptEngine[PyscfOptions]):
         the signature is the capability's.
         """
         self.options_cls.require_level_of_theory(step_cfg.options)
-
-    def prepare(self, ctx: StepContext) -> StepInputs:
-        """Re-make the preflight refusal, then render the inputs.
-
-        :meth:`check_step` already ran at the run's preflight walk; repeating it here
-        covers the recovery paths that reach ``prepare`` without one — the same
-        discipline as the ExtOpt and training engines, for the same price.
-        """
-        self.check_step(ctx.step_cfg, charge=ctx.charge, multiplicity=ctx.multiplicity)
-        return super().prepare(ctx)

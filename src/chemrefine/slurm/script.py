@@ -1,7 +1,8 @@
 """Assemble the bash a job runs: the SLURM script, and the job-array variants.
 
-Everything here turns values into text and returns it — nothing submits, polls or
-touches the scheduler; that is :mod:`chemrefine.slurm.dispatch`. The split is what
+Everything here turns values into a script's text and writes it where it is told
+(:func:`chemrefine.io.write_tree_file`) — nothing submits, polls or touches the
+scheduler; that is :mod:`chemrefine.slurm.dispatch`. The split is what
 lets the shell-safety rule be checked: every value that ends up inside a generated
 script passes through one of the builders below, so
 ``tests/test_engines_invariants.py`` can enumerate them from these signatures rather
@@ -19,6 +20,7 @@ import logging
 import re
 import sys
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from chemrefine import io, job_log
@@ -30,8 +32,8 @@ logger = logging.getLogger(__name__)
 
 # The five directives this builder re-adds, matched WITH their value, so an owned option
 # is stripped out of a header line without taking its neighbours: sbatch accepts several
-# options per `#SBATCH` line, and dropping the whole line silently discarded whatever
-# shared it (`#SBATCH --time=… --output=…` lost its `--time`). The value alternatives
+# options per `#SBATCH` line, and dropping the whole line would discard whatever shares
+# it (`#SBATCH --time=… --output=…` would lose its `--time`). The value alternatives
 # cover `=v`, `="a b"`, and the space-separated `--flag v` / `--flag "a b"` forms; the
 # trailing lookahead is the prefix guard, so `--ntasks-per-node` / `--ntasks-per-core`
 # never match — after `--ntasks` the empty value alternative still demands whitespace or
@@ -49,8 +51,8 @@ def _refuse_shell_unsafe(*named: tuple[str, Path | None]) -> None:
     as written, and again after a relative one is anchored to the config file's directory.
     Both passes see the path with its symlinks intact, and the step directory that reaches
     ``export OUTPUT_DIR="…"`` here is the resolved one — so a symlink whose *target* carries
-    a refused character passed both and landed in the script, where bash substitutes inside
-    double quotes. The runlog rows are held to the rule at the moment they become bash
+    a refused character would pass both and land in the script, where bash substitutes
+    inside double quotes. The runlog rows are held to the rule at the moment they become bash
     (:func:`chemrefine.job_log.bash_header`); this is the same placement for the paths, and
     for the same reason: asked on the exact value interpolated, no route around the load-time
     passes reaches the script. Those passes stay for what they are — the earliest point a
@@ -85,8 +87,22 @@ def _compute_work_dir_expr(output_dir: Path | str, scratch_dir: Path | None) -> 
     return f"{scratch_dir}/ChemRefine_{suffix}"
 
 
-def _read_header(template_path: Path) -> tuple[list[str], list[str]]:
-    """Split a SLURM header template into ``(#SBATCH lines we keep, body lines)``.
+@dataclass(frozen=True)
+class SlurmHeader:
+    """A SLURM header template as every job script of one batch uses it.
+
+    ``sbatch`` holds the header's ``#SBATCH`` lines less the options the builders set
+    themselves, and ``body`` every other line, in order. Tuples, because one parse serves
+    every script a batch builds: each builder extends a copy, so no script carries
+    another's directives.
+    """
+
+    sbatch: tuple[str, ...]
+    body: tuple[str, ...]
+
+
+def read_header(template_path: Path) -> SlurmHeader:
+    """Parse a SLURM header template into the :class:`SlurmHeader` a batch's scripts share.
 
     Drops any ``#SBATCH`` *option* we override later (``--ntasks`` /
     ``--cpus-per-task`` / ``--job-name`` / ``--output`` / ``--error``) so PAL and
@@ -94,13 +110,11 @@ def _read_header(template_path: Path) -> tuple[list[str], list[str]]:
     Longer flags that merely share a prefix (``--ntasks-per-node``) are kept.
 
     The option, not its line: sbatch accepts several options on one ``#SBATCH`` line,
-    and dropping the whole line whenever one of ours appeared on it silently discarded
-    the co-resident directives — a ``#SBATCH --time=24:00:00 --output=x.log`` lost its
+    and dropping the whole line whenever one of ours appears on it would discard the
+    co-resident directives — a ``#SBATCH --time=24:00:00 --output=x.log`` would lose its
     time limit with nothing said. Owned options are stripped in place and the line kept
     whenever any other directive survives on it.
     """
-    if not template_path.is_file():
-        raise ConfigError(f"SLURM header template {template_path} not found")
     sbatch_lines: list[str] = []
     body_lines: list[str] = []
     for raw in io.read_utf8(template_path, what="SLURM header template").splitlines():
@@ -111,24 +125,57 @@ def _read_header(template_path: Path) -> tuple[list[str], list[str]]:
                 sbatch_lines.append(kept)
         else:
             body_lines.append(raw.rstrip())
-    return sbatch_lines, body_lines
+    return SlurmHeader(tuple(sbatch_lines), tuple(body_lines))
 
 
-_SCRATCH_CLEANUP = 'scratch_kept=false; cd "$OUTPUT_DIR" && rm -rf "$WORK_DIR"'
+_SCRATCH_CLEANUP = 'cd "$OUTPUT_DIR" && rm -rf "$WORK_DIR"'
 """On-exit scratch removal shared by the per-job and array scripts.
 
-Unconditional on both paths. :func:`build_script` once took a ``save_scratch`` flag that
-swapped this for a keep-and-announce line, but it was a v1 concept carried into the
-rewrite's signature and never wired to anything — no config knob, no caller — so it was
-removed rather than left as a knob nobody could reach. The engine-owned equivalents are the
-ones that work, and there are two of them: an engine copies a directory home by naming it in
-``output_dirs`` (``pyscf-extopt``'s ``tensors/``), or runs its own teardown by returning it as
-:attr:`~chemrefine.state.RunBlock.cleanup` (``qchem``'s ``options.save``, which copies
-``$QCSCRATCH/$QCSAVE``; the ExtOpt server stop). Both are honoured on the array path as well
-— where a builder flag would have had to be added twice.
+Run once everything the engine declared has come home, on both paths: no config knob keeps
+scratch. An engine that needs something out of it has two ways, both honoured on the array
+path as well: it copies a directory home by naming it in ``output_dirs`` (a tensor
+directory, say), or runs its own teardown by returning it as
+:attr:`~chemrefine.state.RunBlock.cleanup` (a scratch copy an engine's option asks for;
+the ExtOpt server stop).
 
-``scratch_kept`` stays in the runlog: the footer is a published artifact, the field still
-reports truthfully, and changing that format is a decision of its own."""
+One thing keeps scratch: a declared result the exit handler could not copy home. The
+scratch copy is then the only whole one, so the handler leaves it, and the footer's
+``scratch_kept`` says so (:func:`_run_body_lines`)."""
+
+_FREE_SPACE = (
+    'local _cr_free; _cr_free=$(df -Pk "$OUTPUT_DIR" 2>/dev/null | '
+    "awk 'NR == 2 && $5 ~ /%$/ && $2 > 0 { print $4 }')"
+)
+"""The exit handler's first question: how much ``$OUTPUT_DIR``'s filesystem has left, in KiB.
+
+A job's runlog, its ``.err`` and the program's own output are files in ``$OUTPUT_DIR``.
+While that filesystem is full, the kernel refuses what the program and the shell write to
+them, their account of the failure included. The usual reason is the job's own scratch,
+which sits there too unless a ``scratch_dir`` puts it elsewhere, and which the handler
+removes: afterwards the disk has room, the ``.err`` is empty, and nothing in the tree says
+why the job died. So the figure is taken first, before the engine's teardown and the
+scratch removal free anything.
+
+POSIX ``df -P``: its second line carries the filesystem's size in the second field, the
+blocks available in the fourth and the capacity, a percentage, in the fifth. A line whose
+fifth field is no percentage has a filesystem name with a blank in it, which shifts every
+field: that one, a filesystem that reports no size — one that answers the question with
+zeros throughout, as ``/proc`` does — and a ``df`` that cannot answer leave the figure
+empty, which claims nothing."""
+
+_FULL_FILESYSTEM_NOTICE = (
+    'if [ "$_cr_free" = 0 ]; then echo "ChemRefine: the filesystem holding $OUTPUT_DIR had '
+    "no space left when this job ended; what the job wrote there, this file included, may "
+    'be cut short or missing" >&2; fi'
+)
+"""What the handler says on the job's stderr when :data:`_FREE_SPACE` found nothing left.
+
+Said after the scratch removal, the first moment a line can land in the ``.err``, which is
+on the filesystem the line is about. With a ``scratch_dir`` elsewhere, or a scratch the
+handler keeps because a result could not be copied home, nothing is freed there and this
+write is refused like the ones before it; the driver's own next
+write in the tree then stops the run as :class:`~chemrefine.errors.OutputTreeError`, which
+names the same reason. The figure is ``df``'s, so a quota it does not report is not seen."""
 
 # ``--mem`` and ``--mem-per-cpu`` in either ``=`` or space form. ``--mem-per-gpu`` cannot
 # match: after ``--mem`` the optional group rejects ``-per-gpu`` and the mandatory ``[=\s]``
@@ -139,6 +186,9 @@ _MEM_DIRECTIVE_RE = re.compile(r"--mem(?:-per-cpu)?[=\s]+(\d+)([KkMmGgTt]?)")
 # without taking its neighbours — the `_SBATCH_OWNED_OPTION_RE` rule, applied to the one
 # directive `_apply_memory` replaces.
 _MEM_STRIP_RE = re.compile(r"[ \t]*--mem(?:-per-cpu)?[=\s]+\d+[KkMmGgTt]?(?=\s|$)")
+
+# A header that grants its memory per GPU, with the value as written for the log line.
+_MEM_PER_GPU_RE = re.compile(r"--mem-per-gpu[=\s]+(\S+)")
 
 
 def _directive_mb(value: int, unit: str) -> int:
@@ -153,7 +203,7 @@ def _directive_mb(value: int, unit: str) -> int:
     return value * {"": 1, "M": 1, "G": 1024, "T": 1024 * 1024}[unit]
 
 
-def _header_memory_mb(sbatch_lines: list[str], *, ntasks: int, cpus_per_task: int) -> int | None:
+def _header_memory_mb(sbatch: Sequence[str], *, ntasks: int, cpus_per_task: int) -> int | None:
     """Per-job MB the header's own memory directives grant; ``None`` when it has none.
 
     ``--mem-per-cpu`` multiplies by the layout; ``--mem`` is the per-node total, which for
@@ -163,7 +213,7 @@ def _header_memory_mb(sbatch_lines: list[str], *, ntasks: int, cpus_per_task: in
     for a sufficiency test that only decides whether to extend.
     """
     granted: int | None = None
-    for line in sbatch_lines:
+    for line in sbatch:
         m = _MEM_DIRECTIVE_RE.search(line)
         if not m:
             continue
@@ -179,13 +229,13 @@ def _header_memory_mb(sbatch_lines: list[str], *, ntasks: int, cpus_per_task: in
 
 
 def _apply_memory(
-    sbatch_lines: list[str],
+    sbatch: tuple[str, ...],
     memory_mb: int | None,
     *,
     ntasks: int,
     cpus_per_task: int,
     job_name: str,
-) -> list[str]:
+) -> tuple[str, ...]:
     """Honour a header allocation that covers ``memory_mb``; extend one that falls short.
 
     ``None`` — the engine declares nothing — leaves the header byte-untouched, which is
@@ -194,12 +244,31 @@ def _apply_memory(
     policy wins whenever it is adequate. Only a short or absent allocation is replaced, with
     the derived ``--mem-per-cpu`` and one log line naming both numbers, so an override never
     happens silently.
+
+    A header that grants its memory **per GPU** stands as written too, whatever the
+    requirement. ``sbatch`` takes one of ``--mem``, ``--mem-per-cpu`` and ``--mem-per-gpu``
+    and refuses a script that carries two, so a ``--mem-per-cpu`` added beside the header's
+    own directive would leave the step with no job it can submit. What the grant comes to
+    depends on the GPU count, which a header spells in several ways and this does not read;
+    the requirement is therefore not held against it, and a warning says so with both
+    values.
     """
     if memory_mb is None:
-        return sbatch_lines
-    granted = _header_memory_mb(sbatch_lines, ntasks=ntasks, cpus_per_task=cpus_per_task)
+        return sbatch
+    granted = _header_memory_mb(sbatch, ntasks=ntasks, cpus_per_task=cpus_per_task)
     if granted is not None and granted >= memory_mb:
-        return sbatch_lines
+        return sbatch
+    per_gpu = _MEM_PER_GPU_RE.search("\n".join(sbatch))
+    if per_gpu is not None:
+        logger.warning(
+            "%s: the input declares %d MB; the header grants its memory per GPU "
+            "(--mem-per-gpu=%s), and sbatch takes no second memory directive — the header "
+            "stands as written and the declared requirement is not enforced",
+            job_name,
+            memory_mb,
+            per_gpu.group(1),
+        )
+        return sbatch
     per_cpu = -(-memory_mb // (ntasks * cpus_per_task))  # ceil
     logger.info(
         "%s: the input declares %d MB; the header grants %s — requesting --mem-per-cpu=%d",
@@ -209,17 +278,17 @@ def _apply_memory(
         per_cpu,
     )
     # Strip the memory directive, not its line: a directive sharing a line with others
-    # (`#SBATCH --mem=2G --time=…`) must lose only the memory half — the `_read_header`
+    # (`#SBATCH --mem=2G --time=…`) must lose only the memory half — the `read_header`
     # rule, applied to the one directive this function replaces.
     kept = []
-    for line in sbatch_lines:
+    for line in sbatch:
         if not _MEM_DIRECTIVE_RE.search(line):
             kept.append(line)
             continue
         remainder = _MEM_STRIP_RE.sub("", line)
         if remainder.strip() != "#SBATCH":
             kept.append(remainder)
-    return [*kept, f"#SBATCH --mem-per-cpu={per_cpu}"]
+    return (*kept, f"#SBATCH --mem-per-cpu={per_cpu}")
 
 
 # A header's own node count, in either spelling, for stripping the directive (not its
@@ -228,26 +297,26 @@ def _apply_memory(
 _NODES_STRIP_RE = re.compile(r"[ \t]*(?:--nodes|-N)(?:=|[ \t]+)\S+(?=\s|$)")
 
 
-def _apply_single_node(sbatch_lines: list[str], single_node: bool) -> list[str]:
+def _apply_single_node(sbatch: tuple[str, ...], single_node: bool) -> tuple[str, ...]:
     """Pin the job to one node when the engine says its processes must share one.
 
     ``False`` leaves the header byte-untouched, which is what every job gets whose shape
     already decides the matter — one task with N CPUs cannot be split, and MPI ranks may
     span. ``True`` is the ExtOpt case (:meth:`~chemrefine.engines.api.JobExecutable.
-    single_node`): N tasks for ORCA's ranks *and* one process threading N, which is only
-    right on one machine. The directive is written by the script rather than asked of
-    every header, because a header that forgot it produced a job that was wrong only on
+    single_node`): N tasks for the program's MPI ranks *and* one process threading N, which
+    is only right on one machine. The directive is written by the script rather than asked of
+    every header, because a header that forgets it produces a job that is wrong only on
     the partitions that split it — the failure that is never reproduced on a laptop. A
     header's own ``--nodes`` is stripped in place so the two cannot disagree.
     """
     if not single_node:
-        return sbatch_lines
+        return sbatch
     kept = []
-    for line in sbatch_lines:
+    for line in sbatch:
         remainder = _NODES_STRIP_RE.sub("", line)
         if remainder.strip() != "#SBATCH":
             kept.append(remainder)
-    return [*kept, "#SBATCH --nodes=1"]
+    return (*kept, "#SBATCH --nodes=1")
 
 
 def _run_body_lines(
@@ -266,9 +335,25 @@ def _run_body_lines(
 
     Sets up ``$WORK_DIR`` (a fresh ``ts``/``rand``-suffixed dir), copies the input
     in, and installs an ``EXIT`` trap that always copies ``globs_expr`` (files) and
-    each ``output_dirs`` entry (a whole directory, e.g. pyscf's ``tensors/``) back
+    each ``output_dirs`` entry (a whole directory) back
     to ``$OUTPUT_DIR`` and emits the runlog footer — success or failure — before
-    running ``run_block.body``.
+    running ``run_block.body``. Before it frees anything the handler asks what
+    ``$OUTPUT_DIR``'s filesystem has left (:data:`_FREE_SPACE`); with the scratch gone it
+    says so on stderr if the answer is nothing (:data:`_FULL_FILESYSTEM_NOTICE`).
+
+    **A copy-back that fails is the job's failure.** Each file a glob matches and each
+    ``output_dirs`` entry that exists is copied on its own, and a pattern that matches
+    nothing is no failure — the globs are a superset by design. A file there is no room
+    to copy is moved instead: within one filesystem a rename needs none, so a job whose own
+    scratch filled the disk still brings its results home. A result the destination refuses
+    either way says why on stderr, keeps ``$WORK_DIR`` — the only whole copy — and is
+    reported as ``scratch_kept=true``; when the run block itself had succeeded, the script
+    exits :data:`chemrefine.job_log.COPY_BACK_FAILED`.
+
+    **The handler ends the script**, with the status its footer accounts for: the run
+    block's, or the copy-back's when only that failed. So the scheduler's accounting and
+    the local runner see what the footer says, and a job stopped by ``TERM`` or ``INT``
+    ends there, with nothing of its run block left to run.
 
     **This must remain the only ``trap`` in the generated script.** bash keeps one handler per
     signal, so a second one silently *replaces* this handler and takes the copy-back, the
@@ -285,7 +370,10 @@ def _run_body_lines(
     makes a ``scancel``-ed run look successful in its runlog. ``_cr_done`` keeps the handler
     single-shot, since ``TERM`` then ``EXIT`` would otherwise run it twice.
     """
-    dir_copies = [f'  cp -r "{d}" "$OUTPUT_DIR/" 2>/dev/null || true' for d in output_dirs]
+    dir_copies = [
+        f'  if [ -e "{d}" ]; then cp -r -- "{d}" "$OUTPUT_DIR/" || scratch_kept=true; fi'
+        for d in output_dirs
+    ]
     # The engine's teardown, indented into this handler's body. Blank when it has none.
     engine_cleanup = [f"  {line}" for line in run_block.cleanup.splitlines()]
     return [
@@ -320,12 +408,25 @@ def _run_body_lines(
         # `set +e` before the engine's teardown, so a cleanup that fails cannot abort the
         # copy-back that follows it.
         "  set +e",
+        f"  {_FREE_SPACE}",
         *engine_cleanup,
-        f"  files_copied=$(ls {globs_expr} 2>/dev/null | wc -l)",
-        f'  cp {globs_expr} "$OUTPUT_DIR/" 2>/dev/null || true',
+        # One file at a time: an unmatched pattern stays a literal that is no file, and a
+        # copy that fails is known for what it is rather than lost among the unmatched.
+        "  local item",
+        f"  for item in {globs_expr}; do",
+        '    [ -f "$item" ] || continue',
+        # A copy with no room is tried again as a move: within one filesystem a rename
+        # needs none, so a job whose own scratch filled the disk still brings its results
+        # home. `mv` speaks for both when it fails too.
+        '    if cp -- "$item" "$OUTPUT_DIR/" 2>/dev/null || mv -f -- "$item" "$OUTPUT_DIR/";'
+        " then files_copied=$((files_copied + 1)); else scratch_kept=true; fi",
+        "  done",
         *dir_copies,
-        f"  {cleanup}",
+        f"  $scratch_kept || {{ {cleanup}; }}",
+        f"  {_FULL_FILESYSTEM_NOTICE}",
         footer,
+        f'  $scratch_kept && [ "$exit_code" -eq 0 ] && exit {job_log.COPY_BACK_FAILED}',
+        '  exit "$exit_code"',
         "}",
         "trap _on_exit EXIT",
         "trap '_on_exit 143' TERM",
@@ -336,6 +437,38 @@ def _run_body_lines(
     ]
 
 
+def sbatch_literal(path: Path) -> str:
+    """``path`` spelled so that ``sbatch`` takes it for the path it is.
+
+    ``--output`` and ``--error`` are filename *patterns*, in a script's directive and on the
+    command line alike, and in every part of the value, the directories included. A ``%``
+    that one of the scheduler's letters follows, digits between or not, is replaced:
+    ``run_%j`` by the job's id, ``5%NaCl`` by a node's name, ``10%acetone`` by an array
+    index. One that digits and anything else follow is dropped with all but the last digit,
+    so ``mix_50%25`` becomes ``mix_505``. Writing the file's name alone is no way round it,
+    since the directory the job was submitted from is expanded along with it. Under such a
+    directory each job's runlog and stderr are written under another name, in a directory
+    the scheduler makes for them, and the step finds no account of its jobs. ``%%`` is the
+    pattern for the character, and doubling every one needs no list of the letters.
+
+    Public, not underscored, because :mod:`chemrefine.slurm.dispatch` imports it: the paths
+    it hands ``sbatch`` as arguments are read as the ones in a directive are.
+    """
+    return str(path).replace("%", "%%")
+
+
+def array_fallback_log(output_dir: Path) -> str:
+    """Where an array task's output goes until it has redirected itself, as ``sbatch`` reads it.
+
+    One file per task, in the step's directory. ``%A`` and ``%a`` are the one pattern in it
+    meant as one; the directory is spelled as itself (:func:`sbatch_literal`).
+
+    Public, not underscored, because :mod:`chemrefine.slurm.dispatch` imports it: the
+    submission names on its command line the file the script names in its directives.
+    """
+    return f"{sbatch_literal(output_dir)}/array_%A_%a.log"
+
+
 def build_script(
     *,
     job_name: str,
@@ -343,7 +476,7 @@ def build_script(
     cpus_per_task: int = 1,
     memory_mb: int | None = None,
     single_node: bool = False,
-    template_path: Path,
+    slurm_header: SlurmHeader,
     script_path: Path,
     input_path: Path,
     output_dir: Path,
@@ -358,14 +491,14 @@ def build_script(
     output_dirs: Sequence[str] = (),
     extra_header_fields: Sequence[tuple[str, object]] = (),
 ) -> Path:
-    """Assemble a SLURM script at ``script_path`` from a header template + a run block.
+    """Assemble a SLURM script at ``script_path`` from a header + a run block.
 
-    Reads ``template_path`` (a cluster header), strips any ``#SBATCH``
-    directives we own (``--ntasks``/``--cpus-per-task``/``--job-name``/
-    ``--output``/``--error``) and re-adds them so the core layout + log paths stay
-    consistent, then appends a scratch-setup + on-exit trap that runs the
-    engine's ``run_block`` in a fresh ``$WORK_DIR`` and copies ``output_globs``
-    back to ``output_dir``. Notable args:
+    ``slurm_header`` is :func:`read_header`'s parse of the cluster header, one per batch,
+    already stripped of the ``#SBATCH`` directives we own (``--ntasks``/
+    ``--cpus-per-task``/``--job-name``/``--output``/``--error``); this re-adds them so the
+    core layout + log paths stay consistent, then appends a scratch-setup + on-exit trap
+    that runs the engine's ``run_block`` in a fresh ``$WORK_DIR`` and copies
+    ``output_globs`` back to ``output_dir``. Notable args:
 
     * ``ntasks`` / ``cpus_per_task`` → the SBATCH pair, straight through. The pair is the
       engine's :meth:`~chemrefine.engines.api.JobExecutable.slurm_layout`: MPI ranks are
@@ -373,8 +506,9 @@ def build_script(
       the way the program will actually use it.
     * ``memory_mb`` → the engine's declared requirement
       (:meth:`~chemrefine.engines.api.JobExecutable.memory_mb`). A header allocation that
-      covers it stands untouched; a short or absent one is replaced by the derived
-      ``--mem-per-cpu`` — see :func:`_apply_memory`. ``None`` never touches the header.
+      covers it stands untouched, and so does one granted per GPU; a short or absent one
+      is replaced by the derived ``--mem-per-cpu`` — see :func:`_apply_memory`. ``None``
+      never touches the header.
     * ``single_node`` → ``#SBATCH --nodes=1`` when the engine's processes must share a
       node (:meth:`~chemrefine.engines.api.JobExecutable.single_node`); ``False`` never
       touches the header — see :func:`_apply_single_node`.
@@ -390,20 +524,18 @@ def build_script(
     _refuse_shell_unsafe(
         ("output_dir", output_dir), ("input_path", input_path), ("scratch_dir", scratch_dir)
     )
-    sbatch_lines, body_lines = _read_header(template_path)
-    sbatch_lines = _apply_memory(
-        sbatch_lines, memory_mb, ntasks=ntasks, cpus_per_task=cpus_per_task, job_name=job_name
+    sbatch = _apply_single_node(
+        _apply_memory(
+            slurm_header.sbatch,
+            memory_mb,
+            ntasks=ntasks,
+            cpus_per_task=cpus_per_task,
+            job_name=job_name,
+        ),
+        single_node,
     )
-    sbatch_lines = _apply_single_node(sbatch_lines, single_node)
-    runlog_path = output_dir / f"{job_name}.runlog"
+    runlog_path = job_log.runlog_path(output_dir, job_name)
     err_path = output_dir / f"{job_name}.err"
-    sbatch_lines += [
-        f"#SBATCH --job-name={job_name}",
-        f'#SBATCH --output="{runlog_path}"',
-        f'#SBATCH --error="{err_path}"',
-        f"#SBATCH --ntasks={ntasks}",
-        f"#SBATCH --cpus-per-task={cpus_per_task}",
-    ]
 
     header = job_log.bash_header(
         engine=engine,
@@ -420,9 +552,14 @@ def build_script(
     script_lines = [
         "#!/bin/bash",
         "",
-        *sbatch_lines,
+        *sbatch,
+        f"#SBATCH --job-name={job_name}",
+        f'#SBATCH --output="{sbatch_literal(runlog_path)}"',
+        f'#SBATCH --error="{sbatch_literal(err_path)}"',
+        f"#SBATCH --ntasks={ntasks}",
+        f"#SBATCH --cpus-per-task={cpus_per_task}",
         "",
-        *body_lines,
+        *slurm_header.body,
         "",
         *_run_body_lines(
             work_dir_expr=_compute_work_dir_expr(output_dir, scratch_dir),
@@ -437,8 +574,7 @@ def build_script(
         ),
     ]
 
-    script_path.parent.mkdir(parents=True, exist_ok=True)
-    script_path.write_text("\n".join(script_lines), encoding="utf-8")
+    io.write_tree_file(script_path, "\n".join(script_lines))
     return script_path
 
 
@@ -470,10 +606,7 @@ def write_array_manifests(
     for chunk_no, start in enumerate(range(0, len(files), _MAX_ARRAY_SIZE)):
         chunk = tuple(files[start : start + _MAX_ARRAY_SIZE])
         path = step_dir / f"{step_label}_array.manifest.{chunk_no}"
-        path.write_text(
-            "".join(f"{inp}\t{out}\t{sid}\n" for inp, out, sid in chunk),
-            encoding="utf-8",
-        )
+        io.write_tree_file(path, "".join(f"{inp}\t{out}\t{sid}\n" for inp, out, sid in chunk))
         manifests.append((path, chunk))
     return manifests
 
@@ -485,7 +618,7 @@ def build_array_script(
     cpus_per_task: int = 1,
     memory_mb: int | None = None,
     single_node: bool = False,
-    template_path: Path,
+    slurm_header: SlurmHeader,
     script_path: Path,
     output_dir: Path,
     scratch_dir: Path | None,
@@ -516,27 +649,21 @@ def build_array_script(
     may ``set`` or ``shift`` the positional parameters — and loudly (``${1:?}``)
     when missing. An argument rather than ``--export=…,CR_MANIFEST=<path>``
     because sbatch splits ``--export`` on commas: a legal comma anywhere in the
-    output path truncated the variable, and every task of the array read a
-    manifest that did not exist. The argument channel has no such character.
+    output path would truncate the variable, and every task of the array would read a
+    manifest that does not exist. The argument channel has no such character.
     """
     _refuse_shell_unsafe(("output_dir", output_dir), ("scratch_dir", scratch_dir))
-    sbatch_lines, body_lines = _read_header(template_path)
-    sbatch_lines = _apply_memory(
-        sbatch_lines,
-        memory_mb,
-        ntasks=ntasks,
-        cpus_per_task=cpus_per_task,
-        job_name=f"{step_label}_array",
+    sbatch = _apply_single_node(
+        _apply_memory(
+            slurm_header.sbatch,
+            memory_mb,
+            ntasks=ntasks,
+            cpus_per_task=cpus_per_task,
+            job_name=f"{step_label}_array",
+        ),
+        single_node,
     )
-    sbatch_lines = _apply_single_node(sbatch_lines, single_node)
-    fallback_log = output_dir / "array_%A_%a.log"
-    sbatch_lines += [
-        f"#SBATCH --job-name={step_label}_array",
-        f'#SBATCH --output="{fallback_log}"',
-        f'#SBATCH --error="{fallback_log}"',
-        f"#SBATCH --ntasks={ntasks}",
-        f"#SBATCH --cpus-per-task={cpus_per_task}",
-    ]
+    fallback_log = array_fallback_log(output_dir)
     # ``$SID`` expands inside the runlog heredoc at runtime, like $(hostname).
     header = job_log.bash_header(
         engine=engine,
@@ -568,13 +695,18 @@ def build_array_script(
     script_lines = [
         "#!/bin/bash",
         "",
-        *sbatch_lines,
+        *sbatch,
+        f"#SBATCH --job-name={step_label}_array",
+        f'#SBATCH --output="{fallback_log}"',
+        f'#SBATCH --error="{fallback_log}"',
+        f"#SBATCH --ntasks={ntasks}",
+        f"#SBATCH --cpus-per-task={cpus_per_task}",
         "",
         "# Array manifest (generated by ChemRefine): the first argument, taken before",
         "# the template body can touch the positional parameters.",
         'CR_MANIFEST="${1:?array manifest path missing}"',
         "",
-        *body_lines,
+        *slurm_header.body,
         "",
         *resolution,
         *_run_body_lines(
@@ -590,6 +722,5 @@ def build_array_script(
         ),
     ]
 
-    script_path.parent.mkdir(parents=True, exist_ok=True)
-    script_path.write_text("\n".join(script_lines), encoding="utf-8")
+    io.write_tree_file(script_path, "\n".join(script_lines))
     return script_path

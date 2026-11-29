@@ -8,8 +8,11 @@ engine that drives both is ``test_engines_mlip_train_engine.py``.
 from __future__ import annotations
 
 import inspect
-from dataclasses import replace
+import os
+import sqlite3
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -23,7 +26,6 @@ from chemrefine.engines.mlip.registry import (
     requirement_from_options,
     trainer_for,
 )
-from chemrefine.engines.mlip.train import base as training
 from chemrefine.engines.mlip.train.base import (
     DatasetFiles,
     DatasetSplit,
@@ -33,8 +35,11 @@ from chemrefine.engines.mlip.train.base import (
     placeholders_for,
     render_config,
     split_structures,
+    write_labelled_db,
+    write_labelled_extxyz,
 )
-from chemrefine.errors import ConfigError
+from chemrefine.errors import ConfigError, OutputTreeError
+from chemrefine.ids import StepTemplate
 from chemrefine.state import Structure
 
 
@@ -46,27 +51,6 @@ def _labelled(sid: str, *, energy: float = -1.0) -> Structure:
         energy_hartree=energy,
         forces_ev_per_a=np.zeros((2, 3)),
     )
-
-
-def _boxed(split: DatasetSplit) -> DatasetSplit:
-    """``split`` with every structure in a 10 Å box — what a periodic-only library needs."""
-
-    def box(struct: Structure) -> Structure:
-        atoms = struct.atoms.copy()
-        atoms.set_cell(10.0 * np.eye(3))
-        atoms.pbc = True
-        return replace(struct, atoms=atoms)
-
-    return DatasetSplit(
-        train=tuple(map(box, split.train)),
-        valid=tuple(map(box, split.valid)),
-        test=tuple(map(box, split.test)),
-    )
-
-
-def _accepted(trainer: training.TrainerBase, split: DatasetSplit) -> DatasetSplit:
-    """``split`` as this trainer can take it: boxed when its model is periodic-only."""
-    return _boxed(split) if trainer.periodic_only else split
 
 
 def _plan(tmp_path: Path, **overrides: object) -> TrainingPlan:
@@ -143,8 +127,9 @@ def test_a_structure_without_energy_is_refused_by_name():
 def test_a_structure_without_forces_is_refused_by_name():
     """The likeliest real misconfiguration: a training step fed by a step computing no gradients."""
     bad = Structure(id="3", atoms=Atoms("H"), energy_hartree=-1.0, forces_ev_per_a=None)
-    with pytest.raises(ConfigError, match="structure 3 has no forces"):
+    with pytest.raises(ConfigError, match="structure 3 has no forces") as refused:
         split_structures([bad], valid_fraction=0.1, test_fraction=0.0, seed=1)
+    assert "a gradient or an optimisation job" in str(refused.value)
 
 
 def test_an_empty_ensemble_is_refused():
@@ -168,21 +153,15 @@ def test_counts_reads_as_a_sentence():
 
 
 # ---------------------------------------------------------------------------
-# render_config
+# render_config, and the template rules asked before it
 # ---------------------------------------------------------------------------
 
 
 def test_rendering_substitutes_the_placeholders(tmp_path: Path):
-    template = tmp_path / "step1.yaml"
-    template.write_text("train_file: $TRAIN_SET\nname: $RUN_NAME\n", encoding="utf-8")
+    template = StepTemplate(tmp_path / "step1.yaml", "train_file: $TRAIN_SET\nname: $RUN_NAME\n")
     dest = tmp_path / "out" / "rendered.yaml"
 
-    render_config(
-        template,
-        {"TRAIN_SET": "/data/train.xyz", "RUN_NAME": "train"},
-        required=frozenset({"TRAIN_SET"}),
-        dest=dest,
-    )
+    render_config(template, {"TRAIN_SET": "/data/train.xyz", "RUN_NAME": "train"}, dest=dest)
 
     assert dest.read_text(encoding="utf-8") == "train_file: /data/train.xyz\nname: train\n"
 
@@ -193,36 +172,52 @@ def test_rendering_leaves_a_placeholder_it_does_not_supply(tmp_path: Path):
     Substituting strictly would fail on every one of them, so an unknown name survives
     untouched rather than becoming an error or an empty string.
     """
-    template = tmp_path / "step1.yaml"
-    template.write_text("src: $TRAIN_SET\nlr: ${data.lr}\nbatch: $UNKNOWN\n", encoding="utf-8")
+    template = StepTemplate(
+        tmp_path / "step1.yaml", "src: $TRAIN_SET\nlr: ${data.lr}\nbatch: $UNKNOWN\n"
+    )
     dest = tmp_path / "rendered.yaml"
 
-    render_config(template, {"TRAIN_SET": "/d/t.db"}, required=frozenset({"TRAIN_SET"}), dest=dest)
+    render_config(template, {"TRAIN_SET": "/d/t.db"}, dest=dest)
 
     text = dest.read_text(encoding="utf-8")
     assert "${data.lr}" in text
     assert "$UNKNOWN" in text
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode")
+def test_a_config_the_run_directory_refuses_is_the_output_trees_refusal(tmp_path: Path):
+    """The rendered config is the training job's input, refused as any file of the run is."""
+    template = StepTemplate(tmp_path / "step1.yaml", "train_file: $TRAIN_SET\n")
+    sealed = tmp_path / "train"
+    sealed.mkdir()
+    sealed.chmod(0o555)
+    dest = sealed / "step1_train.yaml"
+    try:
+        with pytest.raises(OutputTreeError) as refused:
+            render_config(template, {"TRAIN_SET": "/d/t.xyz"}, dest=dest)
+    finally:
+        sealed.chmod(0o755)
+    assert str(refused.value) == f"cannot write {dest}: Permission denied"
+    assert isinstance(refused.value.__cause__, PermissionError)
+
+
 def test_a_template_that_never_names_the_dataset_is_refused_before_submitting(tmp_path: Path):
     """The price of rendering instead of patching, charged up front rather than an hour in."""
-    template = tmp_path / "step1.yaml"
-    template.write_text("max_num_epochs: 20\n", encoding="utf-8")
+    template = StepTemplate(tmp_path / "step1.yaml", "max_num_epochs: 20\n")
 
-    with pytest.raises(ConfigError, match=r"never references \$RUN_NAME, \$TRAIN_SET"):
-        render_config(
-            template,
-            {},
-            required=frozenset({"TRAIN_SET", "RUN_NAME"}),
-            dest=tmp_path / "rendered.yaml",
-        )
+    with pytest.raises(ConfigError, match=r"never references \$RUN_NAME, \$TRAIN_SET") as refused:
+        trainer_for("orb")().require_placeholders(_plan(tmp_path), template)
+    assert str(refused.value).startswith(f"MLIP training template {template.path} never references")
 
 
-def test_a_missing_template_reports_itself_as_a_config_error(tmp_path: Path):
-    with pytest.raises(ConfigError, match="MLIP training template not found"):
-        render_config(
-            tmp_path / "absent.yaml", {}, required=frozenset(), dest=tmp_path / "rendered.yaml"
-        )
+@pytest.mark.parametrize("task", sorted(registered_trainers()))
+def test_every_trainer_supplies_the_placeholders_that_carry_its_start(tmp_path: Path, task: str):
+    """A carrier the render never fills would pass the rule and hand the library nothing."""
+    trainer = trainer_for(task)()
+    plan = _plan(tmp_path, foundation="a-release")
+    provided = set(placeholders_for(trainer, plan, trainer.write_dataset(plan, _full_split())))
+    for fact, carriers in trainer.start_placeholders.items():
+        assert carriers <= provided, f"{task} carries {fact} through {sorted(carriers - provided)}"
 
 
 # ---------------------------------------------------------------------------
@@ -324,6 +319,21 @@ def test_the_registry_reports_its_own_membership():
     assert registered_extras() >= {"mlip-mace"}
 
 
+def test_every_declared_release_belongs_to_a_task_of_its_own_library():
+    """A release table keyed by a task another library owns could never be asked."""
+    for task in registered_backends():
+        library = backend_spec(task).library
+        for declared in library.releases:
+            assert backend_spec(declared).library is library, (task, declared)
+
+
+@pytest.mark.parametrize("task", sorted(registered_trainers()))
+def test_every_trainers_default_start_is_a_release_its_library_takes(task: str):
+    """An unset ``model_name`` starts from the declared default, which is never asked at t=0."""
+    if start := trainer_for(task).default_foundation:
+        backend_spec(task).library.release(task, start)
+
+
 def test_the_backend_requirement_follows_the_selection():
     requirement = requirement_from_options(
         {"task_name": "mace_off", "device": "cpu"}, require_trainer=True
@@ -360,21 +370,19 @@ def test_digest_of_reads_the_files_contents(tmp_path: Path):
     assert digest_of(model) != before
 
 
-def test_digest_of_is_computable_where_sha1_is_policy_restricted(tmp_path: Path, monkeypatch):
+def test_digest_of_is_computable_where_sha1_is_policy_restricted(
+    tmp_path: Path, sha1_fingerprints_only: None
+):
     """Recording what a training step produced must not need a restricted code path.
 
     `file_digest` handed the name `"sha1"` goes through `hashlib.new(...)` with
     `usedforsecurity` at its default, which a host allowing SHA-1 only as a fingerprint
-    refuses — failing a step for describing work it had already finished. Passing the
-    constructor keeps `new` out of it, which is what this pins.
+    refuses — failing a step for describing work it had already finished. Both halves are
+    pinned: the constructor is passed, keeping `new` out of it, and it is asked for a
+    fingerprint, which is the only SHA-1 such a host makes.
     """
     model = tmp_path / "model.pt"
     model.write_bytes(b"weights")
-
-    def refuse(name: str, *args: object, **kwargs: object):
-        raise AssertionError(f"hashlib.new({name!r}) is the path a crypto policy can refuse")
-
-    monkeypatch.setattr(training.hashlib, "new", refuse)
     assert len(digest_of(model)) == 16
 
 
@@ -473,22 +481,62 @@ def test_every_trainer_writes_its_dataset_in_the_orchestrators_process(tmp_path:
     environment is live.
     """
     trainer = trainer_for(task)()
-    files = trainer.write_dataset(_plan(tmp_path), _accepted(trainer, _full_split()))
+    files = trainer.write_dataset(_plan(tmp_path), _full_split())
     assert files.train.is_file()
     assert files.valid is not None and files.valid.is_file()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode")
+@pytest.mark.parametrize("task", sorted(registered_trainers()))
+def test_every_trainers_dataset_refuses_as_the_output_tree(tmp_path: Path, task: str):
+    """A dataset the run directory will not take stops the run as exit 11, named by file.
+
+    ``write_split`` is each library's own writer — extxyz through ase, an ASE sqlite
+    database — and sqlite refuses in an exception of its own: here a real
+    ``SQLITE_CANTOPEN``, named like any ``OSError``. The training split is written first, so
+    it is the file the refusal names, wherever this library keeps it.
+    """
+    trainer = trainer_for(task)()
+    opened = _plan(tmp_path / "open")
+    train = trainer.write_dataset(opened, _full_split()).train.relative_to(opened.run_dir)
+    plan = _plan(tmp_path / "sealed")
+    plan.run_dir.mkdir(parents=True)
+    plan.run_dir.chmod(0o555)
+    try:
+        with pytest.raises(OutputTreeError) as refused:
+            trainer.write_dataset(plan, _full_split())
+    finally:
+        plan.run_dir.chmod(0o755)
+    assert str(refused.value).startswith(f"cannot write {plan.run_dir / train}: ")
+    assert isinstance(refused.value.__cause__, (PermissionError, sqlite3.OperationalError))
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode")
+@pytest.mark.parametrize("task", sorted(registered_trainers()))
+def test_a_run_directory_the_tree_will_not_create_is_its_refusal(tmp_path: Path, task: str):
+    """The training run's directory is the first thing its dataset writes, for every library."""
+    plan = _plan(tmp_path / "sealed")
+    plan.run_dir.parent.mkdir()
+    plan.run_dir.parent.chmod(0o555)
+    try:
+        with pytest.raises(OutputTreeError) as refused:
+            trainer_for(task)().write_dataset(plan, _full_split())
+    finally:
+        plan.run_dir.parent.chmod(0o755)
+    assert str(refused.value) == f"cannot write {plan.run_dir}: Permission denied"
 
 
 @pytest.mark.parametrize("task", sorted(registered_trainers()))
 def test_every_trainer_covers_its_required_placeholders(tmp_path: Path, task: str):
     """What a trainer *requires* of a template, it must also *supply* to the render.
 
-    ``render_config`` refuses a template that references none of ``required_placeholders``;
+    ``require_placeholders`` refuses a template missing any of ``required_placeholders``;
     a required name the merged mapping never provides would make every template for that
     trainer unrenderable — a combination no caller can fix from the YAML.
     """
     trainer = trainer_for(task)()
     plan = _plan(tmp_path)
-    files = trainer.write_dataset(plan, _accepted(trainer, _full_split()))
+    files = trainer.write_dataset(plan, _full_split())
     provided = set(placeholders_for(trainer, plan, files))
     missing = trainer.required_placeholders - provided
     assert not missing, f"{task} requires placeholders it never supplies: {sorted(missing)}"
@@ -563,35 +611,47 @@ def test_a_missing_validation_set_is_refused_exactly_when_the_library_needs_one(
     if trainer.needs_validation:
         assert trainer.validation_reason, f"{task}: a refusal with no why-clause"
         with pytest.raises(ConfigError, match=f"{trainer.label} training needs a validation set"):
-            trainer.write_dataset(_plan(tmp_path), _accepted(trainer, split))
+            trainer.write_dataset(_plan(tmp_path), split)
     else:
-        files = trainer.write_dataset(_plan(tmp_path), _accepted(trainer, split))
+        files = trainer.write_dataset(_plan(tmp_path), split)
         assert files.train.is_file() and files.valid is None
 
 
 @pytest.mark.parametrize("task", sorted(registered_trainers()))
-def test_a_molecular_dataset_is_refused_exactly_when_the_library_is_periodic_only(
-    tmp_path: Path, task: str
+def test_a_molecular_dataset_is_boxed_exactly_when_the_library_is_periodic_only(
+    tmp_path: Path, task: str, caplog
 ):
-    """The refusal fires iff ``periodic_only`` — and says why in the library's words.
+    """A periodic-only library fits each molecule in a vacuum box, says so once, and trains.
 
     Every structure the pipeline holds is a molecule with no cell. A library whose model
     is periodic converts each one through a lattice (CHGNet: pymatgen's ``Structure``),
     and a zero lattice is a ``LinAlgError`` inside the training job, after the labelling
-    steps were paid for. The refusal is one base branch driven by one declaration; the
-    same data in a box passes, and a molecular library takes it unboxed.
+    steps were paid for. Any other library gets its structures exactly as they were.
     """
-    trainer = trainer_for(task)()
-    if trainer.periodic_only:
-        assert trainer.periodic_reason, f"{task}: a refusal with no why-clause"
-        with pytest.raises(ConfigError, match=f"{trainer.label} training needs a periodic cell"):
-            trainer.write_dataset(_plan(tmp_path), _full_split())
-        assert not (tmp_path / "train").exists(), "refused before anything was written"
-    files = trainer.write_dataset(_plan(tmp_path), _boxed(_full_split()))
-    assert files.train.is_file()
-    if not trainer.periodic_only:
-        files = trainer.write_dataset(_plan(tmp_path / "bare"), _full_split())
-        assert files.train.is_file()
+    import logging
+
+    from chemrefine.engines.mlip.train.engine import _as_fitted_by
+
+    library = backend_spec(task).library
+    split = _full_split()
+    with caplog.at_level(logging.WARNING, logger="chemrefine.engines.mlip.train.engine"):
+        fitted = _as_fitted_by(library, split)
+
+    pairs = [
+        (old, new)
+        for (_, olds), (_, news) in zip(split.items(), fitted.items(), strict=True)
+        for old, new in zip(olds, news, strict=True)
+    ]
+    if library.periodic_only:
+        assert all(new.atoms.cell.rank == 3 and new.atoms.pbc.all() for _, new in pairs)
+        assert all(old.atoms.cell.rank == 0 for old, _ in pairs), "the split was not moved"
+        assert f"{len(pairs)} structure(s) with no cell" in caplog.text
+        assert caplog.text.count("structure(s) with no cell") == 1, "said once"
+        assert library.periodic_reason in caplog.text
+    else:
+        assert all(new is old for old, new in pairs)
+        assert "periodic-only" not in caplog.text
+    assert trainer_for(task)().write_dataset(_plan(tmp_path), fitted).train.is_file()
 
 
 @pytest.mark.parametrize("task", sorted(registered_trainers()))
@@ -608,15 +668,13 @@ def test_non_neutral_data_warns_exactly_when_the_format_cannot_carry_it(
 
     trainer = trainer_for(task)()
     with caplog.at_level(logging.WARNING):
-        trainer.write_dataset(
-            _plan(tmp_path, charge=-1, multiplicity=2), _accepted(trainer, _full_split())
-        )
+        trainer.write_dataset(_plan(tmp_path, charge=-1, multiplicity=2), _full_split())
     warned = "no charge/spin channel" in caplog.text
     assert warned == (not trainer.charge_spin_aware), f"{task}: warning iff unaware"
 
     caplog.clear()
     with caplog.at_level(logging.WARNING):
-        trainer.write_dataset(_plan(tmp_path / "neutral"), _accepted(trainer, _full_split()))
+        trainer.write_dataset(_plan(tmp_path / "neutral"), _full_split())
     assert "no charge/spin channel" not in caplog.text
 
 
@@ -632,7 +690,7 @@ def test_an_empty_split_gets_no_file_from_any_trainer(tmp_path: Path, task: str)
         [_labelled(str(i)) for i in range(8)], valid_fraction=0.25, test_fraction=0, seed=1
     )
     plan = _plan(tmp_path)
-    files = trainer.write_dataset(plan, _accepted(trainer, split))
+    files = trainer.write_dataset(plan, split)
     assert files.test is None
     assert not list(plan.run_dir.glob("test.*")), f"{task}: an empty split left a file"
 
@@ -647,7 +705,7 @@ def test_every_trainer_supplies_the_dataset_placeholder(tmp_path: Path, task: st
     """
     trainer = trainer_for(task)()
     plan = _plan(tmp_path)
-    files = trainer.write_dataset(plan, _accepted(trainer, _full_split()))
+    files = trainer.write_dataset(plan, _full_split())
     assert placeholders_for(trainer, plan, files)["TRAIN_SET"] == str(files.train)
 
 
@@ -660,10 +718,12 @@ def test_no_trainer_mutates_the_pipelines_structures(tmp_path: Path, task: str):
     downstream cache keys.
     """
     structures = [_labelled(str(i)) for i in range(8)]
+    positions = [struct.atoms.get_positions().copy() for struct in structures]
     split = split_structures(structures, valid_fraction=0.25, test_fraction=0.125, seed=1)
     trainer = trainer_for(task)()
-    trainer.write_dataset(_plan(tmp_path), _accepted(trainer, split))
-    for struct in structures:
+    trainer.write_dataset(_plan(tmp_path), split)
+    for struct, before in zip(structures, positions, strict=True):
+        assert np.array_equal(struct.atoms.get_positions(), before), f"{task}: moved in place"
         assert struct.atoms.calc is None
         assert not struct.atoms.info, f"{task}: the seed's info dict gained training keys"
         assert struct.forces_ev_per_a is not None and not struct.forces_ev_per_a.flags.writeable
@@ -676,8 +736,53 @@ def test_the_shared_writer_refuses_an_unlabelled_structure(tmp_path: Path):
     structures that never went through the split's label check, and an unlabelled frame
     written silently would surface as a library-side KeyError an hour into the job.
     """
-    from chemrefine.engines.mlip.train.base import write_labelled_extxyz
-
     bare = Structure(id="9", atoms=Atoms("H"))
     with pytest.raises(ConfigError, match="structure 9 is missing"):
         write_labelled_extxyz(tmp_path / "train.xyz", [bare])
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode")
+@pytest.mark.parametrize(
+    ("write", "name"),
+    [(write_labelled_extxyz, "train.xyz"), (write_labelled_db, "train.db")],
+    ids=["extxyz", "db"],
+)
+def test_a_shared_writer_names_the_directory_it_could_not_create(
+    tmp_path: Path, write: Callable[..., Path], name: str
+):
+    """Each shared writer makes its file's directory first, and a refusal there names both."""
+    sealed = tmp_path / "train"
+    sealed.mkdir()
+    sealed.chmod(0o555)
+    path = sealed / "data" / name
+    try:
+        with pytest.raises(OutputTreeError) as refused:
+            write(path, [_labelled("0")])
+    finally:
+        sealed.chmod(0o755)
+    assert str(refused.value) == f"cannot write {path}: {path.parent}: Permission denied"
+
+
+def test_a_full_disk_under_a_labelled_database_is_the_output_trees_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """sqlite says the disk is full in an exception of its own; the refusal names the file.
+
+    A real ``SQLITE_FULL``: the connection to this database is given a page budget the
+    database outgrows with its first table, which sqlite answers as it answers a disk with
+    no room left.
+    """
+    path = tmp_path / "train" / "train.db"
+    real_connect = sqlite3.connect
+
+    def cramped(database: str, *args: Any, **kwargs: Any) -> sqlite3.Connection:
+        connection: sqlite3.Connection = real_connect(database, *args, **kwargs)
+        if Path(database) == path:
+            connection.execute("PRAGMA max_page_count = 1")
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", cramped)
+    with pytest.raises(OutputTreeError) as refused:
+        write_labelled_db(path, [_labelled("0")])
+    assert str(refused.value) == f"cannot write {path}: database or disk is full"
+    assert isinstance(refused.value.__cause__, sqlite3.OperationalError)

@@ -65,21 +65,18 @@ def test_mlip_engines_are_registered():
     assert "mlip-extopt" in ENGINES
 
 
-def test_mlff_engine_keys_normalize_to_mlip_at_config_layer():
-    """Legacy ``mlff*`` engine keys are rewritten to ``mlip*`` by the config
-    normalizer (the single place), so the registry only ever sees canonical names."""
+def test_v1s_mlff_engine_normalizes_to_the_extopt_engine_at_config_layer():
+    """v1.3.1's ``mlff`` engine is rewritten by the config normalizer (the single place)
+    to the engine that runs what v1.3.1 ran — ORCA over a gradient server — so the registry
+    only ever sees canonical names."""
     from chemrefine.config import Config
 
     cfg = Config(
         template_dir="./t",
-        steps=[
-            {"step": 1, "engine": "mlff", "operation": "opt_sp"},
-            {"step": 2, "engine": "mlff-extopt", "operation": "opt_sp"},
-            {"step": 3, "engine": "mlff-train", "operation": "mlip_train"},
-        ],
+        steps=[{"step": 1, "engine": "mlff", "operation": "opt_sp"}],
     )
-    assert [s.engine for s in cfg.steps] == ["mlip", "mlip-extopt", "mlip-train"]
-    assert get_engine(cfg.steps[1].engine).name == "mlip-extopt"
+    assert [s.engine for s in cfg.steps] == ["mlip-extopt"]
+    assert get_engine(cfg.steps[0].engine).name == "mlip-extopt"
 
 
 def test_mlip_direct_engine_is_not_nms_capable():
@@ -105,6 +102,27 @@ def test_mlip_engines_are_provisionable():
         assert isinstance(engine, ProvisionableEngine)
         req = engine.backend_requirement({"task_name": "mace_off"})
         assert (req.extra, req.import_name) == ("mlip-mace", "mace")
+
+
+@pytest.mark.parametrize("name", ["mlip", "mlip-extopt", "mlip-train"])
+def test_every_mlip_engine_holds_model_name_to_its_librarys_releases(name: str):
+    """The release check is the library's, so every engine that runs or trains it asks it.
+
+    An inference step naming ``medium`` under ``mace_omol`` passed every pre-run check and
+    died inside the job; the backend requirement, which the run's preflight asks of every
+    MLIP step, refuses it first. Unset is the library's own default and is not asked. The
+    aliases are read through the options model.
+    """
+    engine = get_engine(name)
+    wrong = {"task_name": "mace_omol", "model_name": "medium", "device": "cpu"}
+    refusal = "mace_omol has no release 'medium' (its releases: extra_large)"
+    with pytest.raises(ConfigError, match=re.escape(refusal)):
+        engine.backend_requirement(wrong)
+    for model_name in ("extra_large", ""):
+        options = {**wrong, "model_name": model_name}
+        assert engine.backend_requirement(options).extra == "mlip-mace"
+    with pytest.raises(ConfigError, match=re.escape("mace_off has no release 'tiny'")):
+        engine.backend_requirement({"task": "mace_off", "size": "tiny", "device": "cpu"})
 
 
 def test_orca_and_fake_are_not_provisionable():
@@ -330,7 +348,7 @@ def test_a_model_selection_that_would_run_as_bash_is_refused(knob: str):
 def _mlip_extopt_ctx(tmp_path: Path, **option_overrides) -> StepContext:
     template_dir = tmp_path / "templates"
     template_dir.mkdir(parents=True, exist_ok=True)
-    (template_dir / "step1.inp").write_text("! B3LYP def2-SVP\n", encoding="utf-8")
+    (template_dir / "step1.inp").write_text("! ExtOpt Opt\n", encoding="utf-8")
     (template_dir / "cpu.slurm.header").write_text(
         "#!/bin/bash\n#SBATCH --partition=normal\n",
         encoding="utf-8",
@@ -349,6 +367,7 @@ def _mlip_extopt_ctx(tmp_path: Path, **option_overrides) -> StepContext:
         step_dir=tmp_path / "outputs" / "step1",
         template_dir=template_dir,
         template=template_dir / "step1.inp",
+        operation=step_cfg.operation,
         scratch_dir=tmp_path / "scratch",
         prev_state=PipelineState(structures=(seed,)),
         charge=0,
@@ -408,7 +427,7 @@ def test_local_gpu_jobs_get_distinct_cuda_visible_devices(tmp_path: Path, monkey
 
     captured: list[dict | None] = []
 
-    def fake_submit(script_path, *, env=None, dispatch="auto"):
+    def fake_submit(script_path, *, batch=None, env=None, dispatch="auto"):
         captured.append(env)
         return f"local-{len(captured)}"
 
@@ -902,6 +921,7 @@ def _mlip_direct_ctx(tmp_path: Path, structures: tuple[Structure, ...], **overri
         step_dir=tmp_path / "outputs" / "step1_screen",
         template_dir=tmp_path,
         template=tmp_path / "step1.py",
+        operation=step_cfg.operation,
         scratch_dir=None,
         prev_state=PipelineState(structures=structures),
         charge=overrides.pop("charge", 0),
@@ -954,6 +974,7 @@ def test_mlip_direct_substitutes_option_placeholders(tmp_path: Path):
         step_dir=tmp_path / "out" / "step1_screen",
         template_dir=tmp_path,
         template=tmp_path / "step1.py",
+        operation=step_cfg.operation,
         scratch_dir=None,
         prev_state=PipelineState(structures=(_seed("0"),)),
         charge=0,
@@ -987,6 +1008,7 @@ def test_mlip_direct_substitutes_option_aliases(tmp_path: Path):
         step_dir=tmp_path / "out" / "step1_screen",
         template_dir=tmp_path,
         template=tmp_path / "step1.py",
+        operation=step_cfg.operation,
         scratch_dir=None,
         prev_state=PipelineState(structures=(_seed("0"),)),
         charge=0,
@@ -1120,10 +1142,12 @@ def test_mlip_direct_submit_respects_cores_option(tmp_path: Path):
 
 
 def test_build_orb_success_path(monkeypatch):
-    """The v3 layout, whose loaders return ``(model, atoms_adapter)``: the model is what
-    reaches the calculator, and the step's device reaches both the loader and the
-    calculator — asserted on the calls, not on the mock's own return value."""
-    pretrained = types.SimpleNamespace(orb_v2=MagicMock(return_value=("ORBFF", "ADAPTER")))
+    """The loader's ``(model, atoms_adapter)`` both reach the calculator, and the step's
+    device reaches both the loader and the calculator — asserted on the calls, not on the
+    mock's own return value."""
+    orb_v2 = MagicMock(return_value=("ORBFF", "ADAPTER"))
+    orb_v2.__name__ = "orb_v2"
+    pretrained = types.SimpleNamespace(orb_v2=orb_v2, ORB_PRETRAINED_MODELS={"orb-v2": orb_v2})
     forcefield = types.ModuleType("orb_models.forcefield")
     forcefield.pretrained = pretrained
     calc_mod = types.ModuleType("orb_models.forcefield.inference.calculator")
@@ -1141,11 +1165,8 @@ def test_build_orb_success_path(monkeypatch):
 
     spec = CalculatorSpec(task_name="orb", model_name="orb_v2", device="cuda", weights=None)
     assert _build_orb(spec) == "ORB_CALC"
-    pretrained.orb_v2.assert_called_once_with(device="cuda")
-    calc_mod.ORBCalculator.assert_called_once_with("ORBFF", device="cuda")
-
-
-# --- orb older-layout fallback ----------------------------------------------
+    pretrained.orb_v2.assert_called_once_with(device="cuda", compile=False)
+    calc_mod.ORBCalculator.assert_called_once_with("ORBFF", "ADAPTER", device="cuda")
 
 
 def _runnable_libraries() -> list[ParameterSet]:
@@ -1172,46 +1193,13 @@ def _runnable_libraries() -> list[ParameterSet]:
 def test_backend_missing_dependency_names_the_extra(lib, package, extra, tasks, monkeypatch):
     """A missing backend lib → a helpful ImportError naming the package + extra.
 
-    Every task of the library is tried: one whose builder refuses before its lazy
-    import (``custom_mace`` with nothing to load) may raise its own ConfigError, but at
-    least one task per library must reach the import and surface the install hint.
+    Every task of the library is tried, and each must reach its lazy import and surface
+    the install hint: no builder refuses before it imports its library.
     """
     monkeypatch.setitem(sys.modules, lib, None)  # force the lazy import to fail
     from chemrefine.engines.mlip.calculator import build_calculator
 
-    hints: list[str] = []
     for task in tasks:
-        try:
+        with pytest.raises(ImportError) as exc:
             build_calculator(task_name=task, model_name="x")
-        except ImportError as exc:
-            hints.append(str(exc))
-        except ConfigError:
-            continue  # a pre-import refusal is that builder's own documented business
-    assert hints, f"no {extra} task reaches its lazy import — the install hint can never fire"
-    for hint in hints:
-        assert re.search(f"{package}.*{extra}", hint), hint
-
-
-def test_build_orb_older_layout(monkeypatch):
-    """When the v3 ``inference.calculator`` import fails, fall back to the older path."""
-    pretrained = types.SimpleNamespace(orb_v2=MagicMock(return_value="ORBFF"))
-    forcefield = types.ModuleType("orb_models.forcefield")
-    forcefield.pretrained = pretrained
-    older_calc = types.ModuleType("orb_models.forcefield.calculator")
-    older_calc.ORBCalculator = MagicMock(return_value="OLD_CALC")
-    for name, mod in {
-        "orb_models": types.ModuleType("orb_models"),
-        "orb_models.forcefield": forcefield,
-        # v3 layout absent (None ⇒ ImportError) → exercises the older-layout branch
-        "orb_models.forcefield.inference.calculator": None,
-        "orb_models.forcefield.calculator": older_calc,
-    }.items():
-        monkeypatch.setitem(sys.modules, name, mod)
-
-    from chemrefine.engines.mlip.backends.orb import _build_orb
-    from chemrefine.engines.mlip.registry import CalculatorSpec
-
-    spec = CalculatorSpec(task_name="orb", model_name="orb_v2", device="cpu", weights=None)
-    assert _build_orb(spec) == "OLD_CALC"
-    # A bare-model loader, the older layout: the same device discipline holds.
-    older_calc.ORBCalculator.assert_called_once_with("ORBFF", device=spec.device)
+        assert re.search(f"{package}.*{extra}", str(exc.value)), str(exc.value)

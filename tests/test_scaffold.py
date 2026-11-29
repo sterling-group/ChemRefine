@@ -10,14 +10,18 @@ full text, so wording can evolve without rewriting these tests.
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
+from string import Template
 from typing import Literal
 
 import pytest
 import yaml
 
+from chemrefine import io
 from chemrefine.config import Config, load_config
-from chemrefine.errors import EngineNotFoundError
+from chemrefine.engines._script.engine import ScriptEngine
+from chemrefine.errors import EngineNotFoundError, WriteRefusedError
 from chemrefine.scaffold import TemplatePlan, _starter_for, plan_templates, scaffold_templates
 
 
@@ -127,6 +131,8 @@ def test_each_bundled_engine_gets_its_own_starter(tmp_path: Path):
         {"step": 3, "engine": "mlip"},
         {"step": 4, "engine": "pyscf", "options": {"basis": "def2-svp", "xc": "pbe"}},
         {"step": 5, "engine": "mlip-train", "options": {"task_name": "mace_off", "device": "cpu"}},
+        {"step": 6, "engine": "mlip-extopt"},
+        {"step": 7, "engine": "pyscf-extopt"},
     )
     scaffold_templates(config)
 
@@ -140,10 +146,14 @@ def test_each_bundled_engine_gets_its_own_starter(tmp_path: Path):
     assert "pyscf" in read("step4.py")
     assert "converged = bool(mf.converged)" in read("step4.py")
     assert "NOT runnable" in read("step5.yaml")
+    for extopt in ("step6.inp", "step7.inp"):
+        # ORCA computes a step itself unless its `!` line names ExtOpt.
+        assert "! ExtOpt Opt" in read(extopt)
+        assert "B3LYP" not in read(extopt)
 
 
 # ---------------------------------------------------------------------------
-# Starter fallbacks (third-party engine shapes the bundled set cannot exercise)
+# Starters come from the engine
 # ---------------------------------------------------------------------------
 
 
@@ -159,21 +169,14 @@ def _plan(
     )
 
 
-def test_unknown_engines_fall_back_by_suffix_then_generically():
-    assert "$XYZ_PATH" in _starter_for(_plan("step1.py", "somebody-elses-engine"))
-    assert "%pal" in _starter_for(_plan("step1.inp", "somebody-elses-orca"))
-    assert "ChemRefine step template" in _starter_for(_plan("step1.toml", "exotic"))
-    assert "ChemRefine step template" in _starter_for(_plan("step1.toml", None))
-
-
 def test_a_drop_in_engine_declares_its_own_starter():
     """``template_starter`` on the engine is what ``chemrefine scaffold`` writes for it.
 
     Keyed by name in ``scaffold.py``, a starter was one more central list an engine had to
-    be added to — and a drop-in got the suffix fallback however good its own example was.
-    Declared on the class it travels with the engine (the ExtOpt engines inherit ORCA's by
-    inheriting ORCA); the fallback stays for an engine that declares none, and the contract
-    comment is still filled in here, so a script engine's starter names its own fields.
+    be added to — and a drop-in got a suffix-shaped guess however good its own example was.
+    Declared on the class it travels with the engine, and is the only source: registration
+    refuses a template engine that declares none. The contract comment is still filled in
+    here, so a script engine's starter names its own fields.
     """
     from chemrefine.engines.api import ENGINES, register
 
@@ -224,9 +227,12 @@ def test_the_template_driven_starters_render_the_real_geometry(tmp_path: Path):
     writer pins the pair: the seed's coordinates must land, and the placeholder must go.
     """
     from chemrefine.engines.orca import input as orca_input
+    from chemrefine.engines.orca import inspect
     from chemrefine.engines.orca.engine import OrcaEngine
+    from chemrefine.engines.orca.extopt.engine import ExtOptOrcaEngine
     from chemrefine.engines.qchem import input as qchem_input
     from chemrefine.engines.qchem.engine import QchemEngine
+    from chemrefine.ids import require_template
     from chemrefine.io import write_single_xyz
 
     xyz = write_single_xyz(
@@ -237,7 +243,7 @@ def test_the_template_driven_starters_render_the_real_geometry(tmp_path: Path):
     qchem_tpl.write_text(QchemEngine.template_starter, encoding="utf-8")
     rendered = qchem_input.build_input(
         xyz_path=xyz,
-        template_path=qchem_tpl,
+        template=require_template(qchem_tpl, label="Q-Chem"),
         output_path=tmp_path / "q" / "step1_0.in",
         charge=0,
         multiplicity=1,
@@ -250,27 +256,88 @@ def test_the_template_driven_starters_render_the_real_geometry(tmp_path: Path):
     orca_tpl.write_text(OrcaEngine.template_starter, encoding="utf-8")
     rendered = orca_input.build_input(
         xyz_path=xyz,
-        template_path=orca_tpl,
+        template=require_template(orca_tpl, label="ORCA"),
         output_path=tmp_path / "o" / "step1_0.inp",
         charge=0,
         multiplicity=1,
     ).read_text(encoding="utf-8")
     assert f"* xyzfile 0 1 {xyz}" in rendered
 
+    extopt_tpl = tmp_path / "extopt.inp"
+    extopt_tpl.write_text(ExtOptOrcaEngine.template_starter, encoding="utf-8")
+    rendered = orca_input.build_input(
+        xyz_path=xyz,
+        template=require_template(extopt_tpl, label="ORCA"),
+        output_path=tmp_path / "e" / "step1_0.inp",
+        charge=0,
+        multiplicity=1,
+        extra_blocks='%method\n  ProgExt "/w.sh"\nend',
+    ).read_text(encoding="utf-8")
+    assert "! ExtOpt Opt" in rendered
+    assert f"* xyzfile 0 1 {xyz}" in rendered
+    assert inspect.inspect_template(ExtOptOrcaEngine.template_starter) == inspect.OrcaInputInfo(
+        operation="opt_sp", is_ts=False, has_freq=False, has_extopt=True, pal=4, maxcore=None
+    )
 
-def test_an_unwritable_template_dir_is_a_config_error_not_a_traceback(tmp_path: Path):
-    """A disk refusal carries the documented exit code, wherever the caller sits.
+
+def _hands_the_species_to_its_code(template: str) -> bool:
+    """Whether a step's charge and multiplicity reach what a script template *runs*.
+
+    Rendered with two numbers nothing else would put there, both must be constants of the
+    parsed program. A placeholder named in a comment is no part of it, and neither is one
+    inside a string.
+    """
+    charge, multiplicity = 97, 89
+    values = {"CHARGE": charge, "MULTIPLICITY": multiplicity}
+    script = Template(template)
+    rendered = script.safe_substitute({n: values.get(n, 0) for n in script.get_identifiers()})
+    constants = [n.value for n in ast.walk(ast.parse(rendered)) if isinstance(n, ast.Constant)]
+    return charge in constants and multiplicity in constants
+
+
+def test_every_script_template_chemrefine_ships_hands_the_species_to_its_code(
+    tmp_path: Path, shipped_engines: dict[str, type]
+):
+    """A starter, an example or a live case that left them out would teach leaving them out.
+
+    A user's script may set its own charge and spin, and nothing asks it not to. One of ours
+    that does not pass the step's on runs every charged or open-shell step as whatever its
+    library assumes, the result filed under the species the config declares. Asked of the
+    code, not the text: an example named both placeholders in its opening comment and
+    handed neither to its calculator.
+    """
+    repo = Path(__file__).resolve().parents[1]
+    scripted = sorted(n for n, cls in shipped_engines.items() if issubclass(cls, ScriptEngine))
+    config = _config(tmp_path, *({"step": i, "engine": n} for i, n in enumerate(scripted, 1)))
+    starters = [path for path in scaffold_templates(config) if path.suffix == ".py"]
+    assert len(starters) == len(scripted) > 0, "one starter for each script engine"
+    shipped = {
+        **{f"the {name} starter": path for name, path in zip(scripted, starters, strict=True)},
+        **{
+            path.relative_to(repo).as_posix(): path
+            for home in ("examples", "tests/data/e2e/cases")
+            for path in sorted((repo / home).rglob("templates/*.py"))
+        },
+    }
+    assert len(shipped) > len(starters), "the examples and the live cases are found"
+
+    without = [
+        name
+        for name, path in shipped.items()
+        if not _hands_the_species_to_its_code(path.read_text(encoding="utf-8"))
+    ]
+    assert without == []
+
+
+def test_a_template_dir_the_filesystem_refuses_is_a_write_refusal_naming_it(tmp_path: Path):
+    """A ``template_dir`` that cannot be created is a refused write, wherever the caller sits.
 
     This seam serves the CLI, the GUI and the MCP tools, and all three promise failures
-    the taxonomy names: the CLI catches only ``ChemRefineError``, and the GUI's handler
-    re-raises anything else as a 500 with a logged traceback — for what is an ordinary
-    read-only tree or an exhausted quota (ENOSPC on HPC scratch is the everyday case).
+    the taxonomy names. A read-only tree or an exhausted quota (ENOSPC on HPC scratch is
+    the everyday case) is the machine's to fix, so it carries the refused write's class and
+    code and names the directory — never the config's, whose reader would look for a typo.
     """
     import os
-
-    import pytest
-
-    from chemrefine.errors import ConfigError
 
     if os.geteuid() == 0:
         pytest.skip("root writes everywhere; the permission wall cannot be built")
@@ -285,10 +352,12 @@ def test_an_unwritable_template_dir_is_a_config_error_not_a_traceback(tmp_path: 
         encoding="utf-8",
     )
     try:
-        with pytest.raises(ConfigError, match="cannot scaffold"):
+        with pytest.raises(WriteRefusedError) as refusal:
             scaffold_templates(load_config(path))
     finally:
         fortress.chmod(0o755)
+    assert type(refusal.value) is WriteRefusedError
+    assert str(refusal.value) == f"cannot write {fortress / 'templates'}: Permission denied"
 
 
 def test_steps_sharing_a_template_scaffold_it_once(tmp_path: Path):
@@ -321,10 +390,6 @@ def test_a_starter_that_fails_to_write_leaves_the_edited_template_intact(
     """
     import os
 
-    import pytest
-
-    from chemrefine.errors import ConfigError
-
     config = _config(tmp_path, {"step": 1, "engine": "orca"})
     template = tmp_path / "templates" / "step1.inp"
     template.parent.mkdir()
@@ -334,7 +399,7 @@ def test_a_starter_that_fails_to_write_leaves_the_edited_template_intact(
         raise OSError("No space left on device")
 
     monkeypatch.setattr(os, "fsync", refuse)
-    with pytest.raises(ConfigError, match="cannot scaffold"):
+    with pytest.raises(WriteRefusedError, match="No space left on device"):
         scaffold_templates(config, overwrite=True)
     assert template.read_text(encoding="utf-8") == "! Mine\n"
     assert not list(template.parent.glob(".tmp_*"))
@@ -361,30 +426,61 @@ def test_a_cross_engine_template_share_is_refused_at_planning(tmp_path: Path):
         plan_templates(config)
 
 
-def test_a_mid_scaffold_failure_names_what_already_landed(tmp_path: Path, monkeypatch):
-    """A disk refusal partway through says which starters are already on disk.
+def test_a_scaffold_refused_partway_names_the_starter_and_a_second_run_writes_the_rest(
+    tmp_path: Path, monkeypatch
+):
+    """A disk refusal partway through names the starter it stopped at, and loses nothing.
 
-    The failure leaves the earlier starters behind — whole, each written atomically —
-    and nothing at all where the failed one would have been, so a retry writes it; naming
-    what landed is what makes the partial state inspectable rather than invisible.
+    Starters land in plan order, each whole or not at all, so the named file is where the
+    plan stopped: the ones before it are on disk, it is not, and the same command again
+    keeps the first and writes the rest.
     """
-    import pytest
-
-    from chemrefine import scaffold as scaffold_module
-    from chemrefine.errors import ConfigError
-
     config = _config(
         tmp_path,
         {"step": 1, "engine": "orca"},
         {"step": 2, "engine": "qchem"},
     )
-    real_write = scaffold_module.atomic_write
+    templates = tmp_path / "templates"
+    real_write = io.atomic_write
 
-    def fail_on_qchem(path: Path, data: bytes) -> None:
+    def full_at_the_second(path: Path, data: bytes, *, mode: int | None = None) -> None:
         if path.name == "step2.in":
             raise OSError(28, "No space left on device")
-        real_write(path, data)
+        real_write(path, data, mode=mode)
 
-    monkeypatch.setattr(scaffold_module, "atomic_write", fail_on_qchem)
-    with pytest.raises(ConfigError, match=r"already written before the failure: .*step1\.inp"):
+    with monkeypatch.context() as full_disk:
+        full_disk.setattr(io, "atomic_write", full_at_the_second)
+        with pytest.raises(WriteRefusedError) as refusal:
+            scaffold_templates(config)
+    assert str(refusal.value) == f"cannot write {templates / 'step2.in'}: No space left on device"
+    assert [p.name for p in templates.iterdir()] == ["step1.inp"]
+    assert [p.name for p in scaffold_templates(config)] == ["step2.in", "cpu.slurm.header"]
+
+
+def test_a_template_directory_behind_a_wall_is_the_writes_refusal_not_the_plans(
+    tmp_path: Path, unsearchable
+):
+    """The plan asks whether each starter is there, and the write that follows answers.
+
+    Under a directory this account cannot search, ``Path.is_file`` raises
+    ``PermissionError`` on Python 3.11 to 3.13 — the plan itself was a traceback — and
+    answers ``False`` on 3.14. A starter that cannot be seen is planned as missing on
+    every Python, and the write names what the filesystem refuses.
+    """
+    private = tmp_path / "private"
+    templates = private / "templates"
+    templates.mkdir(parents=True)
+    path = tmp_path / "input.yaml"
+    path.write_text(
+        yaml.safe_dump({"template_dir": str(templates), "steps": [{"step": 1, "engine": "orca"}]}),
+        encoding="utf-8",
+    )
+    config = load_config(path)
+    unsearchable(private)
+
+    assert [(plan.path.name, plan.exists) for plan in plan_templates(config)] == [
+        ("step1.inp", False),
+        ("cpu.slurm.header", False),
+    ]
+    with pytest.raises(WriteRefusedError, match=r"^cannot write .*: Permission denied$"):
         scaffold_templates(config)

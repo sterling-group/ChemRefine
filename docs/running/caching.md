@@ -51,7 +51,9 @@ format, and it would be silent. The step rebuilds instead.
 The cache identity is layered the way a step's work is layered:
 
 - a **row key** per structure — everything that determines *that structure's job*:
-  the engine and operation, the template's **contents** (a digest of the resolved
+  the engine and the operation its outputs are read as (declared, or inferred from the
+  template — spelling out the one the template implies moves no key), the template's
+  **contents** (a digest of the resolved
   `StepContext.template`, so editing a template in place re-runs its rows even though
   the basename is unchanged), the **effective** charge and multiplicity (the values
   jobs render, whether set on the step or inherited from the workflow), the options
@@ -61,7 +63,8 @@ The cache identity is layered the way a step's work is layered:
   is keyed by its basename, so a tree copied elsewhere derives the same key), and the
   parent structure's own content (ID, symbols, coordinates, energy);
 - a **resolution key** for an NMS step — the flag plus the `nms` options, split into
-  the *criterion* (`target`, `ts_mode_index`) and the *search*
+  the *criterion* (`target` as resolved — a TS-optimising template with no `target`
+  keys `ts` — and `ts_mode_index`) and the *search*
   (`displacement_value`, `num_random_displacements`, `seed`). It touches no row key:
   round-1 jobs are byte-identical with NMS on or off, which is what makes turning
   `nms: true` on over a finished run cost only the displacement children;
@@ -69,8 +72,8 @@ The cache identity is layered the way a step's work is layered:
   resolution key. An exact match serves the whole step from `step.json`; every finer
   question is asked of the rows.
 
-If the seed file, a template's contents, an option a job can read, or any upstream
-result changes, the affected **rows** change — and `resume` recomputes exactly those
+If the seed file, a template's contents, an option that decides what a job computes, or
+any upstream result changes, the affected **rows** change — and `resume` recomputes exactly those
 rows, at that step and at every step downstream, adopting the rest from disk
 (see below).
 
@@ -78,7 +81,9 @@ The `sample:` filter is deliberately **excluded** from every key: the cache stor
 the *pre-filter* results and filtering re-runs on every load, so tuning a filter is
 a cache hit (re-filter), not a re-computation. `on_failure` is likewise excluded —
 it has its own repair path. The `executables` map is a machine-local fact and is not
-part of a step's identity.
+part of a step's identity. Nor is an option that chooses where or how a job runs rather
+than what it computes — the interpreter, the core count, how long to wait on one call —
+so raising one over a finished step leaves it a cache hit.
 
 ### Quantum inputs and artifacts
 
@@ -124,14 +129,17 @@ support recovery:
   `rerun` / recovery can rehydrate which input produced which output after a restart.
   Paths are spelled relative to the step directory, so the record moves with the tree.
   It also carries the step's **provenance** — the fingerprint, the resolution's
-  criterion and search halves, and each row's own key — written *before* any job is submitted. That is
+  search half, and each row's own key — written *before* any job is submitted. That is
   what lets a later `resume` prove, structure by structure, that an output on disk is
-  the one this configuration would compute: matching rows are **adopted** (re-parsed,
-  never resubmitted) and only the rest run. A manifest *without* row provenance — an
-  output tree from before these rules, or one hand-written for a v1 adoption — is
-  never silently trusted or silently discarded: `resume` stops and names the fix,
-  `chemrefine rebuild-cache N`, which re-parses the outputs under the current rules,
-  submits nothing, and records the provenance.
+  the one this configuration would compute: matching rows are **adopted** (a usable
+  output is re-parsed, and nothing is prepared or submitted for it, so it keeps the
+  input files of the job that wrote it) and only the rest run. A manifest *without*
+  that provenance — one hand-written for a v1 adoption — is never silently trusted or
+  silently discarded: `resume` stops and names the fix, `chemrefine rebuild-cache N`,
+  which re-parses the outputs under the current rules, submits nothing, and records the
+  provenance. A training step has one job and no rows, so its one product is proven by
+  the step's fingerprint together with the job's own runlog: `resume` adopts a model
+  that was trained for this configuration by a job that finished, and trains nothing.
 - **`failed_jobs.json`** — the ledger of failed structures (`structure_id`,
   `reason`); always written for visibility, but only `stop` failures are *pending*.
 
@@ -156,8 +164,8 @@ So each run holds an advisory lock — `<output_dir>/.chemrefine.lock`, naming
 its pid, host and start time — for its whole duration, and a second run against
 the same tree fails fast with exit code `10` instead. A lock whose holder died
 on the same host is detected and reclaimed automatically; one left by a run
-killed on *another* host cannot be liveness-checked from here and must be
-deleted by hand — see
+killed on *another* host, or inside a container on this one, cannot be
+liveness-checked from here and must be deleted by hand — see
 [troubleshooting](when-a-run-fails.md#another-run-holds-this-output-tree).
 
 ## Result records
@@ -173,8 +181,8 @@ runs additionally leave ORCA's own `basename.property.json` (requested via
 ## Cache format version
 
 `step.json` records a `cache_format` version. A document written by an older,
-incompatible layout — or a summary-only sidecar carrying no `structures` — is rejected on
-load, forcing a clean rebuild rather than a silent wrong read. The document also names the
+incompatible layout, or one missing any field this version reads, is rejected on load,
+forcing a clean rebuild rather than a silent wrong read. The document also names the
 digest of the `arrays.npz` it was written with, so a sidecar left by a *different* save is
 rejected the same way rather than pairing one structure's energy with another's geometry.
 

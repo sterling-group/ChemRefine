@@ -14,7 +14,7 @@ from chemrefine.engines.qiskit.journal import (
     read_journal,
     request_digest,
 )
-from chemrefine.errors import ConfigError
+from chemrefine.errors import ConfigError, OutputTreeError
 
 
 def summary():
@@ -171,10 +171,10 @@ def test_failed_atomic_replace_leaves_intent_and_no_temporary_file(tmp_path, mon
         raise OSError("disk unavailable")
 
     monkeypatch.setattr(Path, "replace", fail)
-    with pytest.raises(OSError):
+    with pytest.raises(OutputTreeError, match="disk unavailable"):
         store.update(record, "submission_unknown", error_kind="TimeoutError")
     assert read_journal(tmp_path)[0].state == "intent"
-    assert not list(tmp_path.glob(".request-*"))
+    assert not list(tmp_path.glob(".tmp_*.part"))
 
 
 def test_returned_job_id_is_in_error_when_post_submission_disk_write_fails(tmp_path, monkeypatch):
@@ -208,15 +208,14 @@ def test_journal_uses_file_sync_on_platforms_without_directory_descriptors(tmp_p
     from chemrefine.engines.qiskit import journal
 
     calls = []
-    original = journal.os
+    original = journal.os.fsync
 
     def sync(descriptor):
         calls.append(descriptor)
-        return original.fsync(descriptor)
+        return original(descriptor)
 
-    monkeypatch.setattr(
-        journal, "os", SimpleNamespace(name="nt", fdopen=original.fdopen, fsync=sync)
-    )
+    monkeypatch.setattr(journal.io.os, "fsync", sync)
+    monkeypatch.setattr(journal, "os", SimpleNamespace(name="nt"))
     record = RequestJournal(tmp_path).begin(request_digest(b"r"), summary())
     assert read_journal(tmp_path) == (record,)
     assert len(calls) == 1

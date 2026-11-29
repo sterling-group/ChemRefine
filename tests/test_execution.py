@@ -9,6 +9,11 @@ The ORCA-specific submit paths (script contents, job arrays) are covered in
 
 from __future__ import annotations
 
+import errno
+import os
+import re
+import subprocess
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import ClassVar
@@ -25,10 +30,18 @@ from chemrefine.errors import (
     ChemRefineError,
     ConfigError,
     JobSubmissionError,
+    OutputTreeError,
     ThrottleTimeoutError,
 )
 from chemrefine.slurm import dispatch
-from chemrefine.state import JobBatch, PipelineState, RunBlock, StepContext, Structure
+from chemrefine.state import (
+    JobBatch,
+    PipelineState,
+    RunBlock,
+    StepContext,
+    StepInputs,
+    Structure,
+)
 
 
 class _FakeJobEngine(JobEngine):
@@ -42,7 +55,7 @@ class _FakeJobEngine(JobEngine):
     # Not a ClassVar: the tests set it per instance to vary GPU demand.
     gpu_count: int = 0
 
-    def build_input(self, *, xyz_path, template_path, input_path, output_path, ctx) -> None:
+    def build_input(self, *, xyz_path, template, input_path, output_path, ctx) -> None:
         input_path.write_text("fake input\n", encoding="utf-8")
 
     def run_block(self, ctx, inp_path, out_path) -> RunBlock:
@@ -75,6 +88,7 @@ def _ctx(
         step_dir=tmp_path / "outputs" / "step1",
         template_dir=template_dir,
         template=template_dir / "step1.inp",
+        operation="opt_sp",
         scratch_dir=tmp_path / "scratch",
         prev_state=PipelineState(structures=seeds),
         charge=0,
@@ -173,6 +187,15 @@ def test_a_layout_exceeding_the_budget_is_refused(_submit, _finished, tmp_path: 
         _execution.run_batch(engine, inputs, ctx)
 
 
+def test_a_gpu_step_with_no_known_budget_is_not_refused_for_it(tmp_path: Path):
+    """``None`` is "no bound known" (``validate`` with ``max_gpus`` unset), not zero GPUs."""
+    engine = _FakeJobEngine()
+    engine.gpu_count = 1
+    shape = _execution.check_batch(engine, _ctx(tmp_path), local=True, gpu_budget=None)
+    assert shape == _execution.BatchShape(ntasks=1, cpus_per_task=1, gpus=1)
+    assert shape.cores == 1
+
+
 def test_a_degenerate_layout_is_an_engine_bug(tmp_path: Path):
     """A zero in either factor is a broken engine, reported as such — not a throttler crash."""
     engine = _ThreadedJobEngine()
@@ -181,7 +204,7 @@ def test_a_degenerate_layout_is_an_engine_bug(tmp_path: Path):
         patch.object(_ThreadedJobEngine, "slurm_layout", return_value=(0, 4)),
         pytest.raises(ChemRefineError, match="both must be at least 1"),
     ):
-        _execution._BatchPlan.of(engine, ctx, local=True)
+        _execution.check_batch(engine, ctx, local=True, gpu_budget=None)
 
 
 @patch.object(slurm, "finished_jobs", side_effect=lambda ids, **_: set(ids))
@@ -203,7 +226,7 @@ def test_header_name_picks_cuda_for_a_gpu_step(tmp_path: Path):
     ctx = _ctx(tmp_path)
     assert _execution._header_name(engine, ctx) == "cpu.slurm.header"
     engine.gpu_count = 1
-    assert _execution._header_name(engine, ctx) == slurm.header_name_for_device("cuda")
+    assert _execution._header_name(engine, ctx) == "cuda.slurm.header"
     override = ctx.step_cfg.model_copy(update={"slurm_template": "special.header"})
     assert _execution._header_name(engine, replace(ctx, step_cfg=override)) == "special.header"
 
@@ -303,17 +326,17 @@ def test_run_batch_allows_multi_gpu_step_under_slurm(_submit, _finished_jobs, tm
 def test_run_batch_terminates_local_jobs_when_a_submission_fails(tmp_path: Path):
     """A mid-batch failure unwinds through the cleanup, not past it.
 
-    _LOCAL_PROCS is module-global, so without the try/finally any exception between the
+    _LOCAL_PROCS is module-global, so without the unwind any exception between the
     first submit and the drain — a throttle timeout, a submission error, Ctrl-C — leaves real
     background children running. They keep competing for the cores of whatever the user runs
     next, and their log handles stay open.
     """
     engine = _FakeJobEngine()
-    ctx = _ctx(tmp_path, ids=("0", "1", "2"))
+    ctx = _ctx(tmp_path, ids=("0", "1", "2"), dispatch="local")
     inputs = engine.prepare(ctx)
     terminated: list[tuple[str, ...]] = []
 
-    def failing_submit(script_path, *, env=None, dispatch="auto"):
+    def failing_submit(script_path, *, batch=None, env=None, dispatch="auto"):
         if len(terminated) or script_path.stem.endswith("_1"):
             raise JobSubmissionError("sbatch refused the job")
         return "local-1"
@@ -340,25 +363,429 @@ def test_an_unwinding_batch_keeps_its_slurm_leases(tmp_path: Path):
 
     A driver that dies mid-batch leaves its SLURM jobs running by design; their recorded
     leases are the only evidence the resume fence has, so the exception path must keep
-    them while dropping the leases of the local jobs it just terminated.
+    them — the batch's tag and the id beside it — while dropping the leases of the local
+    jobs it just terminated.
     """
     engine = _FakeJobEngine()
-    ctx = _ctx(tmp_path, ids=("0", "1", "2"))
+    ctx = replace(_ctx(tmp_path, ids=("0", "1", "2"), dispatch="slurm"), max_cores=3)
     inputs = engine.prepare(ctx)
 
     with (
+        patch.object(dispatch, "sbatch_available", return_value=True),
         patch.object(
             slurm,
             "submit",
             side_effect=["12345", "local-1", JobSubmissionError("sbatch refused the job")],
-        ),
+        ) as submit,
         patch.object(slurm, "finished_jobs", side_effect=lambda ids, **_: set()),
         patch.object(slurm, "terminate_local_jobs"),
         pytest.raises(JobSubmissionError),
     ):
         _execution.run_batch(engine, inputs, ctx)
 
-    assert [lease.id for lease in slurm.load_leases(ctx.step_dir)] == ["12345"]
+    batch = submit.call_args.kwargs["batch"]
+    assert [lease.id for lease in slurm.load_leases(ctx.step_dir)] == [batch, "12345"]
+
+
+@patch.object(slurm, "finished_jobs", side_effect=lambda ids, **_: set(ids))
+@patch.object(slurm, "submit")
+def test_the_ledger_holds_the_jobs_in_flight_not_the_whole_batch(submit, _finished, tmp_path: Path):
+    """With one core, each job is reaped before the next is submitted.
+
+    So each submission finds the ledger holding the one job before it. A ledger of every
+    job the batch ever submitted grows with the batch, and after a hard-killed driver the
+    fence probes every pid it ever ran, recycled ones included.
+    """
+    engine = _FakeJobEngine()
+    ctx = replace(_ctx(tmp_path, ids=("0", "1", "2"), dispatch="local"), max_cores=1)
+    seen: list[list[str]] = []
+
+    def _submit(*_args: object, **_kwargs: object) -> str:
+        seen.append([lease.id for lease in slurm.load_leases(ctx.step_dir)])
+        return f"j{len(seen) - 1}"
+
+    submit.side_effect = _submit
+    _execution.run_batch(engine, engine.prepare(ctx), ctx)
+    assert seen == [[], ["j0"], ["j1"]]
+
+
+@patch.object(slurm, "finished_jobs", side_effect=lambda ids, **_: set(ids))
+@patch.object(slurm, "submit")
+def test_a_header_edited_mid_batch_reaches_the_next_batch_not_the_running_one(
+    submit, _finished, tmp_path: Path
+):
+    """A batch is built from the header it read when it started.
+
+    Every script of a running batch carries the reading its plan was checked with; an
+    edit lands with the step's next batch.
+    """
+    engine = _FakeJobEngine()
+    ctx = _ctx(tmp_path, ids=("0", "1"))
+    header = ctx.template_dir / "cpu.slurm.header"
+    header.write_text("#!/bin/bash\n#SBATCH --partition=first\n", encoding="utf-8")
+
+    def _submit(script_path: Path, **_: object) -> str:
+        header.write_text("#!/bin/bash\n#SBATCH --partition=second\n", encoding="utf-8")
+        return f"j-{script_path.stem}"
+
+    submit.side_effect = _submit
+    _execution.run_batch(engine, engine.prepare(ctx), ctx)
+    scripts = sorted(ctx.step_dir.rglob("*.slurm"))
+    assert len(scripts) == 2
+    for script in scripts:
+        text = script.read_text(encoding="utf-8")
+        assert "#SBATCH --partition=first" in text
+        assert "--partition=second" not in text
+
+    _execution.run_batch(engine, engine.prepare(ctx), ctx)
+    assert all(
+        "#SBATCH --partition=second" in script.read_text(encoding="utf-8")
+        for script in sorted(ctx.step_dir.rglob("*.slurm"))
+    )
+
+
+def _ledger_full_from(job_id: str) -> Callable[[Path, str | Path], Path]:
+    """``Path.replace`` refusing every ledger write from the first one that records ``job_id``.
+
+    The ledger's rename is where its write lands, and the disk stays full afterwards, as a
+    real one does — which is what an unwind's own release meets after the refusal.
+    """
+    real_replace = Path.replace
+    full = False
+
+    def replace(self: Path, target: str | Path) -> Path:
+        nonlocal full
+        if Path(target).name == slurm.ACTIVE_JOBS_NAME:
+            full = full or f'"{job_id}"' in self.read_text(encoding="utf-8")
+            if full:
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(self))
+        return real_replace(self, target)
+
+    return replace
+
+
+def test_a_failed_ledger_write_leaves_its_local_job_in_the_unwinds_sweep(tmp_path: Path):
+    """Registered before it is leased, so the unwind terminates the job it was recording.
+
+    A local job is the unwind's to stop, and the output tree's refusal goes on as it came.
+    """
+    engine = _FakeJobEngine()
+    ctx = _ctx(tmp_path, dispatch="local")
+    terminated: list[tuple[str, ...]] = []
+    with (
+        patch.object(slurm, "submit", return_value="local-1"),
+        patch.object(Path, "replace", _ledger_full_from("local-1")),
+        patch.object(
+            slurm, "terminate_local_jobs", side_effect=lambda ids=(): terminated.append(tuple(ids))
+        ),
+        pytest.raises(OutputTreeError) as refusal,
+    ):
+        _execution.run_batch(engine, engine.prepare(ctx), ctx)
+    assert str(refusal.value) == (
+        f"cannot write {slurm.lease_path(ctx.step_dir)}: No space left on device"
+    )
+    assert terminated == [("local-1",)]
+
+
+def _scheduler_answers(
+    step_dir: Path, answers: list[object], seen: list[tuple[list[str], list[str]]]
+) -> Callable[..., object]:
+    """``subprocess.run`` standing in for ``sbatch``: one of ``answers`` per call, in order.
+
+    Each call first notes what the ledger held at that moment and the argv it was given,
+    which is what the scheduler would have to go on if the driver died right there. An
+    answer that is an exception is raised; a string is the id ``sbatch --parsable`` prints.
+    """
+    remaining = iter(answers)
+
+    def run(argv: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        assert argv[0] == "sbatch", argv
+        seen.append(([lease.id for lease in slurm.load_leases(step_dir)], argv))
+        answer = next(remaining)
+        if isinstance(answer, BaseException):
+            raise answer
+        return subprocess.CompletedProcess(argv, 0, f"{answer}\n", "")
+
+    return run
+
+
+def test_a_scheduler_batch_is_on_record_before_its_first_job_is_asked_for(tmp_path: Path):
+    """The tag is on the ledger when ``sbatch`` is first called, and every job is named by it.
+
+    A driver that dies once the scheduler has a job, or never learns its id, leaves a job
+    no id on the ledger names. Whatever happens after ``sbatch`` is asked, the ledger
+    already holds the name the queue will show that job under.
+    """
+    engine = _FakeJobEngine()
+    ctx = replace(_ctx(tmp_path, ids=("0", "1"), dispatch="slurm"), max_cores=2)
+    seen: list[tuple[list[str], list[str]]] = []
+    with (
+        patch.object(dispatch, "sbatch_available", return_value=True),
+        patch.object(
+            dispatch.subprocess, "run", _scheduler_answers(ctx.step_dir, ["4241", "4242"], seen)
+        ),
+        patch.object(slurm, "finished_jobs", side_effect=lambda ids, **_: set(ids)),
+    ):
+        _execution.run_batch(engine, engine.prepare(ctx), ctx)
+
+    (first_ledger, first_argv), (second_ledger, second_argv) = seen
+    (batch,) = first_ledger
+    assert batch.startswith("cr")
+    assert second_ledger == [batch, "4241"]
+    assert first_argv[:3] == ["sbatch", "--parsable", f"--job-name=step1_0.{batch}"]
+    assert second_argv[:3] == ["sbatch", "--parsable", f"--job-name=step1_1.{batch}"]
+    assert not slurm.lease_path(ctx.step_dir).exists(), "a drained batch releases its tag too"
+
+
+def test_an_array_batch_is_on_record_before_its_first_chunk_is_asked_for(tmp_path: Path):
+    """The array path takes the same lease: one tag, written first, on every chunk."""
+    engine = _FakeJobEngine()
+    ctx = _ctx(tmp_path, ids=("0", "1"), slurm_array=True, dispatch="slurm")
+    seen: list[tuple[list[str], list[str]]] = []
+    with (
+        patch.object(dispatch, "sbatch_available", return_value=True),
+        patch("chemrefine.slurm.script._MAX_ARRAY_SIZE", 1),
+        patch.object(
+            dispatch.subprocess, "run", _scheduler_answers(ctx.step_dir, ["4241", "4242"], seen)
+        ),
+        patch.object(slurm, "wait_for_jobs"),
+    ):
+        _execution.run_batch(engine, engine.prepare(ctx), ctx)
+
+    (first_ledger, first_argv), (second_ledger, second_argv) = seen
+    (batch,) = first_ledger
+    assert second_ledger == [batch, "4241"]
+    assert f"--job-name=step1_array.{batch}" in first_argv
+    assert f"--job-name=step1_array.{batch}" in second_argv
+
+
+@pytest.mark.parametrize("array", [False, True], ids=["one job each", "an array"])
+def test_sbatch_is_told_on_its_command_line_what_the_script_says_of_its_logs(
+    tmp_path: Path, array: bool
+):
+    """A script's own ``--output`` and ``--error`` are the ones on its command line.
+
+    One fact, spelled by the builder and by the dispatcher: the first writes the directives
+    a submission by hand reads, the second the arguments that outrank the environment. Read
+    back from each script as it was handed to ``sbatch``, they are the same strings.
+    """
+    engine = _FakeJobEngine()
+    ctx = replace(
+        _ctx(tmp_path / "5%NaCl", ids=("0", "1"), slurm_array=array, dispatch="slurm"),
+        max_cores=2,
+    )
+    seen: list[tuple[list[str], list[str]]] = []
+    with (
+        patch.object(dispatch, "sbatch_available", return_value=True),
+        patch.object(
+            dispatch.subprocess, "run", _scheduler_answers(ctx.step_dir, ["4241", "4242"], seen)
+        ),
+        patch.object(slurm, "finished_jobs", side_effect=lambda ids, **_: set(ids)),
+        patch.object(slurm, "wait_for_jobs"),
+    ):
+        _execution.run_batch(engine, engine.prepare(ctx), ctx)
+
+    assert len(seen) == (1 if array else 2)
+    for _ledger, argv in seen:
+        script = Path(argv[-2] if array else argv[-1]).read_text(encoding="utf-8")
+        for option in ("--output", "--error"):
+            (directive,) = re.findall(rf'^#SBATCH {option}="(.+)"$', script, re.MULTILINE)
+            assert [arg.partition("=")[2] for arg in argv if arg.startswith(f"{option}=")] == [
+                directive
+            ]
+            assert "/5%%NaCl/" in directive
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        subprocess.CalledProcessError(
+            1, "sbatch", "", "sbatch: error: Socket timed out on send/recv operation\n"
+        ),
+        "Thank you for using the site wrapper",
+    ],
+    ids=["sbatch-failed", "no-id-in-the-answer"],
+)
+def test_a_job_whose_id_never_arrived_is_on_record_when_the_batch_unwinds(
+    tmp_path: Path, answer: object
+):
+    """``sbatch`` failing, or answering without an id, does not prove the scheduler has no job.
+
+    A controller that times out may have queued the job it never confirmed. The unwind
+    keeps the batch's tag, which is the one record that names such a job.
+    """
+    engine = _FakeJobEngine()
+    ctx = replace(_ctx(tmp_path, ids=("0", "1"), dispatch="slurm"), max_cores=2)
+    seen: list[tuple[list[str], list[str]]] = []
+    with (
+        patch.object(dispatch, "sbatch_available", return_value=True),
+        patch.object(
+            dispatch.subprocess, "run", _scheduler_answers(ctx.step_dir, ["4241", answer], seen)
+        ),
+        patch.object(slurm, "finished_jobs", side_effect=lambda ids, **_: set()),
+        pytest.raises(JobSubmissionError),
+    ):
+        _execution.run_batch(engine, engine.prepare(ctx), ctx)
+
+    batch = seen[0][0][0]
+    assert [lease.id for lease in slurm.load_leases(ctx.step_dir)] == [batch, "4241"]
+
+
+def test_a_slurm_job_whose_id_cannot_be_written_stays_on_record_under_its_batchs_tag(
+    tmp_path: Path,
+):
+    """A ledger write the disk refuses after ``sbatch`` accepted a job leaves the job named.
+
+    The tag was written before the job was asked for, so the refusal goes on as it came:
+    nothing is cancelled, and the job runs on for the next run to wait for and read.
+    """
+    engine = _FakeJobEngine()
+    ctx = replace(_ctx(tmp_path, ids=("0", "1"), dispatch="slurm"), max_cores=2)
+    with (
+        patch.object(dispatch, "sbatch_available", return_value=True),
+        patch.object(slurm, "submit", side_effect=["4241", "4242"]) as submit,
+        patch.object(slurm, "finished_jobs", side_effect=lambda ids, **_: set(ids)),
+        patch.object(Path, "replace", _ledger_full_from("4242")),
+        patch.object(dispatch.subprocess, "run") as run,
+        pytest.raises(OutputTreeError) as refusal,
+    ):
+        _execution.run_batch(engine, engine.prepare(ctx), ctx)
+
+    assert str(refusal.value) == (
+        f"cannot write {slurm.lease_path(ctx.step_dir)}: No space left on device"
+    )
+    run.assert_not_called()
+    batch = submit.call_args.kwargs["batch"]
+    assert [lease.id for lease in slurm.load_leases(ctx.step_dir)] == [batch, "4241"]
+
+
+def test_an_array_chunk_whose_id_cannot_be_written_stays_on_record_and_nothing_waits(
+    tmp_path: Path,
+):
+    """The array path has no unwind, and needs none: the chunk is named by the batch's tag."""
+    engine = _FakeJobEngine()
+    ctx = _ctx(tmp_path, ids=("0", "1"), slurm_array=True, dispatch="slurm")
+    with (
+        patch.object(dispatch, "sbatch_available", return_value=True),
+        patch("chemrefine.slurm.script._MAX_ARRAY_SIZE", 1),
+        patch.object(slurm, "submit_array", side_effect=["4241", "4242"]) as submit_array,
+        patch.object(slurm, "wait_for_jobs") as wait,
+        patch.object(Path, "replace", _ledger_full_from("4242")),
+        pytest.raises(OutputTreeError, match=r"No space left on device$"),
+    ):
+        _execution.run_batch(engine, engine.prepare(ctx), ctx)
+    wait.assert_not_called()
+    batch = submit_array.call_args.kwargs["batch"]
+    assert [lease.id for lease in slurm.load_leases(ctx.step_dir)] == [batch, "4241"]
+
+
+def test_a_batch_the_plan_runs_locally_holds_no_tag_and_stays_local(tmp_path: Path):
+    """Only a batch that holds a tag can reach the scheduler.
+
+    Under ``dispatch: auto`` the plan is local when the batch starts with no ``sbatch``. It
+    asks :func:`~chemrefine.slurm.submit` for local dispatch outright, so an ``sbatch`` that
+    appears on ``PATH`` part-way through cannot be handed a job under no recorded name.
+    """
+    engine = _FakeJobEngine()
+    ctx = _ctx(tmp_path, ids=("0", "1"))
+    ledgers: list[list[str]] = []
+
+    def submit(_script: Path, **kwargs: object) -> str:
+        assert kwargs["batch"] is None
+        assert kwargs["dispatch"] == "local"
+        ledgers.append([lease.id for lease in slurm.load_leases(ctx.step_dir)])
+        return f"local-{len(ledgers)}"
+
+    with (
+        patch.object(dispatch, "sbatch_available", return_value=False),
+        patch.object(slurm, "submit", side_effect=submit),
+        patch.object(slurm, "finished_jobs", side_effect=lambda ids, **_: set(ids)),
+    ):
+        _execution.run_batch(engine, engine.prepare(ctx), ctx)
+    assert ledgers == [[], ["local-1"]]
+
+
+def test_a_scheduler_batch_with_nothing_to_submit_records_nothing(tmp_path: Path):
+    """A tag is the name of jobs about to be asked for; with none, the tree is not touched."""
+    engine = _FakeJobEngine()
+    ctx = _ctx(tmp_path, dispatch="slurm")
+    with (
+        patch.object(dispatch, "sbatch_available", return_value=True),
+        patch.object(slurm, "lease_batch") as lease_batch,
+    ):
+        batch = _execution.run_batch(engine, StepInputs(files=()), ctx)
+    assert batch.jobs == {}
+    lease_batch.assert_not_called()
+    assert not slurm.lease_path(ctx.step_dir).exists()
+
+
+def test_a_release_the_tree_refuses_does_not_replace_the_error_that_unwound_the_batch(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    """The batch's own error is its answer; a ledger the disk will not remove is logged.
+
+    The unwind drops the killed local job's lease on the read-only disk it may be stopping
+    for, and that refusal must not take the place of the submission failure in flight.
+    """
+    engine = _FakeJobEngine()
+    ctx = _ctx(tmp_path, ids=("0", "1"), dispatch="local")
+    ledger = slurm.lease_path(ctx.step_dir)
+    real_unlink = Path.unlink
+
+    def read_only(self: Path, missing_ok: bool = False) -> None:
+        if self == ledger:
+            raise OSError(errno.EROFS, os.strerror(errno.EROFS), str(self))
+        real_unlink(self, missing_ok=missing_ok)
+
+    with (
+        patch.object(
+            slurm, "submit", side_effect=["local-1", JobSubmissionError("sbatch refused the job")]
+        ),
+        patch.object(slurm, "finished_jobs", side_effect=lambda ids, **_: set()),
+        patch.object(slurm, "terminate_local_jobs"),
+        patch.object(Path, "unlink", read_only),
+        pytest.raises(JobSubmissionError),
+    ):
+        _execution.run_batch(engine, engine.prepare(ctx), ctx)
+    assert (
+        f"could not clean up during JobSubmissionError: cannot write {ledger}: "
+        "Read-only file system" in caplog.text
+    )
+
+
+def test_a_ledger_the_unwind_cannot_read_back_does_not_replace_the_batchs_error(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    """The unwind reads the ledger to keep its SLURM leases; a refused read is logged.
+
+    A stale handle on a shared filesystem refuses the read as readily as a write. The
+    lease reader words that as the cache's error, which must not take the place of the
+    submission failure in flight any more than a refused write may.
+    """
+    engine = _FakeJobEngine()
+    ctx = _ctx(tmp_path, ids=("0", "1"), dispatch="local")
+    ledger = slurm.lease_path(ctx.step_dir)
+    real_read_text = Path.read_text
+
+    def stale(self: Path, *args: object, **kwargs: object) -> str:
+        if self == ledger:
+            raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), str(self))
+        return real_read_text(self, *args, **kwargs)
+
+    with (
+        patch.object(
+            slurm, "submit", side_effect=["local-1", JobSubmissionError("sbatch refused the job")]
+        ),
+        patch.object(slurm, "finished_jobs", side_effect=lambda ids, **_: set()),
+        patch.object(slurm, "terminate_local_jobs"),
+        patch.object(Path, "read_text", stale),
+        pytest.raises(JobSubmissionError),
+    ):
+        _execution.run_batch(engine, engine.prepare(ctx), ctx)
+    assert (
+        f"could not clean up during JobSubmissionError: unreadable job lease at {ledger}"
+        in caplog.text
+    )
 
 
 def test_run_batch_touches_nothing_on_the_happy_path(tmp_path: Path):
@@ -401,8 +828,8 @@ def test_run_batch_raises_when_jobs_outlive_the_configured_timeout(
 
     `Throttler` has always accepted `max_wait_seconds` and `ThrottleTimeoutError` has always
     owned exit code 8 — but no caller ever passed a deadline, so the error was unreachable
-    and a stuck job blocked the pipeline indefinitely with no diagnostic. The `finally` that
-    reaps local jobs could not fire either, because nothing raised.
+    and a stuck job blocked the pipeline indefinitely with no diagnostic. The unwind that
+    reaps local jobs could not run either, because nothing raised.
     """
     engine = _FakeJobEngine()
     ctx = replace(_ctx(tmp_path), job_timeout_seconds=0.05)
@@ -412,17 +839,28 @@ def test_run_batch_raises_when_jobs_outlive_the_configured_timeout(
         _execution.run_batch(engine, inputs, ctx)
 
 
-@patch.object(slurm, "finished_jobs", side_effect=lambda ids, **_: set(ids))
-@patch.object(slurm, "submit", side_effect=lambda *a, **k: "1001")
-def test_run_batch_waits_indefinitely_when_no_timeout_is_configured(
-    _submit, _finished, tmp_path: Path
-):
-    """`None` is the default and must preserve the old behaviour exactly."""
+def test_run_batch_waits_indefinitely_when_no_timeout_is_configured(tmp_path: Path):
+    """`None` is the default and waits for as long as the job takes, with no deadline.
+
+    The job finishes on the second poll, so the run has to sit through an empty one: a
+    `None` read as a zero-second budget raises there.
+    """
     engine = _FakeJobEngine()
     ctx = _ctx(tmp_path)
     assert ctx.job_timeout_seconds is None
+    polls: list[set[str]] = []
 
-    assert _execution.run_batch(engine, engine.prepare(ctx), ctx).jobs
+    def finished(ids, **_):
+        polls.append(set(ids))
+        return set(ids) if len(polls) > 1 else set()
+
+    with (
+        patch.object(slurm, "submit", side_effect=lambda *a, **k: "1001"),
+        patch.object(slurm, "finished_jobs", side_effect=finished),
+        patch("chemrefine.throttle.time.sleep"),
+    ):
+        assert _execution.run_batch(engine, engine.prepare(ctx), ctx).jobs
+    assert len(polls) >= 2, "it waited through a poll that finished nothing"
 
 
 # ---------------------------------------------------------------------------
@@ -561,30 +999,32 @@ def test_an_array_batch_is_leased_before_the_wait_and_released_after(tmp_path: P
 
     with (
         patch.object(dispatch, "sbatch_available", return_value=True),
-        patch.object(slurm, "submit_array", return_value="900"),
+        patch.object(slurm, "submit_array", return_value="900") as submit_array,
         patch.object(slurm, "wait_for_jobs", side_effect=observing_wait),
     ):
         _execution.run_batch(engine, inputs, ctx)
 
-    assert at_wait_time == ["900"]
+    assert at_wait_time == [submit_array.call_args.kwargs["batch"], "900"]
     assert not slurm.lease_path(ctx.step_dir).exists()
 
 
 def test_an_interrupted_array_wait_keeps_the_lease(tmp_path: Path):
-    """A wait that dies leaves the parent id on record — array jobs are all SLURM's."""
+    """A wait that dies leaves the batch on record, tag and parent id — array jobs are all
+    SLURM's."""
     engine = _FakeJobEngine()
     ctx = _ctx(tmp_path, ids=("0",), slurm_array=True, dispatch="slurm")
     inputs = engine.prepare(ctx)
 
     with (
         patch.object(dispatch, "sbatch_available", return_value=True),
-        patch.object(slurm, "submit_array", return_value="901"),
+        patch.object(slurm, "submit_array", return_value="901") as submit_array,
         patch.object(slurm, "wait_for_jobs", side_effect=ThrottleTimeoutError("stalled")),
         pytest.raises(ThrottleTimeoutError),
     ):
         _execution.run_batch(engine, inputs, ctx)
 
-    assert [lease.id for lease in slurm.load_leases(ctx.step_dir)] == ["901"]
+    batch = submit_array.call_args.kwargs["batch"]
+    assert [lease.id for lease in slurm.load_leases(ctx.step_dir)] == [batch, "901"]
 
 
 @patch.object(slurm, "finished_jobs", side_effect=lambda ids, **_: set(ids))

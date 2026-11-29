@@ -78,8 +78,7 @@ class Structure:
 
     ``True`` means **success**, which is why the name carries ``_normally``: a bare
     ``terminated`` reads as "the job was killed" and inverts the flag that decides whether a
-    calculation counts. It matches ORCA's own banner (``ORCA TERMINATED NORMALLY``) and
-    :attr:`FailureKind.NOT_TERMINATED_NORMALLY`'s wording.
+    calculation counts. It matches :attr:`FailureKind.NOT_TERMINATED_NORMALLY`'s wording.
 
     A structure is a *failure* only when a flag is explicitly ``False`` (see
     :func:`chemrefine.lifecycle.succeeded`)."""
@@ -97,13 +96,16 @@ class Structure:
     pass as energy/geometry; ``None`` = no frequency table (distinct from ``{}`` = a verified
     minimum). The engine-independent NMS coordinator reads this off the structure."""
     frequencies: dict[int, float] | None = None
-    """Every normal mode (mode index → cm⁻¹) from a frequency calc, in the same index space,
-    of which :attr:`imaginary_freqs` is a subset; ``None`` = no frequency table.
+    """Every vibrational mode (mode index → cm⁻¹) from a frequency calc — the real vibrations
+    and the imaginary modes, never a translation or rotation — in the index space of
+    :attr:`normal_modes`, of which :attr:`imaginary_freqs` is a subset; ``None`` = no
+    frequency table.
 
-    NMS wants only the imaginary ones, so only those were ever kept — and anything that
-    names a mode *afterwards* (a viewer's mode list, ``analyze_mode``) had an index with no
-    frequency to show beside it. Persisted, so it survives to a laptop reading a finished
-    tree, where the ``.out`` files may not have come along."""
+    Which modes are translations and rotations is the engine's to say (five for a linear
+    molecule, six for any other), and this table is where it says it: ``random`` normal-mode
+    sampling draws from its keys, and a viewer's mode list and ``analyze_mode`` name a mode's
+    frequency from it. Persisted, so it survives to a laptop reading a finished tree, where
+    the ``.out`` files may not have come along."""
     normal_modes: NDArray[np.float64] | None = None
     """Normal-mode displacement tensor ``(n_atoms, 3, n_modes)`` from a frequency calc; ``None``
     when absent. A **transient** artifact used by NMS to displace along imaginary modes — it is
@@ -155,10 +157,10 @@ class PipelineState:
         """The structures indexed by id, built once per state however many readers ask.
 
         Every per-job reader — the assembler's parent lookup, a script engine's seed lookup,
-        the ``on_failure: best`` backfill — asked the tuple the same question and each built
-        the map again, so parsing a step was quadratic in its parent count: the driver parses
-        one job at a time, and every parse rebuilt the index. Cached on the instance because
-        the state is frozen — its structures never change, so the index cannot go stale.
+        the ``on_failure: best`` backfill — asks the same question; built per reader, the
+        index would make parsing a step quadratic in its parent count, since the driver
+        parses one job at a time. Cached on the instance because the state is frozen — its
+        structures never change, so the index cannot go stale.
         """
         return {s.id: s for s in self.structures}
 
@@ -179,16 +181,28 @@ class StepContext:
 
     Part of the step's *specification* — change the template and the step must re-run — so it
     belongs on the bundle that carries the specification, resolved once by
-    :func:`chemrefine.step.build_context`. An ORCA step alone has five readers (``prepare``,
-    ``pal``, run-type detection, the NMS probe, the cache), and
-    :func:`~chemrefine.engines.orca.inspect.inspect_template` caches nothing, so each would
-    otherwise re-resolve and re-read the file.
+    :func:`chemrefine.step.build_context`. A template-driven step has several readers —
+    ``prepare``, the job's core count, the NMS probe, the cache, the operation its outputs
+    are read as (:attr:`operation`) — and the field saves each re-resolving the path; each
+    reads the file once, through :func:`chemrefine.ids.require_template`, and ``prepare``
+    renders every structure from one read.
 
     ``None`` and "a path that is not there" are different states and stay distinguishable:
     ``None`` means the engine is not :class:`~chemrefine.engines.api.TemplateDriven`, while a
     missing file means one was named and is absent. :func:`chemrefine.cache.template_digest`
     treats both as "contributes no digest"; :func:`chemrefine.ids.require_template` refuses
     both, naming the path when there is one.
+    """
+    operation: str | None
+    """The operation this step's outputs are read as — the declared ``operation:``, else
+    what the engine infers from its template.
+
+    Resolved once with the context (:func:`chemrefine.engines.api.resolve_operation`, by
+    :func:`chemrefine.step.build_context`), like :attr:`template` and the effective
+    :attr:`charge`: the cache keys this value and every parse of the step reads it, so each
+    output is read by the reader its row is keyed by and none re-reads the template.
+    ``None`` when nothing is declared and nothing was inferred: an engine that reads the
+    field as a label, or a template that could not be read when the step was built.
     """
     scratch_dir: Path | None
     """``None`` means the SLURM script auto-derives a per-calc work dir under ``step_dir``."""
@@ -198,8 +212,8 @@ class StepContext:
     max_cores: int
     slurm_template: str
     executables: dict[str, str] = field(default_factory=dict)
-    """Tool-name → binary-path map (from ``Config.executables``); an engine
-    reads its own key, e.g. ``executables.get("orca", "orca")``."""
+    """Program-key → path map (from ``Config.executables``); an engine reads the
+    keys it declares (:class:`~chemrefine.engines.api.ExecutablesDeclaring`)."""
     max_gpus: int | None = None
     """Configured GPU budget (``Config.max_gpus``); ``None`` = auto-resolve at
     submit time (unlimited under SLURM, detected device count locally)."""
@@ -241,14 +255,16 @@ class RunBlock:
     Two fields rather than one string, so teardown is *data* the infra layer places rather
     than bash an engine emits. :func:`chemrefine.slurm.script._run_body_lines` installs a
     single ``EXIT`` trap that copies results back, copies each ``output_dirs`` entry back,
-    tears down scratch and writes the runlog footer; ``cleanup`` is interpolated inside that
-    handler.
+    tears down scratch once they are home and writes the runlog footer; ``cleanup`` is
+    interpolated inside that handler. A cleanup that brings something home of its own sets
+    the handler's ``scratch_kept=true`` when that copy fails, so scratch is left for it as
+    for any result that did not arrive.
 
     The split matters because bash keeps one handler per signal. An engine that wrote its own
-    ``trap … EXIT`` would replace the whole of that — and the loss is quiet, because ORCA
-    redirects its ``.out`` straight to ``$OUTPUT_DIR``, so parsing still succeeds while
-    ``.gbw``/``.hess`` stay in scratch and every job leaks its ``$WORK_DIR``. With teardown as
-    a field, an engine has no reason to trap at all.
+    ``trap … EXIT`` would replace the whole of that — and the loss is quiet, because an
+    engine that redirects its output straight to ``$OUTPUT_DIR`` still parses, while the
+    files only the copy-back brings home stay in scratch and every job leaks its
+    ``$WORK_DIR``. With teardown as a field, an engine has no reason to trap at all.
 
     Note what this does and does not guarantee. The handler is armed *before* the body runs —
     it has to be, or a failure inside the body would clean up nothing — so an engine that
@@ -279,8 +295,8 @@ class JobBatch:
     describes jobs that have already finished.
 
     **Opaque** is the operative word: a structure re-run in the same batch reuses its input
-    path, so the mapping holds that structure's *latest* attempt and there is no longer one
-    entry per prepared job. Nothing reads it back — treat it as a receipt, not an index.
+    path, so the mapping holds that structure's *latest* attempt, not one entry per
+    prepared job. Nothing reads it back — treat it as a receipt, not an index.
     """
 
     jobs: dict[Path, str]
@@ -296,8 +312,8 @@ class FailureKind(StrEnum):
 
     A closed vocabulary rather than free text: ``retry_unconverged``, ``_resubmit_failed``
     and ``reattempt_nms`` each route on *which* kind of failure this is, so the comparison
-    has to survive an edit to the wording a user reads. Matching on the message itself made
-    rewording it — a docs change, to all appearances — disable a recovery path.
+    has to survive an edit to the wording a user reads. Matched on the message itself,
+    rewording it — a docs change, to all appearances — would disable a recovery path.
 
     The values *are* that wording, so the ledger on disk and the log lines stay readable;
     what the code compares is the name.
@@ -308,6 +324,12 @@ class FailureKind(StrEnum):
 
     UNPARSEABLE = "unparseable"
     """An output exists but the engine could not read it (truncated, corrupt)."""
+
+    UNREADABLE = "unreadable"
+    """An output is there, or cannot be ruled out, and the filesystem will not let this
+    account read it: another account's mode, a directory it cannot search, an I/O error.
+    The calculation may be whole, so re-attempting a step's failures never runs it again —
+    the remedy is access to the file, and the next parse reads it."""
 
     NOT_TERMINATED_NORMALLY = "did not terminate normally"
     """The program ran but did not exit cleanly.
@@ -325,6 +347,12 @@ class FailureKind(StrEnum):
     UNRESOLVED_NMS = "NMS: target stationary point not reached"
     """Normal-mode sampling could not reach the requested stationary point."""
 
+    UNPROMOTED_NMS = "NMS: winning child not promoted"
+    """A displaced child reached the target, but the structure's canonical path holds
+    another calculation: a run stopped before the child's output arrived there, or the
+    criterion was edited since the children ran. Reported by a rebuild, which moves no
+    output. The detail names the attempt and the child."""
+
     FAILED = "failed"
     """The engine set a failure flag with no more specific name here."""
 
@@ -338,7 +366,9 @@ class Failure:
     best: Structure | None
     detail: str = ""
     """Extra context for kinds that have some (the parser message for
-    ``UNPARSEABLE``); empty otherwise."""
+    ``UNPARSEABLE``, the file and the system's reason for ``UNREADABLE``, the
+    program's own last words or the job's runlog and how it ended for
+    ``NOT_TERMINATED_NORMALLY``); empty otherwise."""
 
     @property
     def reason(self) -> str:

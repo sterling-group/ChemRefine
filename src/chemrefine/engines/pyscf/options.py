@@ -11,20 +11,19 @@ a backend and not a set of knobs:
 An engine declares the model whose fields it reads. Declared together, the direct engine
 accepts knobs it has no way to honour — and because ``accepted_names()`` reports them as
 declared, ``chemrefine validate`` cannot warn about them either, so naming one is silence in
-both directions. The same split :class:`~chemrefine.engines.mlip.options.MlipOptions` and
-:class:`~chemrefine.engines.mlip.options.MlipTrainOptions` make, so an inference step cannot
-accept a training knob.
+both directions.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import Field, field_validator, model_validator
 
-from chemrefine.config import reject_shell_unsafe
-from chemrefine.engines._options import EngineOptions, ExtOptOptions, refuse_template_knobs
+from chemrefine.config import USER_PATH, reject_shell_unsafe
+from chemrefine.engines._options import EngineOptions, refuse_template_knobs
+from chemrefine.engines.orca.extopt.engine import ExtOptOptions
 from chemrefine.errors import ConfigError
 
 
@@ -97,18 +96,16 @@ class PyscfOptions(EngineOptions):
     def require_level_of_theory(cls, raw: Mapping[str, Any] | None) -> str:
         """Refuse options that name no explicit level of theory; return the named basis.
 
-        Returning the value the check proved is what lets a caller that computes with
-        it (the ExtOpt calculator's ``calc``) take it already narrowed to ``str`` —
-        the alternative was an ``assert`` re-stating what this just established.
+        Returning the value the check proved lets a caller that computes with it (the
+        ExtOpt calculator, at construction) take it already narrowed to ``str``.
 
         ``basis`` must be named, and ``xc`` when ``method`` is ``dft`` — every other
-        engine makes the user say the level of theory (ORCA's lives in the template's
-        ``!`` line, Q-Chem's in ``$rem``), so a silent ``def2-svp``/``pbe`` would make
+        engine makes the user say the level of theory — in its template or its options —
+        so a silent ``def2-svp``/``pbe`` would make
         pyscf the one exception, and the wrong kind of exception: a level of theory the
         user never chose. The fields default to ``None`` — a bare instance is
-        constructible (the server's CLI parser and the lockstep-held calculator build
-        one) but nothing runs without the values named: this rule, the strict read,
-        and the calculator's own ``calc`` all refuse.
+        constructible — but nothing runs without the values named: this rule, the strict
+        read, and the ExtOpt calculator's construction all refuse.
 
         One home, two callers, because each engine reaches the requirement through
         different reads: :meth:`from_raw` (the ExtOpt server's strict read) enforces it
@@ -179,7 +176,7 @@ class PyscfExtOptOptions(PyscfOptions, ExtOptOptions):
     localized: bool = False
     """Boys-localize occupied / virtual orbitals before tensor extraction."""
 
-    tensor_folder: str = Field("tensors", min_length=1)
+    tensor_folder: Annotated[str, USER_PATH] = Field("tensors", min_length=1)
     """Output directory for ``save_tensors`` ``.npz`` files.
 
     A **relative** path (the default ``tensors``) is fine: the calculator writes

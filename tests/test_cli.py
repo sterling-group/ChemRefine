@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import textwrap
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -16,9 +17,16 @@ import yaml
 from typer.testing import CliRunner
 
 from chemrefine import __version__
+from chemrefine.cache import load, load_failure_records
 from chemrefine.cli import SUBCOMMANDS, app
 from chemrefine.cli_legacy import translate_argv
-from chemrefine.errors import CacheError, ChemRefineError, ConfigError
+from chemrefine.errors import (
+    CacheError,
+    ChemRefineError,
+    ConfigError,
+    OutputTreeError,
+    WriteRefusedError,
+)
 
 runner = CliRunner()
 
@@ -214,6 +222,33 @@ def test_scaffold_surfaces_config_errors_with_their_exit_code(tmp_path: Path):
     assert result.exit_code == 2
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode")
+def test_scaffold_exits_with_the_refused_writes_code_when_templates_cannot_be_written(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    """A ``template_dir`` the filesystem refuses exits 11, never the config's 2.
+
+    A script wrapping ``scaffold`` sends an exit 2 back to whoever wrote the YAML. A full
+    disk or a read-only project directory is not theirs to fix in the file, so the command
+    exits with the refused write's code and one line naming the starter.
+    """
+    templates = tmp_path / "templates"
+    templates.mkdir()
+    config = _write_config(tmp_path, steps=[{"step": 1, "engine": "orca", "operation": "opt_sp"}])
+    templates.chmod(0o555)
+    try:
+        result = runner.invoke(app, ["scaffold", str(config)])
+    finally:
+        templates.chmod(0o755)
+
+    assert result.exit_code == WriteRefusedError.exit_code == 11
+    assert isinstance(result.exception, SystemExit), f"a typed refusal, not {result.exception!r}"
+    assert (
+        f"WriteRefusedError: cannot write {templates / 'step1.inp'}: Permission denied"
+        in caplog.text
+    )
+
+
 def test_engines_lists_the_registry_in_both_shapes():
     """Human table and `--json` must both cover the registry, sorted.
 
@@ -277,8 +312,10 @@ def test_run_executes_full_pipeline(tmp_path: Path):
     assert (tmp_path / "outputs" / "step2_refine" / "_cache" / "step.json").is_file()
 
 
-def test_resume_after_run_is_cache_hit(tmp_path: Path):
-    """A resume over a finished run serves both steps from cache: nothing is rewritten.
+def test_resume_after_run_is_cache_hit(
+    tmp_path: Path, back_dated: Callable[[Path], Callable[[], bool]]
+):
+    """A resume over a finished run serves both steps from cache: no cache document is rewritten.
 
     Exit 0 alone was true of a resume that recomputed everything; the cache documents'
     identity (inode + mtime — the cache writes atomically, replacing the inode) is what a
@@ -290,22 +327,22 @@ def test_resume_after_run_is_cache_hit(tmp_path: Path):
         tmp_path / "outputs" / "step1_screen" / "_cache" / "step.json",
         tmp_path / "outputs" / "step2_refine" / "_cache" / "step.json",
     ]
-    before = [(p.stat().st_ino, p.stat().st_mtime_ns) for p in documents]
+    rewritten = [back_dated(p) for p in documents]
 
     assert runner.invoke(app, ["resume", str(config_path)]).exit_code == 0
 
-    assert [(p.stat().st_ino, p.stat().st_mtime_ns) for p in documents] == before
+    assert not any(written() for written in rewritten)
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads through any mode")
 def test_an_unreadable_cache_document_exits_with_the_cache_error_code(tmp_path: Path):
-    """The "cache corrupt or unwritable" row promises exit 7 — for unreadable too.
+    """The "cache corrupt or unreadable" row promises exit 7, a mode-000 manifest included.
 
-    A rebuild has to read the manifest to know what to re-parse. ``is_file`` is true of
-    a mode-000 one, so the read was reached and ``PermissionError`` escaped the handler
-    that maps a ``ChemRefineError`` to its code: a traceback and exit 1 where the docs
-    promise 7. (An unreadable step document is a different case: ``load_if_valid`` treats
-    it as it treats a corrupt one, a miss, and a resume recomputes the step.)
+    A rebuild has to read the manifest to know what to re-parse, and a mode-000 one is
+    there and cannot be read: its ``PermissionError`` has to reach the handler that maps a
+    ``ChemRefineError`` to its code, not leave as a traceback with exit 1. (An
+    unreadable step document is a different case: ``load_if_valid`` treats it as it treats
+    a corrupt one, a miss, and a resume recomputes the step.)
     """
     config_path = _write_config(tmp_path)
     assert runner.invoke(app, ["run", str(config_path)]).exit_code == 0
@@ -318,6 +355,112 @@ def test_an_unreadable_cache_document_exits_with_the_cache_error_code(tmp_path: 
 
     assert result.exit_code == CacheError.exit_code
     assert not isinstance(result.exception, PermissionError)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads through any mode")
+def test_an_output_the_run_cannot_read_is_not_run_again_and_is_read_once_it_can_be(
+    tmp_path: Path, back_dated: Callable[[Path], Callable[[], bool]]
+):
+    """An unreadable output fails its structure, halts its step and costs no job.
+
+    Through the CLI: the re-parse ledgers the structure ``unreadable`` under its file's
+    name and caches the other two; a ``resume`` over the pending failure leaves the output
+    where it is — no ``attemptK/``, no resubmission; and once it can be read, the same
+    ``resume`` reads it and the step is whole. The file is the one the first run wrote.
+    """
+    seed = tmp_path / "seeds.xyz"
+    seed.write_text(
+        "".join(f"2\nH2 {i}\nH 0 0 0\nH {0.74 + 0.01 * i} 0 0\n" for i in range(3)),
+        encoding="utf-8",
+    )
+    config_path = _write_config(
+        tmp_path,
+        input=str(seed),
+        steps=[{"step": 1, "name": "screen", "engine": "fake", "operation": "opt_sp"}],
+    )
+    assert runner.invoke(app, ["run", str(config_path)]).exit_code == 0
+    step_dir = tmp_path / "outputs" / "step1_screen"
+    output = step_dir / "1" / "step1_1.out"
+    run_again = back_dated(output)
+
+    def tree() -> tuple[list[tuple[str, str]], list[str], list[str]]:
+        cached = load(step_dir)
+        assert cached is not None
+        return (
+            [(r.structure_id, r.reason) for r in load_failure_records(step_dir)],
+            [s.id for s in cached.results.structures],
+            sorted(p.name for p in output.parent.iterdir()),
+        )
+
+    held = tree()[2]
+    output.chmod(0)
+    try:
+        reread = runner.invoke(app, ["rebuild-cache", str(config_path), "screen"])
+        after_reread = tree()
+        resumed = runner.invoke(app, ["resume", str(config_path)])
+        after_resume = tree()
+    finally:
+        output.chmod(0o644)
+
+    unreadable = [("1", "unreadable: 1/step1_1.out: Permission denied")]
+    assert reread.exit_code == resumed.exit_code == ChemRefineError.exit_code
+    assert isinstance(reread.exception, SystemExit)
+    assert isinstance(resumed.exception, SystemExit)
+    assert after_reread == after_resume == (unreadable, ["0", "2"], held)
+
+    assert runner.invoke(app, ["resume", str(config_path)]).exit_code == 0
+    assert tree() == ([], ["0", "1", "2"], held)
+    assert not run_again(), "read, not run again"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode")
+def test_a_cache_run_cannot_discard_exits_with_the_output_trees_code(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    """A cache ``run`` cannot discard stops it with the output tree's code and one line.
+
+    ``run`` discards every step's cache before any step runs, and a ``_cache/`` this account
+    cannot write refuses the removal: exit 11 and the refusal naming the file, not a
+    traceback with the exit 1 a halted step exits with.
+    """
+    config_path = _write_config(tmp_path)
+    assert runner.invoke(app, ["run", str(config_path)]).exit_code == 0
+    cache_dir = (tmp_path / "outputs" / "step1_screen" / "_cache").resolve()
+    cache_dir.chmod(0o555)
+    try:
+        result = runner.invoke(app, ["run", str(config_path)])
+    finally:
+        cache_dir.chmod(0o755)
+
+    assert result.exit_code == OutputTreeError.exit_code == 11
+    assert isinstance(result.exception, SystemExit), f"a typed refusal, not {result.exception!r}"
+    assert (
+        f"OutputTreeError: cannot write {cache_dir / 'step.json'}: Permission denied" in caplog.text
+    )
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode")
+def test_an_output_dir_the_run_cannot_create_exits_with_the_output_trees_code(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    """The first write every command makes, the output tree itself, refuses with code 11.
+
+    An ``output_dir`` under a directory this account cannot write: one line naming the
+    directory, not a traceback with the exit 1 a halted step exits with.
+    """
+    sealed = tmp_path / "sealed"
+    sealed.mkdir()
+    config_path = _write_config(tmp_path, output_dir=str(sealed / "outputs"))
+    sealed.chmod(0o555)
+    try:
+        result = runner.invoke(app, ["run", str(config_path)])
+    finally:
+        sealed.chmod(0o755)
+
+    assert result.exit_code == OutputTreeError.exit_code
+    assert isinstance(result.exception, SystemExit), f"a typed refusal, not {result.exception!r}"
+    outputs = sealed.resolve() / "outputs"
+    assert f"OutputTreeError: cannot write {outputs}: Permission denied" in caplog.text
 
 
 def test_dry_run_does_not_create_outputs(tmp_path: Path):
@@ -340,26 +483,32 @@ def test_dry_run_with_target_step_prints_target(tmp_path: Path):
 # ---------------------------------------------------------------------------
 
 
-def _assert_rebuilds_step_2(tmp_path: Path, config_path: Path, target: str) -> None:
+def _assert_rebuilds_step_2(
+    tmp_path: Path, config_path: Path, target: str, back_dated: Callable[[Path], Callable[[], bool]]
+) -> None:
     """``rebuild-cache TARGET`` re-parses step 2, so its cache document is rewritten."""
     document = tmp_path / "outputs" / "step2_refine" / "_cache" / "step.json"
-    before = document.stat().st_mtime_ns
+    rewritten = back_dated(document)
     result = runner.invoke(app, ["rebuild-cache", str(config_path), target])
     assert result.exit_code == 0, result.output
-    assert document.stat().st_mtime_ns != before, f"step 2's cache was not rewritten for {target!r}"
+    assert rewritten(), f"step 2's cache was not rewritten for {target!r}"
 
 
-def test_rebuild_cache_targets_by_step_number(tmp_path: Path):
+def test_rebuild_cache_targets_by_step_number(
+    tmp_path: Path, back_dated: Callable[[Path], Callable[[], bool]]
+):
     config_path = _write_config(tmp_path)
     runner.invoke(app, ["run", str(config_path)])
-    _assert_rebuilds_step_2(tmp_path, config_path, "2")
+    _assert_rebuilds_step_2(tmp_path, config_path, "2", back_dated)
 
 
-def test_rebuild_cache_targets_by_step_name(tmp_path: Path):
+def test_rebuild_cache_targets_by_step_name(
+    tmp_path: Path, back_dated: Callable[[Path], Callable[[], bool]]
+):
     """A name reaches the same step its number does."""
     config_path = _write_config(tmp_path)
     runner.invoke(app, ["run", str(config_path)])
-    _assert_rebuilds_step_2(tmp_path, config_path, "refine")
+    _assert_rebuilds_step_2(tmp_path, config_path, "refine", back_dated)
 
 
 def test_rerun_with_missing_target_errors(tmp_path: Path):
@@ -397,7 +546,8 @@ def test_rebuild_nms_on_a_config_with_no_nms_step_says_so(tmp_path: Path):
 
     result = runner.invoke(app, ["rebuild-nms", str(config_path)])
 
-    assert result.exit_code == ChemRefineError.exit_code, "the typed code, not a traceback's 1"
+    assert result.exit_code == ChemRefineError.exit_code
+    assert isinstance(result.exception, SystemExit), f"a typed refusal, not {result.exception!r}"
     assert not list((tmp_path / "outputs").glob("*/*/attempt*")), (
         "and it refused before touching anything — no step was redone"
     )
@@ -460,7 +610,7 @@ def test_takes_target_matches_the_subcommand_signatures():
 def test_maxcores_zero_is_rejected_before_anything_runs(tmp_path: Path, caplog):
     """An override is held to the config model's own floor, as exit 2, before any input exists.
 
-    ``Config.with_overrides`` validates the value by the field's declared ``ge=1`` — the
+    ``Config.with_budgets`` validates the value by the field's declared ``ge=1`` — the
     flag carries no floor of its own to drift from it — so a ``0`` here is refused with
     the same code and wording a ``0`` in the YAML gets, never a raw Throttler
     ``ValueError`` mid-run.

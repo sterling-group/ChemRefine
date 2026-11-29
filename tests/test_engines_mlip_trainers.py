@@ -18,7 +18,11 @@ process is also what production does, and it keeps a backend's own import-time w
 
 from __future__ import annotations
 
+import errno
 import json
+import logging
+import os
+import re
 import subprocess
 from pathlib import Path
 from typing import ClassVar
@@ -29,18 +33,25 @@ from ase import Atoms
 from ase.io import read as ase_read
 
 from chemrefine.engines import _provision
-from chemrefine.engines.mlip.backends.fairchem import _METADATA_NAME, FairchemTrainer
+from chemrefine.engines.mlip.backends.fairchem import _DATA_DIR, _METADATA_NAME, FairchemTrainer
 from chemrefine.engines.mlip.backends.mace import (
     CHARGE_KEY,
     ENERGY_KEY,
+    FAMILIES,
     FORCES_KEY,
+    MACE,
     SPIN_KEY,
     MaceTrainer,
     _to_atoms,
 )
-from chemrefine.engines.mlip.registry import requirement_from_options
+from chemrefine.engines.mlip.registry import (
+    backend_spec,
+    registered_backends,
+    registered_trainers,
+    requirement_from_options,
+)
 from chemrefine.engines.mlip.train.base import DatasetSplit, TrainingPlan
-from chemrefine.errors import ConfigError
+from chemrefine.errors import ConfigError, OutputTreeError
 from chemrefine.quantities import HARTREE_TO_EV
 from chemrefine.state import Structure
 
@@ -76,10 +87,16 @@ def _backend_python(task_name: str) -> str | None:
 
 
 def _require_backend_python(task_name: str) -> str:
-    """Skip the calling test when no interpreter — local or managed — has the backend."""
+    """The interpreter, local or managed, that has the backend.
+
+    With none, the calling test skips, or fails under ``CHEMREFINE_REQUIRE_LIVE``: the
+    release gate's live tier runs these tests, and a stack it lacks must fail there by name.
+    """
+    from test_e2e_live import skip_unless_required
+
     python = _backend_python(task_name)
     if python is None:
-        pytest.skip(f"no {task_name} stack — neither importable here nor in a managed env")
+        skip_unless_required(f"no {task_name} stack — neither importable here nor in a managed env")
     return python
 
 
@@ -125,23 +142,6 @@ def _plan(tmp_path: Path, **overrides: object) -> TrainingPlan:
     return TrainingPlan(**base)
 
 
-def _boxed(split: DatasetSplit) -> DatasetSplit:
-    """``split`` with every structure in a 10 Å box — what a periodic-only library needs."""
-    from dataclasses import replace
-
-    def box(struct: Structure) -> Structure:
-        atoms = struct.atoms.copy()
-        atoms.set_cell(10.0 * np.eye(3))
-        atoms.pbc = True
-        return replace(struct, atoms=atoms)
-
-    return DatasetSplit(
-        train=tuple(map(box, split.train)),
-        valid=tuple(map(box, split.valid)),
-        test=tuple(map(box, split.test)),
-    )
-
-
 def _small_split() -> DatasetSplit:
     """Two train / one valid / no test — the shape the per-library writer tests share."""
     return DatasetSplit(
@@ -170,8 +170,79 @@ def test_the_dataset_uses_maces_own_label_keys(tmp_path: Path):
     data = MaceTrainer().write_dataset(plan, split)
 
     text = data.train.read_text(encoding="utf-8")
-    assert f"{ENERGY_KEY}=" in text
-    assert FORCES_KEY in text
+    assert "REF_energy=" in text
+    assert "REF_forces" in text
+
+
+@pytest.mark.parametrize(
+    ("task", "model_name", "spelled"),
+    [
+        ("mace_off", "small", "small_off"),
+        ("mace_off", "medium", "medium_off"),
+        ("mace_off", "large", "large_off"),
+        ("mace_omol", "extra_large", "mace_omol"),
+        ("mace_mp", "small", "small"),
+    ],
+)
+def test_a_mace_release_reaches_run_train_in_its_own_family(
+    task: str, model_name: str, spelled: str
+):
+    """``run_train`` reads a bare size as Materials Project; each family is spelled its way.
+
+    A ``mace_off`` step naming ``small`` fine-tuned MACE-MP-0 small, while its runlog said
+    it started from ``small``. ``mace_mp`` declares no releases: its names pass as written,
+    which is how ``run_train`` reads them.
+    """
+    assert MACE.release(task, model_name) == spelled
+
+
+@pytest.mark.parametrize(
+    ("task", "model_name"),
+    [
+        ("mace_omol", "medium"),
+        ("mace_off", "medium-mpa-0"),
+        ("mace_off", "extra_large"),
+        ("mace_off", "small_off"),
+        ("mace_off", "/models/previous.model"),
+    ],
+)
+def test_a_name_that_is_no_release_of_the_family_is_refused(task: str, model_name: str):
+    """``run_train`` reads a Materials Project name as MACE-MP and loads any other as a file.
+
+    A ``mace_omol`` step naming ``medium`` fine-tuned MACE-MP-0 medium while its runlog said
+    it started from ``medium``. A checkpoint is ``model_path``'s to name, which is digested,
+    resolved and keyed by its basename.
+    """
+    with pytest.raises(ConfigError, match=re.escape(f"{task} has no release {model_name!r}")) as e:
+        MACE.release(task, model_name)
+    assert "model_path" in str(e.value)
+
+
+def test_mace_registers_its_three_families_and_nothing_else():
+    """Each MACE family is runnable and trainable, and no other task name reaches MACE.
+
+    A fine-tuned checkpoint is ``model_path`` under the family that trained it, so no task
+    name stands for "a MACE model of your own".
+    """
+    mace_tasks = {t for t in registered_backends() if backend_spec(t).library is MACE}
+    assert mace_tasks == set(FAMILIES)
+    assert mace_tasks <= registered_trainers()
+
+
+@pytest.mark.integration
+def test_mace_off_releases_are_the_ones_its_loader_takes():
+    """Pinned against the library: a release MACE adds or drops shows up here.
+
+    ``mace_omol``'s one name lives in a local of its loader and cannot be read from outside.
+    """
+    python = _require_backend_python("mace_off")
+    declared = _in_backend(
+        python,
+        "import json\n"
+        "from mace.calculators.foundations_models import mace_off_urls\n"
+        'print(json.dumps({"mace_off": sorted(mace_off_urls)}))\n',
+    )
+    assert declared == {"mace_off": sorted(MACE.releases["mace_off"])}
 
 
 @pytest.mark.integration
@@ -390,6 +461,19 @@ def test_fairchem_labels_ride_on_a_calculator_not_on_named_keys(tmp_path: Path):
     assert row.natoms == 3
 
 
+def test_fairchem_labels_survive_the_round_trip_unchanged(tmp_path: Path):
+    """The row holds what FAIRChem fits: the forces as eV/Å, the energy converted once."""
+    from ase.db import connect
+
+    struct = _labelled("0")
+    data = FairchemTrainer().write_dataset(_fc_plan(tmp_path), _fc_split())
+
+    with connect(str(data.train)) as db:
+        row = next(iter(db.select()))
+    assert np.allclose(row.forces, struct.forces_ev_per_a)
+    assert row.energy == pytest.approx(-1.5 * HARTREE_TO_EV)  # _labelled's energy
+
+
 def test_charge_and_spin_ride_in_each_rows_data_mapping(tmp_path: Path):
     """`row.data` is the one channel `AseDBDataset` copies back into `atoms.info`.
 
@@ -456,6 +540,22 @@ def test_a_rerun_does_not_stack_duplicate_rows(tmp_path: Path):
         assert db.count() == 4
 
 
+def test_metadata_the_disk_refuses_is_the_output_trees_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The ``metadata.npz`` beside each database is the run's to write, named when refused."""
+
+    def full(*args: object, **kwargs: object) -> None:
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    monkeypatch.setattr(np, "savez", full)
+    plan = _fc_plan(tmp_path)
+    with pytest.raises(OutputTreeError) as refused:
+        FairchemTrainer().write_dataset(plan, _fc_split())
+    metadata = plan.run_dir / _DATA_DIR / "train" / _METADATA_NAME
+    assert str(refused.value) == f"cannot write {metadata}: No space left on device"
+
+
 def test_the_device_placeholder_is_uppercased_for_fairchem(tmp_path: Path):
     """Its enums reject their own lowercase values — `'cpu'` is not a valid `DeviceType`.
 
@@ -513,7 +613,7 @@ def test_fairchem_loads_the_dataset_we_write(tmp_path: Path):
         "print(json.dumps({\n"
         '    "n": len(ds),\n'
         '    "energy0": float(ds[0].energy),\n'
-        '    "forces_shape": list(ds[0].forces.shape),\n'
+        '    "forces0": ds[0].forces.tolist(),\n'
         '    "natoms": [int(n) for n in ds.get_metadata("natoms", [0, 1])],\n'
         "}))\n",
         str(data.train),
@@ -521,7 +621,7 @@ def test_fairchem_loads_the_dataset_we_write(tmp_path: Path):
     )
     assert loaded["n"] == 4
     assert loaded["energy0"] == pytest.approx(-1.5 * HARTREE_TO_EV, rel=1e-5)
-    assert loaded["forces_shape"] == [3, 3]
+    assert np.allclose(loaded["forces0"], _labelled("0").forces_ev_per_a)  # as FAIRChem reads them
     assert loaded["natoms"] == [3, 3]
 
 
@@ -735,18 +835,20 @@ def _driver_config(tmp_path: Path, **overrides) -> Path:
     """A rendered driver config over a really-written dataset, as YAML on disk."""
     import yaml
 
-    from chemrefine.engines.mlip.backends.chgnet import ChgnetTrainer
+    from chemrefine.engines.mlip.backends.chgnet import CHGNET, ChgnetTrainer
+    from chemrefine.engines.mlip.train.engine import _as_fitted_by
 
-    files = ChgnetTrainer().write_dataset(_plan(tmp_path), _boxed(_small_split()))
+    files = ChgnetTrainer().write_dataset(_plan(tmp_path), _as_fitted_by(CHGNET, _small_split()))
+    # None of the knobs at the hook's own default, so a value it reads proves it read it.
     config = {
         "train_set": str(files.train),
         "valid_set": str(files.valid),
         "test_set": "",
         "run_name": "train",
         "epochs": 3,
-        "learning_rate": 1e-3,
+        "learning_rate": 5e-4,
         "batch_size": 2,
-        "targets": "ef",
+        "targets": "e",
     }
     config.update(overrides)
     path = tmp_path / "rendered.yaml"
@@ -780,10 +882,15 @@ def test_the_hook_feeds_chgnet_per_atom_energies_without_resplitting(tmp_path: P
     # H2O has 3 atoms; the file's energy= field is total eV.
     assert train_ds.energies[0] == pytest.approx(-1.5 * HARTREE_TO_EV / 3, rel=1e-12)
     assert np.asarray(train_ds.forces[0]).shape == (3, 3)
-    # Two loaders (no test set), each over one already-split dataset.
+    # Two loaders (no test set), each over one already-split dataset, at the step's batch.
     assert recorded["get_loader"].call_count == 2
+    assert recorded["get_loader"].call_args.kwargs["batch_size"] == 2
     train_call = recorded["trainer"].train.call_args
     assert train_call.args[2] is None  # no test loader
+    # The rendered knobs and the step's facts reach the Trainer, none of them a default.
+    built = recorded["trainer_cls"].call_args.kwargs
+    assert (built["targets"], built["epochs"], built["learning_rate"]) == ("e", 3, 5e-4)
+    assert (built["use_device"], built["torch_seed"], built["data_seed"]) == ("cpu", 7, 7)
     # The one constant both sides read: what the hook writes here, output_dirs copies
     # home — asserted through the class so the writer and the copy-back cannot split.
     from chemrefine.engines.mlip.backends import chgnet as chgnet_mod
@@ -826,7 +933,7 @@ def test_the_hook_saves_the_best_checkpoint_under_the_promised_name(tmp_path: Pa
     payload, path = recorded["saved"]
     assert path == "train.pth.tar"
     assert payload == {"model": {"state_dict": "BEST"}}
-    recorded["chgnet_cls"].load.assert_called_once_with()
+    recorded["chgnet_cls"].load.assert_called_once_with(model_name="0.3.0")
     trainer_kwargs = recorded["trainer_cls"].call_args.kwargs
     assert trainer_kwargs["use_device"] == "cpu"
     assert trainer_kwargs["epochs"] == 3
@@ -873,9 +980,9 @@ def test_the_hook_fine_tunes_from_a_release_name_through_loads_own_door(
 
     recorded = _install_fake_chgnet_stack(monkeypatch)
     monkeypatch.chdir(tmp_path)
-    facts = ["--device", "cpu", "--seed", "7", "--foundation", "0.3.0"]
+    facts = ["--device", "cpu", "--seed", "7", "--foundation", "0.2.0"]
     train_driver.main(["chgnet", str(_driver_config(tmp_path)), *facts])
-    recorded["chgnet_cls"].load.assert_called_once_with(model_name="0.3.0")
+    recorded["chgnet_cls"].load.assert_called_once_with(model_name="0.2.0")
     recorded["chgnet_cls"].from_file.assert_not_called()
 
 
@@ -893,24 +1000,72 @@ def test_the_driver_refuses_a_template_that_contradicts_the_step(tmp_path: Path,
     facts = ["--device", "cpu", "--seed", "7"]
     with pytest.raises(SystemExit, match="authoritative"):
         train_driver.main(["chgnet", str(_driver_config(tmp_path, device="cuda")), *facts])
-    with pytest.raises(SystemExit, match="start_from"):
-        train_driver.main(
-            ["chgnet", str(_driver_config(tmp_path, start_from="some_release")), *facts]
-        )
+
+
+@pytest.mark.parametrize(
+    ("rendered", "argv", "names"),
+    [
+        ({"weights_path": "/tpl/w.pth"}, [], r"step says nothing \(its `model_path`"),
+        (
+            {"foundation": "0.2.0"},
+            ["--foundation", "0.3.0"],
+            r"step says '0\.3\.0' \(its `model_name`, or the default when that is unset\)"
+            r".*Set the value you mean as the step's `model_name`",
+        ),
+        ({"foundation": "0.2.0"}, [], r"step says nothing \(its `model_name`"),
+        ({"seed": 0}, [], r"step says 7 \(its `seed`"),
+        ({"device": ""}, [], r"step says 'cpu' \(its `device`"),
+    ],
+    ids=[
+        "checkpoint-the-step-never-named",
+        "other-release",
+        "release-unnamed",
+        "seed-zero",
+        "empty-for-a-set-fact",
+    ],
+)
+def test_every_plan_fact_refuses_a_template_that_says_otherwise(
+    tmp_path: Path, monkeypatch, rendered: dict[str, object], argv: list[str], names: str
+):
+    """The keys the hooks start from are plan facts too — and silence on argv is a value.
+
+    The check listed ``device`` and ``seed``: a template ``weights_path`` for a step with no
+    ``model_path`` trained CHGNet from that checkpoint while the runlog and
+    ``trained_model.json`` said "scratch", and a template ``foundation`` lost to the step's
+    without a word. ``seed: 0`` is a value, not an absence.
+    """
+    from chemrefine.engines.mlip.train import driver as train_driver
+
+    _install_fake_chgnet_stack(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    facts = ["--device", "cpu", "--seed", "7", *argv]
+    with pytest.raises(SystemExit, match=names):
+        train_driver.main(["chgnet", str(_driver_config(tmp_path, **rendered)), *facts])
+
+
+def test_a_foundation_placeholder_rendered_empty_is_not_a_disagreement(tmp_path: Path, monkeypatch):
+    """``$FOUNDATION_MODEL`` renders empty for a from-scratch step: it states nothing."""
+    from chemrefine.engines.mlip.train import driver as train_driver
+
+    recorded = _install_fake_chgnet_stack(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    config = _driver_config(tmp_path, foundation=None, weights_path="")
+    assert train_driver.main(["chgnet", str(config), "--device", "cpu", "--seed", "7"]) == 0
+    recorded["chgnet_cls"].from_file.assert_not_called()
 
 
 def test_a_template_still_rendering_the_placeholders_keeps_working(tmp_path: Path, monkeypatch):
     """`device: $DEVICE`-style templates render the argv's own values — no conflict.
 
     Equality is judged as strings because the template channel only carries strings; a
-    pre-channel template that rendered the placeholders (or `start_from:
-    $FOUNDATION_MODEL`) holds exactly what argv carries and must not start refusing.
+    template that renders the placeholders holds exactly what argv carries and must not
+    start refusing.
     """
     from chemrefine.engines.mlip.train import driver as train_driver
 
     recorded = _install_fake_chgnet_stack(monkeypatch)
     monkeypatch.chdir(tmp_path)
-    config = _driver_config(tmp_path, device="cpu", seed=7, start_from="/m/prev.pth.tar")
+    config = _driver_config(tmp_path, device="cpu", seed=7)
     facts = ["--device", "cpu", "--seed", "7", "--weights-path", "/m/prev.pth.tar"]
     assert train_driver.main(["chgnet", str(config), *facts]) == 0
     recorded["chgnet_cls"].from_file.assert_called_once_with("/m/prev.pth.tar")
@@ -1058,15 +1213,23 @@ def _install_fake_orb_stack(monkeypatch) -> dict:
     loss_out = types.SimpleNamespace(loss=MagicMock())
     model.loss.return_value = loss_out
     model.state_dict.return_value = {"w": 1}
-    # A stress-free molecular model — the shape the hook accepts. On a bare MagicMock
-    # both probes come back truthy and the stress refusal fires on every test.
+    # A stress-free molecular model, which the hook trains as it is. On a bare MagicMock
+    # `has_stress` comes back truthy, and every test would switch stress off.
     model.has_stress = False
-    model.heads = {}
     adapter = MagicMock()
     loader_fn = MagicMock(return_value=(model, adapter))
+    loader_fn.__name__ = "orb_v3_conservative_inf_omat"
+    # A second, different loader, so a template naming another model disagrees for real.
+    other_fn = MagicMock(return_value=(model, adapter))
+    other_fn.__name__ = "orb_v2"
 
     pretrained = types.ModuleType("orb_models.forcefield.pretrained")
     pretrained.orb_v3_conservative_inf_omat = loader_fn
+    pretrained.orb_v2 = other_fn
+    pretrained.ORB_PRETRAINED_MODELS = {
+        "orb-v3-conservative-inf-omat": loader_fn,
+        "orb-v2": other_fn,
+    }
     forcefield = types.ModuleType("orb_models.forcefield")
     forcefield.pretrained = pretrained
 
@@ -1102,7 +1265,7 @@ def _install_fake_orb_stack(monkeypatch) -> dict:
     orb_pkg.forcefield = forcefield
 
     tud = types.ModuleType("torch.utils.data")
-    tud.DataLoader = _FakeOrbLoader
+    tud.DataLoader = MagicMock(side_effect=_FakeOrbLoader)
     tud.BatchSampler = MagicMock(side_effect=lambda s, *, batch_size, drop_last: ("BS", batch_size))
     tud.RandomSampler = MagicMock(side_effect=lambda ds: ("RS", ds))
     torch_utils = types.ModuleType("torch.utils")
@@ -1140,6 +1303,8 @@ def _install_fake_orb_stack(monkeypatch) -> dict:
         monkeypatch.setitem(sys.modules, name, mod)
     recorded.update(
         loader_fn=loader_fn,
+        adapter=adapter,
+        data_loader=tud.DataLoader,
         model=model,
         loss=loss_out.loss,
         optimizer=optimizer,
@@ -1163,10 +1328,11 @@ def _orb_config(**overrides) -> dict:
         # run_training tests below call the hook directly, so they supply them by hand.
         "device": "cpu",
         "seed": 11,
+        # None of the knobs at the hook's own default, so a value it reads proves it read it.
         "epochs": 2,
         "learning_rate": 1e-4,
         "batch_size": 4,
-        "gradient_clip": 0.5,
+        "gradient_clip": 0.25,
     }
     config.update(overrides)
     return config
@@ -1185,12 +1351,13 @@ def test_the_orb_hook_rebuilds_the_scripts_loop(monkeypatch, tmp_path: Path):
     recorded = _install_fake_orb_stack(monkeypatch)
     monkeypatch.chdir(tmp_path)
     assert OrbTrainer().run_training(_orb_config()) == 0
+    recorded["model"].disable_stress.assert_not_called()
 
     # DEV:cpu = the config's own device through torch.device — never orb's
     # init_device(), whose unconditional cuda-if-available pick would put a CPU-booked
     # step on a GPU the scheduler never charged (init_device returns a distinct
     # sentinel here precisely so the source is provable).
-    recorded["loader_fn"].assert_called_once_with(device="DEV:cpu", train=True)
+    recorded["loader_fn"].assert_called_once_with(device="DEV:cpu", train=True, compile=False)
     recorded["init_device"].assert_not_called()
     recorded["seed"].assert_called_once_with(11)
     recorded["get_optim"].assert_called_once()
@@ -1200,6 +1367,12 @@ def test_the_orb_hook_rebuilds_the_scripts_loop(monkeypatch, tmp_path: Path):
     assert recorded["optimizer"].step.call_count == 4
     assert recorded["scheduler"].step.call_count == 4
     assert recorded["clip"].call_count == 4
+    assert recorded["clip"].call_args.args[1] == 0.25  # the config's clip, not the default
+    # The sqlite dataset and its batches go through the loader's own adapter.
+    loader = recorded["data_loader"].call_args.kwargs
+    assert loader["collate_fn"] is recorded["adapter"].batch
+    assert loader["batch_sampler"] == ("BS", 4)
+    assert recorded["dataset_cls"].call_args.kwargs["atoms_adapter"] is recorded["adapter"]
     assert recorded["saves"] == [
         "checkpoint_epoch0.ckpt",
         "checkpoint_epoch1.ckpt",
@@ -1214,21 +1387,41 @@ def test_the_orb_hook_rebuilds_the_scripts_loop(monkeypatch, tmp_path: Path):
     assert recorded["dataset_cls"].call_args.kwargs["target_config"] == "TARGETS"
 
 
-def test_the_orb_hook_refuses_a_stress_carrying_model(monkeypatch, tmp_path: Path):
-    """A model with a stress head is refused by name, not left to a KeyError.
+def test_the_orb_hook_trains_a_stress_carrying_model_with_stress_off(
+    monkeypatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    """A model with a stress output fits molecular labels with that output switched off.
 
-    orb's conservative loss reads ``batch.system_targets["stress"]`` whenever the model
-    carries the head, and ChemRefine's labels are molecular — energy and forces, no
-    cell. The refusal lands at load time with the fix in it (pick a stress-free
-    loader), instead of a KeyError from inside the first loss call of a submitted job.
+    orb's loss reads ``batch.system_targets["stress"]`` from every batch while the output
+    is on, and ChemRefine's labels are molecular — energy and forces, no cell. So the hook
+    switches it off through orb-models' own ``disable_stress()``, before the first loss
+    call, and the job says so once.
     """
     from chemrefine.engines.mlip.backends.orb import OrbTrainer
 
     recorded = _install_fake_orb_stack(monkeypatch)
-    recorded["model"].has_stress = True
+    model = recorded["model"]
+    model.has_stress = True
+    # orb-models' own behaviour: the two switches set `has_stress`, and `loss` reads the
+    # stress target while it is on — a target molecular batches do not carry.
+    model.disable_stress.side_effect = lambda: setattr(model, "has_stress", False)
+    model.enable_stress.side_effect = lambda: setattr(model, "has_stress", True)
+    trained = model.loss.return_value
+
+    def loss(batch):
+        if model.has_stress:
+            raise KeyError("stress")
+        return trained
+
+    model.loss.side_effect = loss
     monkeypatch.chdir(tmp_path)
-    with pytest.raises(SystemExit, match="stress head"):
-        OrbTrainer().run_training(_orb_config())
+    with caplog.at_level(logging.WARNING, logger="chemrefine.engines.mlip.backends.orb"):
+        assert OrbTrainer().run_training(_orb_config()) == 0
+    recorded["model"].disable_stress.assert_called_once_with()
+    assert recorded["loss"].backward.call_count == 4, "and it trains"
+    (warning,) = caplog.records
+    assert "'orb_v3_conservative_inf_omat' carries a stress output" in warning.getMessage()
+    assert "trains with stress off" in warning.getMessage()
 
 
 def test_the_orb_hook_fine_tunes_from_a_local_checkpoint(monkeypatch, tmp_path: Path):
@@ -1239,41 +1432,8 @@ def test_the_orb_hook_fine_tunes_from_a_local_checkpoint(monkeypatch, tmp_path: 
     monkeypatch.chdir(tmp_path)
     OrbTrainer().run_training(_orb_config(weights_path="/models/prev.ckpt"))
     recorded["loader_fn"].assert_called_once_with(
-        device="DEV:cpu", train=True, weights_path="/models/prev.ckpt"
+        device="DEV:cpu", train=True, weights_path="/models/prev.ckpt", compile=False
     )
-
-
-def test_the_orb_hook_reports_a_loader_without_the_weights_door(monkeypatch, tmp_path: Path):
-    """An older loader without ``weights_path`` says so — the builder's guard, trainer side.
-
-    Left raw, the TypeError died as an unattributed traceback inside a submitted job;
-    the builder converts the identical fault into a named refusal a screen away.
-    """
-    from chemrefine.engines.mlip.backends.orb import OrbTrainer
-
-    recorded = _install_fake_orb_stack(monkeypatch)
-    recorded["loader_fn"].side_effect = TypeError("unexpected keyword argument 'weights_path'")
-    monkeypatch.chdir(tmp_path)
-    with pytest.raises(SystemExit, match="takes no local weights_path"):
-        OrbTrainer().run_training(_orb_config(weights_path="/models/prev.ckpt"))
-
-
-def test_the_orb_hook_reports_a_loader_without_an_adapter(monkeypatch, tmp_path: Path):
-    """A bare-model return shape refuses by name — never `cannot unpack`.
-
-    The module docstring says both shapes occur across orb-models versions and both are
-    handled; the trainer unpacked unconditionally, so the bare shape crashed fine-tuning
-    with a naked TypeError while the builder normalized it a screen away. One helper now
-    spells the shape for both.
-    """
-    from chemrefine.engines.mlip.backends.orb import OrbTrainer
-
-    recorded = _install_fake_orb_stack(monkeypatch)
-    recorded["loader_fn"].return_value = recorded["model"]  # bare model, no adapter
-    recorded["loader_fn"].side_effect = None
-    monkeypatch.chdir(tmp_path)
-    with pytest.raises(SystemExit, match="no atoms adapter"):
-        OrbTrainer().run_training(_orb_config())
 
 
 def test_the_orb_hook_takes_the_architecture_from_the_foundation_fact(monkeypatch, tmp_path: Path):
@@ -1291,11 +1451,54 @@ def test_the_orb_hook_takes_the_architecture_from_the_foundation_fact(monkeypatc
     config = _orb_config(foundation="orb_v3_conservative_inf_omat")
     del config["base_model"]
     assert OrbTrainer().run_training(config) == 0
-    recorded["loader_fn"].assert_called_once_with(device="DEV:cpu", train=True)
+    recorded["loader_fn"].assert_called_once_with(device="DEV:cpu", train=True, compile=False)
 
     _install_fake_orb_stack(monkeypatch)
-    with pytest.raises(SystemExit, match="keep one"):
+    with pytest.raises(SystemExit, match="name the loader once, as the step's model_name"):
         OrbTrainer().run_training(_orb_config(foundation="orb_v2"))
+
+
+def test_a_template_architecture_must_be_the_one_the_step_starts_from(monkeypatch, tmp_path: Path):
+    """An unset ``model_name`` starts from ORB's default loader, and a template must agree.
+
+    The plan hands the hook that default as the ``foundation`` fact, so the runlog and the
+    sidecar name the loader that trained. A template ``base_model`` naming another would
+    train one model while both recorded the other, so it is refused by name.
+    """
+    from chemrefine.engines.mlip.backends.orb import OrbTrainer
+
+    _install_fake_orb_stack(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit, match="starts from 'orb_v3_conservative_inf_omat'"):
+        OrbTrainer().run_training(_orb_config(base_model="orb_v2"))
+
+
+def test_an_unknown_loader_in_the_template_or_the_step_is_refused_as_unknown(
+    monkeypatch, tmp_path: Path
+):
+    """Not as a disagreement: a typo is named as the unknown model it is, wherever it sits."""
+    from chemrefine.engines.mlip.backends.orb import OrbTrainer
+
+    _install_fake_orb_stack(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    for config in (_orb_config(base_model="orb_v9"), _orb_config(foundation="orb_v9")):
+        with pytest.raises(SystemExit, match="orb training: unknown ORB model 'orb_v9'"):
+            OrbTrainer().run_training(config)
+
+
+def test_a_template_may_name_the_steps_loader_by_any_of_orbs_spellings(monkeypatch, tmp_path: Path):
+    """orb registers a loader under its key, the key with underscores and its own name.
+
+    The step's default is the function's name; a template naming the same loader by orb's
+    registry key names the same model, and it trains rather than being refused as another.
+    """
+    from chemrefine.engines.mlip.backends.orb import OrbTrainer
+
+    recorded = _install_fake_orb_stack(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    for spelling in ("orb-v3-conservative-inf-omat", "orb_v3_conservative_inf_omat"):
+        assert OrbTrainer().run_training(_orb_config(base_model=spelling)) == 0
+    assert recorded["loader_fn"].call_count == 2
 
 
 def test_a_config_without_a_device_is_refused_not_guessed(monkeypatch, tmp_path: Path):
@@ -1317,16 +1520,21 @@ def test_a_config_without_a_device_is_refused_not_guessed(monkeypatch, tmp_path:
     recorded["init_device"].assert_not_called()
 
 
-def test_the_orb_hook_refuses_what_it_cannot_invent(monkeypatch, tmp_path: Path):
+def test_the_orb_hook_starts_from_the_default_loader_or_a_named_one(monkeypatch, tmp_path: Path):
+    """Named nowhere, the architecture is the builder's default; a name must be a loader."""
     from chemrefine.engines.mlip.backends.orb import OrbTrainer
 
-    _install_fake_orb_stack(monkeypatch)
+    recorded = _install_fake_orb_stack(monkeypatch)
+    monkeypatch.chdir(tmp_path)
     no_architecture = _orb_config()
     del no_architecture["base_model"]
-    with pytest.raises(SystemExit, match="no architecture named"):
-        OrbTrainer().run_training(no_architecture)
-    with pytest.raises(SystemExit, match="unknown base_model"):
-        OrbTrainer().run_training(_orb_config(base_model="orb_not_a_loader"))
+    assert OrbTrainer().run_training(no_architecture) == 0
+    recorded["loader_fn"].assert_called_once_with(device="DEV:cpu", train=True, compile=False)
+
+    unknown = _orb_config(foundation="orb_not_a_loader")
+    del unknown["base_model"]
+    with pytest.raises(SystemExit, match="unknown ORB model 'orb_not_a_loader'"):
+        OrbTrainer().run_training(unknown)
 
 
 def test_the_orb_hook_tolerates_an_optimizer_without_a_scheduler(monkeypatch, tmp_path: Path):

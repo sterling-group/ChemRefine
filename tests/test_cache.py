@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
 import json
@@ -10,7 +11,7 @@ import struct
 import sys
 import zipfile
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import fields, replace
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +22,7 @@ from chemrefine import cache
 from chemrefine.cache import (
     CACHE_FORMAT_VERSION,
     RESULT_FORMAT_VERSION,
+    ManifestStamp,
     ResolutionSpec,
     StepKey,
     invalidate,
@@ -36,7 +38,8 @@ from chemrefine.cache import (
     structure_record,
 )
 from chemrefine.config import StepConfig
-from chemrefine.errors import CacheError
+from chemrefine.errors import CacheError, OutputTreeError
+from chemrefine.io import atomic_write
 from chemrefine.state import StepInputs, StepResults, Structure
 
 
@@ -82,6 +85,11 @@ def _key(
         resolution=resolution,
         aux_files=aux_files,
     )
+
+
+def _stamp(*ids: str) -> ManifestStamp:
+    """The stamp a step over these parents writes into its manifest."""
+    return _key(*ids).manifest_stamp()
 
 
 def _resolution(
@@ -133,9 +141,9 @@ def test_an_undeclared_option_moves_no_key():
     assert plain.row_keys == junk.row_keys
 
 
-def test_a_declared_option_moves_the_row_key():
-    a = _key("0", engine_options={"cores": 4})
-    b = _key("0", engine_options={"cores": 8})
+def test_a_keyed_option_moves_the_row_key():
+    a = _key("0", engine_options={"device": "cpu"})
+    b = _key("0", engine_options={"device": "cuda"})
     assert a.row_keys != b.row_keys
     assert a.fingerprint != b.fingerprint
 
@@ -187,8 +195,8 @@ def test_the_nms_family_moves_only_the_resolution_key():
     resolving = _key("0", resolution=_resolution())
     assert plain.row_keys == resolving.row_keys
     assert plain.fingerprint != resolving.fingerprint
-    assert plain.criterion_key == plain.search_key == ""
-    assert resolving.criterion_key != "" and resolving.search_key != ""
+    assert plain.search_key == "" and cache.resolution_keys(None) == ("", "", "")
+    assert resolving.search_key != "" and all(cache.resolution_keys(_resolution()))
 
 
 def test_search_retunes_keep_the_criterion_key_criterion_changes_move_it():
@@ -198,13 +206,19 @@ def test_search_retunes_keep_the_criterion_key_criterion_changes_move_it():
     trusted; the rows are untouched by both, which is why neither edit ever re-runs
     round 1.
     """
-    base = _key("0", resolution=_resolution())
-    retuned = _key("0", resolution=_resolution(displacement=2.0, seed=7))
-    recriterioned = _key("0", resolution=_resolution(target="ts"))
-    assert base.row_keys == retuned.row_keys == recriterioned.row_keys
-    assert base.fingerprint != retuned.fingerprint  # a different step...
-    assert base.criterion_key == retuned.criterion_key  # ...same resolution verdict
-    assert base.criterion_key != recriterioned.criterion_key
+    specs = {
+        "base": _resolution(),
+        "retuned": _resolution(displacement=2.0, seed=7),
+        "recriterioned": _resolution(target="ts"),
+    }
+    keys = {name: _key("0", resolution=spec) for name, spec in specs.items()}
+    criterion = {name: cache.resolution_keys(spec)[1] for name, spec in specs.items()}
+    assert keys["base"].row_keys == keys["retuned"].row_keys == keys["recriterioned"].row_keys
+    assert keys["base"].fingerprint != keys["retuned"].fingerprint  # a different step...
+    assert criterion["base"] == criterion["retuned"]  # ...same resolution verdict
+    assert keys["base"].search_key != keys["retuned"].search_key
+    assert criterion["base"] != criterion["recriterioned"]
+    assert keys["base"].search_key == keys["recriterioned"].search_key
 
 
 def test_manifest_provenance_round_trips(tmp_path: Path):
@@ -218,37 +232,33 @@ def test_manifest_provenance_round_trips(tmp_path: Path):
             (tmp_path / "1.inp", tmp_path / "1.out", "1"),
         )
     )
-    save_manifest(inputs, tmp_path, operation="opt_sp", engine="fake", **key.manifest_stamp())
+    save_manifest(inputs, tmp_path, operation="opt_sp", engine="fake", stamp=key.manifest_stamp())
     provenance = load_manifest_provenance(tmp_path)
     assert provenance.fingerprint == key.fingerprint
-    assert provenance.criterion_key == key.criterion_key
     assert provenance.search_key == key.search_key
     assert provenance.rows == key.manifest_rows()
     # And the file layout is untouched by the extra keys.
     assert load_manifest(tmp_path) == inputs
 
 
-def test_the_stamp_fills_every_provenance_slot_save_manifest_has():
-    """The drift class, pinned in the direction it fired.
+def test_every_provenance_slot_is_filled_from_the_key_and_written(tmp_path: Path):
+    """The stamp is required whole, so no slot can be forgotten at a call site.
 
-    ``save_manifest`` defaults every stamp field to ``""`` — unprovable, adoptable — so a
-    slot added to it and not to :meth:`StepKey.manifest_stamp` (``search_key`` was, once,
-    at every call site at once) would silently disarm the refusals built on it. The
-    projection and the signature must name the same slots, and the projection must
-    fill them from the key rather than with the default.
+    What is left to hold is the projection and the writer: each slot filled from the key
+    rather than left empty (an empty one reads as unprovable and disarms the refusals
+    built on it), and each recorded in the manifest as it was stamped.
     """
-    import inspect
-
     key = _key("0", "1", resolution=_resolution())
     stamp = key.manifest_stamp()
-    slots = set(inspect.signature(save_manifest).parameters) - {
-        "inputs",
-        "step_dir",
-        "operation",
-        "engine",
-    }
-    assert set(stamp) == slots
-    assert all(stamp.values()), "a stamped slot must never carry the default"
+    assert all(stamp.values()), "a stamped slot must never be empty"
+    inputs = StepInputs(
+        files=tuple((tmp_path / f"{i}.inp", tmp_path / f"{i}.out", i) for i in ("0", "1"))
+    )
+    save_manifest(inputs, tmp_path, operation="opt_sp", engine="fake", stamp=stamp)
+    written = cache.load_manifest_provenance(tmp_path)
+    assert written.fingerprint == stamp["fingerprint"]
+    assert written.search_key == stamp["search_key"]
+    assert written.rows == stamp["rows"]
 
 
 def test_the_manifest_spells_its_files_relative_to_the_step_directory(tmp_path: Path):
@@ -266,7 +276,7 @@ def test_the_manifest_spells_its_files_relative_to_the_step_directory(tmp_path: 
             (elsewhere, step_dir / "1" / "step1_1.out", "1"),
         )
     )
-    save_manifest(inputs, step_dir, operation="opt_sp", engine="fake")
+    save_manifest(inputs, step_dir, operation="opt_sp", engine="fake", stamp=_stamp("0", "1"))
     records = json.loads(cache.manifest_path(step_dir).read_text(encoding="utf-8"))["files"]
     assert [(r["input"], r["output"]) for r in records] == [
         ("0/step1_0.inp", "0/step1_0.out"),
@@ -282,7 +292,7 @@ def test_a_moved_tree_reads_its_own_manifest(tmp_path: Path):
 
     before = tmp_path / "here" / "step1"
     inputs = StepInputs(files=((before / "0" / "a.inp", before / "0" / "a.out", "0"),))
-    save_manifest(inputs, before, operation="opt_sp", engine="fake")
+    save_manifest(inputs, before, operation="opt_sp", engine="fake", stamp=_stamp("0"))
 
     after = tmp_path / "there" / "step1"
     shutil.move(str(before.parent), str(after.parent))
@@ -318,15 +328,20 @@ def test_a_manifest_with_absolute_paths_reads_them_verbatim(tmp_path: Path):
 
 
 def test_a_bare_manifest_reads_as_unprovenanced(tmp_path: Path):
-    """A manifest without row keys — every pre-provenance tree — is empty provenance."""
+    """A manifest without row keys, as a v1 adoption is written by hand, is empty provenance."""
     from chemrefine.cache import load_manifest_provenance
 
-    save_manifest(
-        StepInputs(files=((tmp_path / "0.inp", tmp_path / "0.out", "0"),)),
-        tmp_path,
-        operation="opt_sp",
-        engine="fake",
-        fingerprint="feedfacefeedface",
+    manifest_path(tmp_path).parent.mkdir(parents=True)
+    manifest_path(tmp_path).write_text(
+        json.dumps(
+            {
+                "operation": "opt_sp",
+                "engine": "fake",
+                "fingerprint": "feedfacefeedface",
+                "files": [{"input": "0.inp", "output": "0.out", "id": "0"}],
+            }
+        ),
+        encoding="utf-8",
     )
     provenance = load_manifest_provenance(tmp_path)
     assert provenance.rows == {}
@@ -458,7 +473,7 @@ def test_a_named_file_is_digested_by_its_contents(tmp_path: Path):
 
 
 def test_the_option_digest_is_computable_where_sha1_is_policy_restricted(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, sha1_fingerprints_only: None
 ):
     """The digest must not need the code path a crypto policy can switch off.
 
@@ -466,16 +481,12 @@ def test_the_option_digest_is_computable_where_sha1_is_policy_restricted(
     `usedforsecurity` left at the default, which a host configured to allow SHA-1 only as a
     fingerprint refuses outright. This runs on every `StepKey.of` — every step, every run —
     and the `except OSError` beside it would not catch a `ValueError`, so the run would end
-    in a traceback outside the exit-code contract. Passing the constructor keeps `new` out of
-    it entirely, which is what this pins: `new` raising must not matter.
+    in a traceback outside the exit-code contract. Both halves are pinned: the constructor
+    is passed, keeping `new` out of it, and it asks for a fingerprint, the only SHA-1 such
+    a host makes.
     """
     model = tmp_path / "model.pt"
     model.write_bytes(b"weights")
-
-    def refuse(name: str, *args: object, **kwargs: object):
-        raise AssertionError(f"hashlib.new({name!r}) is the path a crypto policy can refuse")
-
-    monkeypatch.setattr(cache.hashlib, "new", refuse)
     assert len(option_file_digests({"model_path": str(model)})["model_path"]) == 16
 
 
@@ -575,7 +586,6 @@ def test_save_creates_single_json_document(tmp_path: Path):
         chemrefine_version="2.0.0",
     )
     assert (step_dir / "_cache" / "step.json").is_file()
-    assert not (step_dir / "_cache" / "step.pkl").exists()
 
 
 def test_the_step_document_is_compact_but_the_records_beside_it_are_not(tmp_path: Path):
@@ -691,32 +701,6 @@ def test_round_trip_preserves_thermochemistry(tmp_path: Path):
     assert loaded.gibbs_hartree == -76.41
     assert loaded.enthalpy_hartree == -76.38
     assert loaded.energy_zpe_hartree == -76.38
-
-
-def test_load_tolerates_cache_without_thermochemistry(tmp_path: Path):
-    """A cache written before thermochemistry existed loads with None fields."""
-    import json
-
-    from chemrefine.cache import _cache_path
-
-    save(
-        step_cfg=_cfg(),
-        key=_key("0", step_cfg=_cfg()),
-        results=_results(),
-        step_dir=tmp_path / "step1",
-        chemrefine_version="2.0.0",
-    )
-    path = _cache_path(tmp_path / "step1")
-    doc = json.loads(path.read_text(encoding="utf-8"))
-    for entry in doc["structures"]:  # simulate an older document
-        entry.pop("gibbs_hartree", None)
-        entry.pop("enthalpy_hartree", None)
-        entry.pop("energy_zpe_hartree", None)
-    path.write_text(json.dumps(doc))
-    loaded = load(tmp_path / "step1").results.structures[0]
-    assert loaded.gibbs_hartree is None
-    assert loaded.enthalpy_hartree is None
-    assert loaded.energy_zpe_hartree is None
 
 
 def test_round_trip_keeps_the_structure_digest_stable(tmp_path: Path):
@@ -845,13 +829,46 @@ def test_load_if_valid_false_when_cache_is_corrupt(tmp_path: Path):
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads through any mode")
+def test_a_template_this_account_cannot_read_keys_as_one_that_is_not_there(tmp_path: Path):
+    """No bytes, no digest: the step misses its cache, and the refusal that names the file
+    comes from the reader that renders it, not as a bare ``PermissionError`` from the key —
+    which a step that may not submit, and so meets no walk, would otherwise raise."""
+    template = tmp_path / "step1.inp"
+    template.write_text("! Opt\n", encoding="utf-8")
+    template.chmod(0)
+    try:
+        assert (
+            cache.template_digest(template) == cache.template_digest(tmp_path / "absent.inp") == ""
+        )
+    finally:
+        template.chmod(0o644)
+
+
+def test_a_template_this_account_cannot_reach_keys_as_one_that_is_not_there(
+    tmp_path: Path, unsearchable
+):
+    """The digest asks the filesystem one thing, the read, and takes every refusal as no bytes.
+
+    Asked ``Path.is_file`` first, a template under a directory this account cannot search
+    was a ``PermissionError`` out of the key on Python 3.11 to 3.13. A directory at the
+    path is no template either.
+    """
+    templates = tmp_path / "templates"
+    templates.mkdir()
+    (templates / "step1.inp").write_text("! Opt\n", encoding="utf-8")
+    (tmp_path / "step2.inp").mkdir()
+    unsearchable(templates)
+    assert cache.template_digest(templates / "step1.inp") == ""
+    assert cache.template_digest(tmp_path / "step2.inp") == ""
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads through any mode")
 def test_an_unreadable_document_is_the_cache_error_a_corrupt_one_gets(tmp_path: Path):
     """Present-but-unreadable is the other half of what ``read_json`` promises to refuse.
 
-    ``is_file`` is true of a mode-000 document — a colleague's driver, a restored backup —
-    and the ``PermissionError`` from the read escaped every handler as a traceback with
-    exit 1, where the docs promise exit 7 and the ``rebuild-cache`` advice. The lease and
-    sidecar readers already said so; the JSON reader was the one copy without the net.
+    A mode-000 document — a colleague's driver, a restored backup — is there and cannot be
+    read, and the read's ``PermissionError`` has to leave as the cache's exit 7, not as a
+    traceback with exit 1. The lease and sidecar readers hold the same net.
     """
     step_dir = tmp_path / "step1"
     document = step_dir / "_cache" / "step.json"
@@ -867,6 +884,31 @@ def test_an_unreadable_document_is_the_cache_error_a_corrupt_one_gets(tmp_path: 
         document.chmod(0o644)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads through any mode")
+def test_a_cache_directory_this_account_cannot_search_is_unreadable_not_empty(tmp_path: Path):
+    """Every document under an unsearchable ``_cache/`` is refused, the same on every Python.
+
+    Asked of ``Path.is_file`` first, this is a traceback on Python 3.11 to 3.13 and, on
+    3.14, a failure ledger and a manifest read as never written: a step with pending
+    failures served as clean, a resume that finds nothing to continue from.
+    """
+    step_dir = _saved(tmp_path)
+    cache.save_failure_records(step_dir, [])
+    save_manifest(StepInputs(files=()), step_dir, operation=None, engine="fake", stamp=_stamp())
+    cache_dir = step_dir / "_cache"
+    cache_dir.chmod(0)
+    try:
+        with pytest.raises(CacheError, match="unreadable failed-jobs ledger"):
+            cache.load_failure_records(step_dir)
+        with pytest.raises(CacheError, match="unreadable manifest"):
+            load_manifest(step_dir)
+        with pytest.raises(CacheError, match="unreadable step cache"):
+            load(step_dir)
+        assert load_if_valid(key=_key("0", "1", step_cfg=_cfg()), step_dir=step_dir) is None
+    finally:
+        cache_dir.chmod(0o755)
+
+
 def test_a_document_that_is_not_text_is_unreadable_too(tmp_path: Path):
     """Bytes that are not UTF-8 raise ``UnicodeDecodeError`` — a ``ValueError``, not JSON's."""
     document = tmp_path / "step1" / "_cache" / "step.json"
@@ -877,19 +919,19 @@ def test_a_document_that_is_not_text_is_unreadable_too(tmp_path: Path):
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode")
-def test_an_unwritable_cache_directory_is_a_cache_error(tmp_path: Path):
-    """The write half of the same promise: "cache corrupt or unwritable" is the cache's code.
+def test_an_unwritable_cache_directory_is_the_output_trees_refusal(tmp_path: Path):
+    """A ``_cache/`` the run cannot write refuses as every other file of the run's tree does.
 
-    A read-only ``_cache/`` — another account's tree, a full or read-only mount — raised
-    the ``OSError`` from the temp-file write straight through ``save`` and every other
-    ``_cache/`` writer, a traceback where the docs promise exit 7.
+    Not a :class:`CacheError`: the cache's code sends the reader to ``rebuild-cache``,
+    which writes the same directory and cannot get past it. The message names the file the
+    save was writing — the sidecar, written first — never the temp file it was staged in.
     """
     step_dir = tmp_path / "step1"
     cache_dir = step_dir / "_cache"
     cache_dir.mkdir(parents=True)
     cache_dir.chmod(0o500)
     try:
-        with pytest.raises(CacheError, match="cannot write"):
+        with pytest.raises(OutputTreeError) as saved:
             save(
                 step_cfg=_cfg(),
                 key=_key("0", step_cfg=_cfg()),
@@ -897,10 +939,76 @@ def test_an_unwritable_cache_directory_is_a_cache_error(tmp_path: Path):
                 step_dir=step_dir,
                 chemrefine_version="2.0.0",
             )
-        with pytest.raises(CacheError, match="cannot write"):
+        with pytest.raises(OutputTreeError) as written:
             cache.write_json(cache_dir / "manifest.json", {"files": []})
     finally:
         cache_dir.chmod(0o755)
+    assert str(saved.value) == f"cannot write {cache_dir / 'arrays.npz'}: Permission denied"
+    assert str(written.value) == f"cannot write {cache_dir / 'manifest.json'}: Permission denied"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode")
+@pytest.mark.parametrize(
+    ("present", "discard"),
+    [
+        ("step.json", cache.discard_step),
+        ("arrays.npz", cache.discard_step),
+        ("manifest.json", cache.discard_step),
+        ("failed_jobs.json", cache.clear_failed_jobs),
+    ],
+    ids=["document", "sidecar", "manifest", "ledger"],
+)
+def test_a_cache_file_the_directory_will_not_let_go_is_the_output_trees_refusal(
+    tmp_path: Path, present: str, discard: Callable[[Path], None]
+):
+    """Removing is writing, and a refused removal names the file that would not go.
+
+    ``run`` discards every step's cache, and ``rerun`` its target's, before any step runs;
+    finishing a clean step clears its ledger. In a ``_cache/`` the run cannot write, the
+    first of those files still there refuses, and it stays where it was.
+    """
+    cache_dir = tmp_path / "step1" / "_cache"
+    cache_dir.mkdir(parents=True)
+    (cache_dir / present).write_bytes(b"{}")
+    cache_dir.chmod(0o500)
+    try:
+        with pytest.raises(OutputTreeError) as refused:
+            discard(tmp_path / "step1")
+    finally:
+        cache_dir.chmod(0o755)
+    assert str(refused.value) == f"cannot write {cache_dir / present}: Permission denied"
+    assert (cache_dir / present).exists()
+
+
+def test_a_cache_write_the_disk_refuses_leaves_the_previous_file_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The cache replaces its files whole: a write refused midway keeps the previous one.
+
+    A cache is what a later run trusts, so a disk that fills mid-write leaves the file as
+    it was and no temp file beside it — for a document ``write_json`` replaces and for the
+    sidecar ``save`` writes first, whose refusal is the one named.
+    """
+    step_dir = _saved(tmp_path)
+    cache_dir = step_dir / "_cache"
+    before = {p.name: p.read_bytes() for p in cache_dir.iterdir()}
+
+    def full(_fd: int) -> None:
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    monkeypatch.setattr(os, "fsync", full)
+    with pytest.raises(OutputTreeError):
+        cache.write_json(cache_dir / "step.json", {"replaced": True})
+    with pytest.raises(OutputTreeError) as saved:
+        save(
+            step_cfg=_cfg(),
+            key=_key("0", "1", step_cfg=_cfg()),
+            results=_results(),
+            step_dir=step_dir,
+            chemrefine_version="2.0.0",
+        )
+    assert str(saved.value) == f"cannot write {cache_dir / 'arrays.npz'}: No space left on device"
+    assert {p.name: p.read_bytes() for p in cache_dir.iterdir()} == before
 
 
 def _saved(tmp_path: Path) -> Path:
@@ -916,12 +1024,8 @@ def _saved(tmp_path: Path) -> Path:
     return step_dir
 
 
-def test_resolved_from_round_trips_and_is_optional(tmp_path: Path):
-    """The NMS provenance survives save → load, and a record without it loads as ``None``.
-
-    Additive by design: dropping the key is what a record written before the field existed
-    looks like, so it must read back as "no promotion happened" rather than raising.
-    """
+def test_resolved_from_round_trips(tmp_path: Path):
+    """The NMS provenance survives save → load."""
     resolved = replace(_results().structures[0], resolved_from="0_m5_pos")
     step_dir = tmp_path / "step1"
     save(
@@ -935,9 +1039,79 @@ def test_resolved_from_round_trips_and_is_optional(tmp_path: Path):
     assert loaded is not None
     assert loaded.results.structures[0].resolved_from == "0_m5_pos"
 
-    record = structure_record(resolved)
-    del record["resolved_from"]
-    assert structure_from_record(record).resolved_from is None
+
+def test_every_structure_field_is_persisted_or_transient(tmp_path: Path):
+    """A field added to Structure is placed here or it fails: none is dropped unseen.
+
+    The goldens are written through :func:`structure_record` itself, so a field it leaves
+    out would vanish from them too, and nothing else would notice the cache returning it
+    as its default.
+    """
+    persisted = {
+        "id": "0",
+        "atoms": Atoms("H2", positions=[[0.0, 0.0, 0.0], [0.0, 0.0, 0.74]]),
+        "parent_id": "seed",
+        "energy_hartree": -1.17,
+        "forces_ev_per_a": np.array([[0.0, 0.0, 0.1], [0.0, 0.0, -0.1]]),
+        "converged": True,
+        "terminated_normally": True,
+        "gibbs_hartree": -1.16,
+        "enthalpy_hartree": -1.15,
+        "energy_zpe_hartree": -1.14,
+        "imaginary_freqs": {0: -512.4},
+        "frequencies": {0: -512.4, 6: 284.9},
+        "resolved_from": "0_m5_pos",
+    }
+    transient = {"normal_modes"}
+    assert set(persisted) | transient == {f.name for f in fields(Structure)}
+
+    step_dir = tmp_path / "step1"
+    save(
+        step_cfg=_cfg(),
+        key=_key("0", step_cfg=_cfg()),
+        results=StepResults(structures=(Structure(**persisted),)),
+        step_dir=step_dir,
+        chemrefine_version="2.0.0",
+    )
+    loaded = load(step_dir)
+    assert loaded is not None
+    back = loaded.results.structures[0]
+    for name, value in persisted.items():
+        if name == "atoms":
+            assert back.atoms.get_chemical_symbols() == value.get_chemical_symbols()
+            assert np.array_equal(back.atoms.get_positions(), value.get_positions())
+        elif name == "forces_ev_per_a":
+            assert np.array_equal(back.forces_ev_per_a, value)
+        else:
+            assert getattr(back, name) == value, name
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "on_failure",
+        "gibbs_hartree",
+        "enthalpy_hartree",
+        "energy_zpe_hartree",
+        "imaginary_freqs",
+        "frequencies",
+        "resolved_from",
+    ],
+)
+def test_a_document_missing_a_field_is_a_corrupt_cache(tmp_path: Path, key: str):
+    """Every field the writer writes is read as written; a document without one is refused.
+
+    No release wrote a document without them, so a missing one is a damaged file, and the
+    refusal sends the step to recompute rather than reading the gap as a default.
+    """
+    step_dir = _saved(tmp_path)
+    path = step_dir / "_cache" / "step.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    for holder in [document] if key == "on_failure" else document["structures"]:
+        del holder[key]
+    path.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(CacheError, match="stale or corrupt cache"):
+        load(step_dir)
 
 
 def test_a_document_without_its_sidecar_is_an_error_not_a_fallback(tmp_path: Path):
@@ -952,7 +1126,7 @@ def test_a_document_without_its_sidecar_is_an_error_not_a_fallback(tmp_path: Pat
     step_dir = _saved(tmp_path)
     (step_dir / "_cache" / "arrays.npz").unlink()
 
-    with pytest.raises(CacheError, match=r"arrays\.npz"):
+    with pytest.raises(CacheError, match=r"has no arrays\.npz; rebuild the step"):
         load(step_dir)
     assert not load_if_valid(key=_key("0", "1", step_cfg=_cfg()), step_dir=step_dir)
 
@@ -1022,14 +1196,13 @@ def test_a_damaged_sidecar_is_the_caches_own_error_at_every_layer(
     off a cluster reached the user as a traceback with exit 1 where the docs promise the
     cache's own error and its rebuild advice. Held per layer so a numpy that moves a
     refusal between them goes red here rather than back to the traceback. A directory
-    where the file should be is refused one line earlier, by the existence check, with
-    the "has no arrays.npz" wording — the same error type by a shorter route, so the
-    match is on the file every message names.
+    where the file should be is the filesystem layer's own refusal: something is there, so
+    it is never worded as the sidecar a save has yet to write.
     """
     step_dir = _saved(tmp_path)
     damage(cache._arrays_path(step_dir))
 
-    with pytest.raises(CacheError, match=r"arrays\.npz"):
+    with pytest.raises(CacheError, match=r"corrupt coordinate sidecar at .*arrays\.npz"):
         load(step_dir)
     assert load_if_valid(key=_key("0", "1", step_cfg=_cfg()), step_dir=step_dir) is None
 
@@ -1043,7 +1216,7 @@ def _orphan_sidecar(step_dir: Path, *structures: Structure) -> None:
     """
     records = [cache.structure_record(s) for s in structures]
     arrays = cache._split_arrays(records)
-    cache.atomic_write(cache._arrays_path(step_dir), cache._npz_bytes(arrays))
+    atomic_write(cache._arrays_path(step_dir), cache._npz_bytes(arrays))
 
 
 def test_a_sidecar_from_another_save_is_refused_not_read(tmp_path: Path):
@@ -1226,7 +1399,8 @@ def test_load_if_valid_returns_none_on_mismatch(tmp_path: Path):
 # ---------------------------------------------------------------------------
 
 
-def test_invalidate_removes_cache_and_legacy_pickle(tmp_path: Path):
+def test_invalidate_removes_the_pair_save_writes(tmp_path: Path):
+    """The document and its arrays sidecar: a sidecar left behind is a file nothing reads."""
     step_dir = tmp_path / "step1"
     save(
         step_cfg=_cfg(),
@@ -1235,11 +1409,10 @@ def test_invalidate_removes_cache_and_legacy_pickle(tmp_path: Path):
         step_dir=step_dir,
         chemrefine_version="2.0.0",
     )
-    # A step.pkl beside the document is a stale binary; invalidate sweeps it too.
-    (step_dir / "_cache" / "step.pkl").write_bytes(b"legacy")
+    assert (step_dir / "_cache" / "arrays.npz").is_file()
     invalidate(step_dir)
     assert not (step_dir / "_cache" / "step.json").exists()
-    assert not (step_dir / "_cache" / "step.pkl").exists()
+    assert not (step_dir / "_cache" / "arrays.npz").exists()
 
 
 def test_invalidate_missing_is_noop(tmp_path: Path):
@@ -1275,7 +1448,9 @@ def _manifest_inputs(tmp_path: Path) -> StepInputs:
 
 def test_manifest_save_writes_under_cache(tmp_path: Path):
     inputs = _manifest_inputs(tmp_path)
-    path = save_manifest(inputs, tmp_path / "step1", operation="opt_sp", engine="fake")
+    path = save_manifest(
+        inputs, tmp_path / "step1", operation="opt_sp", engine="fake", stamp=_stamp("0", "1")
+    )
     assert path == manifest_path(tmp_path / "step1")
     assert path.is_file()
     assert path.parent.name == "_cache"
@@ -1283,7 +1458,9 @@ def test_manifest_save_writes_under_cache(tmp_path: Path):
 
 def test_manifest_save_and_load_round_trip(tmp_path: Path):
     inputs = _manifest_inputs(tmp_path)
-    save_manifest(inputs, tmp_path / "step1", operation="opt_sp", engine="fake")
+    save_manifest(
+        inputs, tmp_path / "step1", operation="opt_sp", engine="fake", stamp=_stamp("0", "1")
+    )
     loaded = load_manifest(tmp_path / "step1")
     assert loaded is not None
     assert loaded.files == inputs.files
@@ -1297,10 +1474,21 @@ def test_manifest_save_records_operation_and_engine(tmp_path: Path):
     import json
 
     inputs = _manifest_inputs(tmp_path)
-    path = save_manifest(inputs, tmp_path / "step1", operation="goat", engine="orca")
+    path = save_manifest(
+        inputs, tmp_path / "step1", operation="goat", engine="orca", stamp=_stamp("0", "1")
+    )
     data = json.loads(path.read_text(encoding="utf-8"))
     assert data["operation"] == "goat"
     assert data["engine"] == "orca"
+
+
+def test_the_key_carries_the_operation_its_rows_hash():
+    """The resolved operation when one is given, else the step's own field, as the rows."""
+    omitted = StepConfig(step=1, engine="orca")
+    assert StepKey.of(omitted, [], None, operation="goat").operation == "goat"
+    declared = StepConfig(step=1, engine="fake", operation="opt_sp")
+    assert StepKey.of(declared, [], None).operation == "opt_sp"
+    assert StepKey.of(omitted, [], None).operation is None
 
 
 def test_manifest_load_corrupt_json_raises_cache_error(tmp_path: Path):
@@ -1372,14 +1560,12 @@ def test_result_record_round_trips_through_structure_from_record(tmp_path: Path)
     assert rebuilt.atoms.get_chemical_symbols() == ["H", "H"]
 
 
-def test_both_mode_tables_round_trip_and_neither_is_required(tmp_path: Path):
+def test_both_mode_tables_round_trip(tmp_path: Path):
     """The whole table is persisted so a finished tree can be read without its outputs.
 
-    Additive, like ``resolved_from``: a record written before the key existed loads as
-    ``None`` and needs no :data:`RESULT_FORMAT_VERSION` bump. ``None`` must survive as
-    ``None`` rather than flattening to ``{}`` — "no frequency table" and "a table with no
-    imaginary modes" are the difference between "unknown" and "a verified minimum", which
-    is what NMS's ``_is_resolved`` branches on.
+    ``None`` must survive as ``None`` rather than flattening to ``{}`` — "no frequency
+    table" and "a table with no imaginary modes" are the difference between "unknown" and
+    "a verified minimum", which is what NMS's ``_is_resolved`` branches on.
     """
     structure = Structure(
         id="0",
@@ -1393,9 +1579,6 @@ def test_both_mode_tables_round_trip_and_neither_is_required(tmp_path: Path):
     rebuilt = structure_from_record(record)
     assert rebuilt.frequencies == structure.frequencies
     assert rebuilt.imaginary_freqs == structure.imaginary_freqs
-
-    older = {k: v for k, v in record.items() if k != "frequencies"}
-    assert structure_from_record(older).frequencies is None
 
     empty = structure_record(Structure(id="1", atoms=Atoms("H"), imaginary_freqs={}))
     assert (empty["imaginary_freqs"], empty["frequencies"]) == ({}, None)
@@ -1450,8 +1633,7 @@ def test_cache_documents_honour_the_umask(tmp_path: Path):
     handed an output tree could read every ``.out`` beside a cache they could not: the
     step document, the manifest and the failure ledger were all owner-only. The atomic
     writer re-modes to what a plain ``open()`` would have given, 0666 through the umask.
-    (The server *token* sidecar keeps its 0600 — there the restriction is the point, and
-    it does not go through this writer.)
+    (The server sidecars ask it for 0600 — there the restriction is the point.)
     """
     import os
 
@@ -1472,80 +1654,3 @@ def test_cache_documents_honour_the_umask(tmp_path: Path):
         assert mode == 0o644, (
             f"{name} is {oct(mode)}, unreadable to the group the tree is shared with"
         )
-
-
-def test_a_write_that_cannot_re_mode_leaves_nothing_behind(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    """A failed re-mode must strand neither the temp file nor its descriptor.
-
-    ``fchmod`` is the one step between ``mkstemp`` and ``fdopen`` that genuinely fails —
-    shared filesystems and FUSE/CIFS mounts refuse it. Done before the ``fdopen`` it took
-    both halves with it: nothing owned the descriptor yet, and the ``finally`` had not been
-    entered, so a ``.tmp_*.part`` stayed in the directory the user was writing to. That is a
-    nuisance once and an accumulation on the GUI's waitress threads, which write the user's
-    config through this same writer.
-    """
-    import os
-
-    monkeypatch.setattr(os, "fchmod", lambda *a: (_ for _ in ()).throw(OSError("EPERM")))
-    target = tmp_path / "doc.json"
-    with pytest.raises(OSError, match="EPERM"):
-        cache.atomic_write(target, b'{"a": 1}')
-
-    assert not target.exists(), "a failed write must not leave a partial document"
-    assert list(tmp_path.iterdir()) == [], (
-        f"temp residue survived a failed re-mode: {[p.name for p in tmp_path.iterdir()]}"
-    )
-
-
-@pytest.mark.skipif(
-    not cache._PROC_STATUS.is_file(),
-    reason="this kernel does not publish Umask; only the fallback probe exists here",
-)
-def test_the_umask_is_read_without_ever_being_written(monkeypatch: pytest.MonkeyPatch):
-    """Reading the umask by setting it is a process-global write other threads see.
-
-    ``os.umask`` reads by writing, so between the clear and the restore anything another
-    thread creates is made with no mask at all and a ``mkdir`` lands 0777 — world-writable
-    directories under an output tree that is routinely shared. The window is reachable:
-    the GUI runs on four waitress threads whose handlers both write through this module
-    and call ``Path.mkdir``. Linux publishes the value instead (``umask(2)``), so nothing
-    here may call ``os.umask`` at all.
-    """
-    import os
-
-    expected = next(
-        int(line.split()[1], 8)
-        for line in cache._PROC_STATUS.read_text(encoding="utf-8").splitlines()
-        if line.startswith("Umask:")
-    )
-    monkeypatch.setattr(os, "umask", lambda _mask: pytest.fail("read the umask by setting it"))
-
-    assert cache._umask() == expected
-
-
-@pytest.mark.parametrize("published", ["no status file at all", "a status file without the field"])
-def test_the_umask_falls_back_when_the_kernel_does_not_publish_it(
-    published: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    """A kernel older than 4.7 has no ``Umask`` field, and must still get the right mode.
-
-    Both ways the field can be absent take the probe, and the probe has to put back what
-    it set — otherwise the first cache write of the run would leave the process at umask
-    0 and every file after it world-writable, which is worse than the race it replaces.
-    Asking twice is what proves the restore happened.
-    """
-    import os
-
-    status = tmp_path / "status"
-    if published == "a status file without the field":
-        status.write_text("Name:\tpython\nPid:\t1\n", encoding="utf-8")
-    monkeypatch.setattr(cache, "_PROC_STATUS", status)
-
-    previous = os.umask(0o027)
-    try:
-        assert cache._umask() == 0o027
-        assert cache._umask() == 0o027
-    finally:
-        os.umask(previous)

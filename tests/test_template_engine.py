@@ -10,6 +10,7 @@ not twice.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +29,7 @@ from chemrefine.engines._script.contract import (
 from chemrefine.engines._script.engine import ScriptEngine
 from chemrefine.engines._script.output import _load_output_json, parse_output
 from chemrefine.errors import ChemRefineError, ConfigError, OutputParseError
+from chemrefine.ids import require_template
 from chemrefine.state import PipelineState, StepContext, Structure
 
 
@@ -75,15 +77,10 @@ def test_the_json_placeholder_survives_anything_a_value_can_hold(
 
     hostile = 'sto-"3g"\\path\nline $XYZ_PATH ${CHARGE} ü'
     opts = PyscfOptions(basis=hostile, xc="pbe")
-    template = tmp_path / "step1.py"
-    template.write_text(
-        'import json\noptions = json.loads("$OPTIONS_JSON")\nenergy_hartree = -1.0\n',
-        encoding="utf-8",
-    )
     rendered = tmp_path / "step1_0.py"
     _template_render.build_input(
         xyz_path=tmp_path / "frame.xyz",
-        template_path=template,
+        template_text='import json\noptions = json.loads("$OPTIONS_JSON")\nenergy_hartree = -1.0\n',
         output_path=rendered,
         output_json_path=tmp_path / "step1_0.json",
         charge=0,
@@ -159,15 +156,10 @@ def test_the_options_model_answers_the_gpu_question():
 
 
 def test_build_input_substitutes_geometry_placeholders(tmp_path: Path):
-    template = tmp_path / "step1.py"
-    template.write_text(
-        'mol = gto.M(atom="$XYZ_PATH", charge=$CHARGE, spin=$MULTIPLICITY - 1)\n',
-        encoding="utf-8",
-    )
     out = tmp_path / "rendered.py"
     _template_render.build_input(
         xyz_path=tmp_path / "frame.xyz",
-        template_path=template,
+        template_text='mol = gto.M(atom="$XYZ_PATH", charge=$CHARGE, spin=$MULTIPLICITY - 1)\n',
         output_path=out,
         output_json_path=tmp_path / "frame.json",
         charge=-1,
@@ -181,12 +173,10 @@ def test_build_input_substitutes_geometry_placeholders(tmp_path: Path):
 
 def test_build_input_appends_output_footer(tmp_path: Path):
     """The rendered file must end with the canonical JSON-writing footer."""
-    template = tmp_path / "step1.py"
-    template.write_text("energy_hartree = -1.0\n", encoding="utf-8")
     out = tmp_path / "rendered.py"
     _template_render.build_input(
         xyz_path=tmp_path / "frame.xyz",
-        template_path=template,
+        template_text="energy_hartree = -1.0\n",
         output_path=out,
         output_json_path=tmp_path / "step1_structure_0.json",
         charge=0,
@@ -203,15 +193,10 @@ def test_build_input_appends_output_footer(tmp_path: Path):
 
 def test_build_input_leaves_legacy_output_json_placeholder_alone(tmp_path: Path):
     """``$OUTPUT_JSON`` is not a known placeholder; ``safe_substitute`` leaves it intact."""
-    template = tmp_path / "step1.py"
-    template.write_text(
-        "energy_hartree = -1.0\n# legacy: $OUTPUT_JSON\n",
-        encoding="utf-8",
-    )
     out = tmp_path / "rendered.py"
     _template_render.build_input(
         xyz_path=tmp_path / "frame.xyz",
-        template_path=template,
+        template_text="energy_hartree = -1.0\n# legacy: $OUTPUT_JSON\n",
         output_path=out,
         output_json_path=tmp_path / "step1_structure_0.json",
         charge=0,
@@ -222,33 +207,17 @@ def test_build_input_leaves_legacy_output_json_placeholder_alone(tmp_path: Path)
     assert 'with open(\'step1_structure_0.json\', "w", encoding="utf-8")' in text
 
 
-def test_build_input_missing_template_raises_generic(tmp_path: Path):
-    """Direct call (no engine layer above it) surfaces the generic message."""
-    with pytest.raises(ConfigError, match="template not found"):
-        _template_render.build_input(
-            xyz_path=tmp_path / "x.xyz",
-            template_path=tmp_path / "missing.py",
-            output_path=tmp_path / "out.py",
-            output_json_path=tmp_path / "out.json",
-            charge=0,
-            multiplicity=1,
-        )
-
-
 def test_build_input_preserves_python_braces(tmp_path: Path):
     """A real script uses Python ``{ ... }`` everywhere; those must survive intact."""
-    template = tmp_path / "step1.py"
-    template.write_text(
-        'payload = {"key": float(mf.e_tot)}\n'
-        "gradient = [(i, x) for i, x in enumerate(grad)]\n"
-        'f = f"step{step}_done"\n'
-        "energy_hartree = -1.0\n",
-        encoding="utf-8",
-    )
     out = tmp_path / "rendered.py"
     _template_render.build_input(
         xyz_path=tmp_path / "x.xyz",
-        template_path=template,
+        template_text=(
+            'payload = {"key": float(mf.e_tot)}\n'
+            "gradient = [(i, x) for i, x in enumerate(grad)]\n"
+            'f = f"step{step}_done"\n'
+            "energy_hartree = -1.0\n"
+        ),
         output_path=out,
         output_json_path=tmp_path / "y.json",
         charge=0,
@@ -262,15 +231,10 @@ def test_build_input_preserves_python_braces(tmp_path: Path):
 
 def test_build_input_leaves_unknown_placeholders_intact(tmp_path: Path):
     """``safe_substitute`` should leave ``$UNKNOWN`` references alone."""
-    template = tmp_path / "step1.py"
-    template.write_text(
-        'pyenv = "$VIRTUAL_ENV"\nenergy_hartree = -1.0\n',
-        encoding="utf-8",
-    )
     out = tmp_path / "rendered.py"
     _template_render.build_input(
         xyz_path=tmp_path / "x.xyz",
-        template_path=template,
+        template_text='pyenv = "$VIRTUAL_ENV"\nenergy_hartree = -1.0\n',
         output_path=out,
         output_json_path=tmp_path / "y.json",
         charge=0,
@@ -291,6 +255,7 @@ def _ctx(tmp: Path) -> StepContext:
         step_dir=tmp,
         template_dir=tmp,
         template=tmp / "step1.py",
+        operation="sp",
         scratch_dir=None,
         prev_state=PipelineState(structures=()),
         charge=0,
@@ -533,6 +498,32 @@ def test_an_undecodable_document_is_refused_as_a_parse_failure(tmp_path: Path):
         parse_output(out, label="MLIP", fallback=seed)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads through any mode")
+def test_a_document_is_called_not_found_only_by_the_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A document under a directory this account cannot search is not "not found".
+
+    The reader asks no question before it reads. ``Path.is_file`` answers ``False`` there on
+    Python 3.14, as it is made to here on every Python, and a question asked first would
+    word a document that is there as one the script never wrote; the read refuses it as the
+    ``PermissionError`` it is, for the lifecycle to file.
+    """
+    monkeypatch.setattr(Path, "is_file", lambda self: False)
+    seed = Atoms("H2", positions=[[0, 0, 0], [0.74, 0, 0]])
+    folder = tmp_path / "0"
+    folder.mkdir()
+    out = _write_output(folder, '{"energy_hartree": -1.0}')
+    folder.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            parse_output(out, label="MLIP", fallback=seed)
+    finally:
+        folder.chmod(0o755)
+    with pytest.raises(OutputParseError, match="MLIP output not found"):
+        parse_output(folder / "step1_1.json", label="MLIP", fallback=seed)
+
+
 # ---------------------------------------------------------------------------
 # _load_output_json — a diverged calculation must not read as a result
 # ---------------------------------------------------------------------------
@@ -638,7 +629,7 @@ def test_an_engine_can_extend_the_output_contract_without_touching_a_building_bl
     rendered = tmp_path / "step1_0.py"
     engine.build_input(
         xyz_path=tmp_path / "step1_0_inp.xyz",
-        template_path=template,
+        template=require_template(template, label="Extended"),
         input_path=rendered,
         output_path=tmp_path / "step1_0.json",
         ctx=_ctx(tmp_path),
@@ -716,6 +707,7 @@ def test_a_flag_that_is_not_a_boolean_is_a_parse_failure(tmp_path: Path, value: 
         step_dir=tmp_path,
         template_dir=tmp_path,
         template=tmp_path / "step1.py",
+        operation=None,
         scratch_dir=None,
         prev_state=PipelineState(structures=(Structure(id="0", atoms=seed),)),
         charge=0,
@@ -763,7 +755,7 @@ def test_a_sidecar_field_is_harvested_but_lands_on_no_result_field(
     output = tmp_path / "step1_0.json"
     engine.build_input(
         xyz_path=tmp_path / "step1_0_inp.xyz",
-        template_path=template,
+        template=require_template(template, label="Sidecar"),
         input_path=rendered,
         output_path=output,
         ctx=_ctx(tmp_path),
@@ -819,7 +811,7 @@ def test_an_unconverged_script_is_a_convergence_failure_with_a_geometry_to_retry
     engine = _Probe()
     engine.build_input(
         xyz_path=tmp_path / "step1_0_inp.xyz",
-        template_path=template,
+        template=require_template(template, label="Probe"),
         input_path=rendered,
         output_path=output,
         ctx=_ctx(tmp_path),
@@ -833,6 +825,7 @@ def test_an_unconverged_script_is_a_convergence_failure_with_a_geometry_to_retry
         step_dir=tmp_path,
         template_dir=tmp_path,
         template=template,
+        operation=None,
         scratch_dir=None,
         prev_state=PipelineState(structures=(seed,)),
         charge=0,
@@ -848,6 +841,45 @@ def test_an_unconverged_script_is_a_convergence_failure_with_a_geometry_to_retry
     best = lifecycle.retryable_best(failures[0])
     assert best is not None and best.converged is False
     assert best.atoms.get_positions().tolist() == [[0.0, 0.0, 0.1]]
+
+
+def test_a_failure_reason_names_the_document_relative_to_its_step(tmp_path: Path):
+    """The ledgered reason must still point at the document once the tree is moved.
+
+    Spelled absolute, it named the directory the step ran in, so a tree copied off a
+    cluster reported a location that is not there.
+    """
+    from chemrefine import lifecycle
+    from chemrefine.state import FailureKind, StepInputs
+
+    class _Probe(ScriptEngine[EngineOptions]):
+        name = "relative-probe"
+        label = "Probe"
+
+    step_dir = tmp_path / "step1"
+    output = step_dir / "0" / "step1_0.json"
+    output.parent.mkdir(parents=True)
+    output.write_text('{"energy_hartree": NaN}', encoding="utf-8")
+    ctx = StepContext(
+        step_cfg=StepConfig(step=1, engine="pyscf"),
+        step_dir=step_dir,
+        template_dir=tmp_path,
+        template=tmp_path / "step1.py",
+        operation=None,
+        scratch_dir=None,
+        prev_state=PipelineState(structures=(Structure(id="0", atoms=Atoms("H")),)),
+        charge=0,
+        multiplicity=2,
+        max_cores=1,
+        slurm_template="cpu.slurm.header",
+    )
+    inputs = StepInputs(files=((output.with_suffix(".py"), output, "0"),))
+
+    _, [failure] = lifecycle.parse_with_failures(_Probe(), inputs, ctx)
+
+    assert failure.kind is FailureKind.UNPARSEABLE
+    assert "Probe output 0/step1_0.json reports a non-finite 'energy_hartree'" in failure.detail
+    assert str(tmp_path) not in failure.detail
 
 
 def test_the_scaffold_starter_names_the_engines_own_contract():

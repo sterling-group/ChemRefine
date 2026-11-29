@@ -7,11 +7,14 @@ Source identity is captured once per process without persisting paths or URLs.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import platform
 import re
 import subprocess
 from collections.abc import Mapping
+from dataclasses import dataclass
 from functools import lru_cache
 from importlib.metadata import PackageNotFoundError, distribution, version
 from pathlib import Path
@@ -21,6 +24,7 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
 from chemrefine import __version__
+from chemrefine.engines.qiskit.backend import input_payloads
 from chemrefine.engines.qiskit.options import ComponentSelection, QiskitOptions
 from chemrefine.engines.qiskit.profiles import BACKEND_PROFILES
 from chemrefine.engines.qiskit.registry import (
@@ -28,6 +32,45 @@ from chemrefine.engines.qiskit.registry import (
     ComponentSpec,
     consumed_component_categories,
 )
+from chemrefine.errors import ConfigError
+
+
+def _file_version(info: os.stat_result) -> tuple[int, ...]:
+    """Identify an inode and changes to its bytes, excluding reads (atime)."""
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+@dataclass(frozen=True)
+class ScientificInput:
+    """A declared input and its payloads, identified before a worker consumes them."""
+
+    path: Path
+    versions: dict[Path, tuple[int, ...]]
+
+    @classmethod
+    def capture(cls, path: Path, file_format: str | None) -> ScientificInput:
+        """Bind the descriptor before discovering the files whose digests it declares."""
+        try:
+            versions = {path: _file_version(path.stat())}
+            for payload in input_payloads(path, file_format).values():
+                versions[payload] = _file_version(payload.stat())
+        except OSError as exc:
+            raise ConfigError(f"cannot read scientific input {path}: {exc}") from exc
+        return cls(path, versions)
+
+    def identity(self) -> dict[str, str]:
+        """Hash the same descriptor or raw input the bounded scientific reader consumed."""
+        try:
+            with self.path.open("rb") as stream:
+                if _file_version(os.fstat(stream.fileno())) != self.versions[self.path]:
+                    raise ConfigError(f"scientific input changed during calculation: {self.path}")
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            for path, version in self.versions.items():
+                if _file_version(path.stat()) != version:
+                    raise ConfigError(f"scientific input changed during calculation: {path}")
+        except OSError as exc:
+            raise ConfigError(f"cannot verify scientific input {self.path}: {exc}") from exc
+        return {"filename": self.path.name, "sha256": digest}
 
 
 @lru_cache(maxsize=1)

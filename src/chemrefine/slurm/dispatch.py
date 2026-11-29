@@ -21,25 +21,28 @@ import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import signal
 import socket
 import subprocess
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
+from chemrefine import ids, io, job_log
 from chemrefine.errors import CacheError, ConfigError, JobSubmissionError
+from chemrefine.slurm.script import array_fallback_log, sbatch_literal
 from chemrefine.throttle import GpuBudget, StallDeadline
 
 logger = logging.getLogger(__name__)
 
 
 @functools.lru_cache(maxsize=1)
-def _current_user() -> str:
-    """The username for ``squeue -u``, resolved once (cached for the polling loop).
+def current_user() -> str:
+    """This account's name, resolved once: for ``squeue -u``, and the GUI's personal port.
 
     Resolved lazily, not at import: ``getpass.getuser()`` raises in
     passwd-less environments (containers running under an arbitrary UID),
@@ -66,11 +69,11 @@ def _parse_job_id(stdout: str) -> str:
 
     Both submitters pass ``--parsable``, so the id is normally a line of its own. The scan
     is per line rather than one search over the whole output because site wrappers prepend
-    banners, and an unanchored search took the first number in one: a "90% of quota used"
-    warning became job 90, the throttler polled a job that did not exist, ``squeue``
-    reported it absent, and the whole batch was ledgered ``MISSING_OUTPUT`` while the real
-    jobs ran. The human ``Submitted batch job N`` line stays as an explicit fallback for a
-    wrapper that swallows the flag entirely.
+    banners, and an unanchored search would take the first number in one: a "90% of quota
+    used" warning would become job 90, the throttler would poll a job that does not exist,
+    ``squeue`` would report it absent, and the whole batch would be ledgered
+    ``MISSING_OUTPUT`` while the real jobs run. The human ``Submitted batch job N`` line
+    stays as an explicit fallback for a wrapper that swallows the flag entirely.
     """
     for line in stdout.splitlines():
         if m := _PARSABLE_ID_RE.match(line.strip()):
@@ -83,7 +86,7 @@ def _parse_job_id(stdout: str) -> str:
 _LOCAL_JOB_PREFIX = "local-"
 """Synthetic job-ID prefix used by :func:`_submit_local`.
 
-:func:`is_finished` polls the matching background process for any ID
+:func:`poll_jobs` polls the matching background process for any ID
 starting with this prefix.
 """
 _LOCAL_JOB_COUNTER = itertools.count(1)
@@ -96,7 +99,7 @@ _LOCAL_PROCS: dict[str, tuple[subprocess.Popen[bytes], TextIO, TextIO]] = {}
 """Background local jobs, keyed by ``local-N`` id → ``(proc, out_fh, err_fh)``.
 
 :func:`_submit_local` launches each script with :class:`subprocess.Popen` and
-records it here; :func:`is_finished` polls the process, closes its log handles,
+records it here; :func:`poll_jobs` polls the process, closes its log handles,
 and drops the entry on completion. Running local jobs in the background (rather
 than blocking) is what lets a laptop run the same throttled parallelism a SLURM
 run gets — many scripts run at once under the PAL budget instead of one-at-a-time.
@@ -149,31 +152,26 @@ _UNLIMITED_GPUS = 1_000_000
 chemrefine — places GPUs (one ``--gres=gpu`` allocation per job)."""
 
 
-def header_name_for_device(device: str) -> str:
-    """Map a compute device to its SLURM header basename.
-
-    ``"cuda"`` → ``cuda.slurm.header`` (requests a GPU node via ``--gres=gpu``),
-    anything else → ``cpu.slurm.header``. The trainer and the batch engine both
-    call this so the cuda/cpu choice lives in one place.
-    """
-    return "cuda.slurm.header" if str(device).lower() == "cuda" else "cpu.slurm.header"
+CUDA_HEADER = "cuda.slurm.header"
+"""The SLURM header a step that asks for a GPU takes unless it names its own: the one that
+requests a GPU node (``--gres=gpu``)."""
 
 
 def header_name_for_step(override: str | None, *, gpus: int, default: str) -> str:
     """The SLURM header one step's job uses — the one rule, for the run and the validator.
 
-    A per-step ``slurm_template`` wins; otherwise a step that asks for a GPU takes the
-    cuda header (:func:`header_name_for_device`) so the job lands on a GPU node, and
-    everything else takes the workflow's ``default``. Values rather than a context: the
-    scheduler holds a :class:`~chemrefine.state.StepContext` and asks the engine for
-    ``gpus``, the validator holds a config and reads the demand leniently, and each used
-    to keep an implementation of this rule that agreed with the other's only by prose —
-    the scaffold planned a header with one while the run dispatched with the other.
+    A per-step ``slurm_template`` wins; otherwise a step that asks for a GPU takes
+    :data:`CUDA_HEADER` so the job lands on a GPU node, and everything else takes the
+    workflow's ``default``. Values rather than a context: the scheduler holds a
+    :class:`~chemrefine.state.StepContext` and asks the engine for ``gpus``, the validator
+    holds a config and reads the demand leniently, and the scaffold plans a header from
+    the same answer — one rule for the three, so none can dispatch to a header another
+    did not plan.
     """
     if override:
         return override
     if gpus > 0:
-        return header_name_for_device("cuda")
+        return CUDA_HEADER
     return default
 
 
@@ -213,10 +211,9 @@ def _detected_devices() -> tuple[str, ...]:
     ``CUDA_VISIBLE_DEVICES`` takes. A MIG instance can only be selected by its handle, so on
     a MIG host set ``CUDA_VISIBLE_DEVICES`` (SLURM does) and :func:`_inherited_devices`
     supplies the real names instead — extracting MIG UUIDs from ``nvidia-smi -L`` would be a
-    genuine improvement and is deliberately out of scope here, since handing out indices is
-    what this already did.
+    genuine improvement and is deliberately out of scope here; this hands out indices.
 
-    Cached for the life of the process, like :func:`_current_user` above: the device set
+    Cached for the life of the process, like :func:`current_user` above: the device set
     is a property of the host, and this is asked once per batch — per step *and* per retry
     batch — so an uncached probe forks ``nvidia-smi`` throughout a run to re-learn a
     constant. Tests that vary it call ``_detected_devices.cache_clear()``.
@@ -294,10 +291,14 @@ def _submit_local(script_path: str | Path, *, env: dict[str, str] | None = None)
     the same on-disk artifacts in local mode as they do under SLURM.
 
     Unlike a foreground run this returns immediately — the throttler
-    polls :func:`is_finished` to reap it — so several local jobs run
+    polls :func:`finished_jobs` to reap it — so several local jobs run
     concurrently under the PAL budget. A non-zero exit is **not** raised
-    here; it surfaces through the engine's output parsing (the same path
-    SLURM failures take), so it lands in the ``on_failure`` ledger.
+    here: a job that failed leaves an output that fails its parse (the same
+    path SLURM failures take), which lands in the ``on_failure`` ledger, and
+    the status itself is logged when the job is reaped. A job whose output
+    arrived whole and whose status says only that another result did not
+    come home (:data:`chemrefine.job_log.COPY_BACK_FAILED`) is reported by
+    that log line alone.
 
     ``start_new_session=True`` gives the job a process group of its own, which is what
     makes it *stoppable*: the thing that has to die is the calculation, and that is a
@@ -307,16 +308,17 @@ def _submit_local(script_path: str | Path, *, env: dict[str, str] | None = None)
     """
     script_path = Path(script_path)
     # Both handles enter a stack that closes them if *anything* below fails — the second
-    # open as much as the submission. Opened bare, a failure on the second one left the
-    # first with no owner at all: CPython's refcount closed it on the way out, but only
-    # after a ``ResourceWarning``, and the ordering that made it work was never stated.
+    # open as much as the submission. Opened bare, a failure on the second one would leave
+    # the first with no owner at all: CPython's refcount would close it on the way out, but
+    # only after a ``ResourceWarning``.
     # ``pop_all`` hands them over on success, where ``_LOCAL_PROCS`` owns them until
     # :func:`_local_is_finished` or :func:`terminate_local_jobs` closes them.
-    runlog = script_path.with_suffix(".runlog")
-    errlog = script_path.with_suffix(".err")
+    runlog, errlog = _logs(script_path)
     with contextlib.ExitStack() as stack:
-        out_handle = stack.enter_context(runlog.open("w", encoding="utf-8"))
-        err_handle = stack.enter_context(errlog.open("w", encoding="utf-8"))
+        with io.tree_write(runlog):
+            out_handle = stack.enter_context(runlog.open("w", encoding="utf-8"))
+        with io.tree_write(errlog):
+            err_handle = stack.enter_context(errlog.open("w", encoding="utf-8"))
         # `bash` from PATH is the point — this is the no-SLURM fallback — and
         # script_path is a script this process generated moments ago.
         proc = subprocess.Popen(  # noqa: S603
@@ -352,7 +354,7 @@ def _local_is_finished(job_id: str) -> bool:
 def terminate_local_jobs(job_ids: Collection[str] | None = None) -> None:
     """Kill and reap background local jobs, closing their log handles.
 
-    Called from the scheduler's ``finally`` so an abnormal exit — a throttle timeout,
+    Called from the scheduler's unwind so an abnormal exit — a throttle timeout,
     a mid-batch submission failure, Ctrl-C — doesn't orphan the ``bash`` children this
     interpreter launched. Left running they keep burning the cores the user's next
     attempt needs, and their ``.runlog`` / ``.err`` handles stay open.
@@ -361,9 +363,9 @@ def terminate_local_jobs(job_ids: Collection[str] | None = None) -> None:
     registered local job, which is what the interpreter-exit hook wants. Already-finished
     jobs are simply absent from the registry, so this is safe to call unconditionally.
 
-    **An empty collection means empty, not "everything".** The scheduler passes its live job
-    ids from a ``finally``, and on every clean exit that collection is empty; overloading
-    falsiness made the ordinary end of a batch mean "kill every local job this process
+    **An empty collection means empty, not "everything".** The scheduler's unwind passes its
+    live job ids, and an unwind with nothing in flight passes an empty collection;
+    overloading falsiness would make that unwind mean "kill every local job this process
     started", which is the opposite of the caller's intent and would reach another batch's
     jobs the moment anything ran two.
 
@@ -372,8 +374,8 @@ def terminate_local_jobs(job_ids: Collection[str] | None = None) -> None:
     then waits. ``proc.terminate()`` reaches only the shell, which defers its ``TERM``
     trap until that child returns, so the grace period expires, the shell is SIGKILLed,
     and the calculation goes on running, reparented to init — silently, because the EXIT
-    trap never fires either: no copy-back, no scratch teardown, no runlog footer, while
-    ORCA's ``.out``, redirected straight to ``$OUTPUT_DIR``, still parses. Signalling the
+    trap never fires either: no copy-back, no scratch teardown, no runlog footer, while an
+    output redirected straight to ``$OUTPUT_DIR`` still parses. Signalling the
     group reaches both, which is why :func:`_submit_local` gives each job a session of its
     own.
 
@@ -424,8 +426,10 @@ outlive its jobs: a SIGTERM unwind deliberately leaves SLURM jobs running, and a
 leaves the local ones too (they run in sessions of their own). A prompt ``resume`` then
 passes the lock, sees a matching manifest, and archives directories the old jobs' exit
 traps are still copying into — the very overlap the lock exists to prevent, reopened
-through its own release. The lease is the record that closes it: every submission writes
-one, a cleanly drained batch releases its own, and
+through its own release. The lease is the record that closes it: a batch that will ask the
+scheduler for jobs writes the tag their names carry before it asks for the first
+(:func:`lease_batch`), each submission rewrites the ledger as that tag and the jobs then in
+flight, a cleanly drained batch releases its own, and
 :func:`chemrefine.pipeline.require_no_live_jobs` refuses a new driver while any recorded
 job is still alive.
 
@@ -436,27 +440,58 @@ the engine subsystem must not import the cache (the boundary
 domain, exactly as the local-process registry above is."""
 
 
+_BATCH_TAG_PREFIX = "cr"
+"""What a batch's tag starts with (:func:`lease_batch`).
+
+A scheduler's job id is digits and a local one starts ``local-``, so a lease's ``id`` says
+which of the three it is, and :func:`poll_jobs` asks the queue for a tag by job name."""
+
+
+def pid_namespace() -> str | None:
+    """The PID namespace this process runs in, as the kernel names it; ``None`` where it does not.
+
+    ``pid:[4026531836]`` on Linux, the link ``/proc/self/ns/pid``. A pid names a process
+    only inside its namespace: two containers on one host each have a pid 1, and a process
+    of the one does not exist under its number in the other. A record that names a process
+    by host and pid alone therefore cannot be probed from another namespace on that host,
+    and this is what such a record carries to say where its pid was read — the run lock's,
+    and a local job's lease. ``None`` on a system that does not expose it (no ``/proc``): a
+    record made there carries no namespace and is read as one made before there was any.
+    """
+    try:
+        return str(Path("/proc/self/ns/pid").readlink())
+    except OSError:
+        return None
+
+
 @dataclass(frozen=True)
 class JobLease:
-    """One submitted job a driver had in flight when the lease was last written.
+    """One thing a driver had in flight when the lease was last written.
 
-    ``pid`` is the local job's session leader (probe-able with ``os.kill(pid, 0)`` on
-    ``host``); ``None`` for a SLURM job, whose liveness is the queue's to answer.
+    A local job, by its ``local-N`` id and ``pid``, its session leader (probe-able with
+    ``os.kill(pid, 0)`` on ``host``, from inside ``namespace``). A scheduler job, by the id
+    the scheduler returned. Or a batch of scheduler jobs, by the tag every one of their
+    names carries (:func:`lease_batch`), which names a job the scheduler holds whether or
+    not its id ever reached the driver. ``pid`` is ``None`` for the last two, whose
+    liveness is the queue's to answer.
     """
 
     id: str
     host: str
     pid: int | None = None
+    namespace: str | None = None
+    """The PID namespace ``pid`` was read in (:func:`pid_namespace`); ``None`` where the
+    kernel names none, and for a record written before leases carried one."""
 
     @property
     def local(self) -> bool:
-        """Whether this is a background local job rather than a SLURM one."""
+        """Whether this is a background local job rather than something the scheduler holds."""
         return self.id.startswith(_LOCAL_JOB_PREFIX)
 
 
 def lease_path(step_dir: Path) -> Path:
     """Where ``step_dir``'s lease ledger lives."""
-    return step_dir / "_cache" / ACTIVE_JOBS_NAME
+    return ids.cache_dir(step_dir) / ACTIVE_JOBS_NAME
 
 
 def load_leases(step_dir: Path) -> list[JobLease]:
@@ -466,83 +501,150 @@ def load_leases(step_dir: Path) -> list[JobLease]:
     every other corrupt ``_cache/`` file — the fence cannot prove such jobs dead, and
     silently reading "no leases" would wave a new driver into the overlap the record
     exists to prevent. The message names the deletion escape, like the lock's.
+
+    "None were" is the read's own ``FileNotFoundError`` and nothing else: asked of
+    ``Path.is_file`` first, a ``_cache/`` this account cannot search is a traceback on one
+    Python and an empty ledger on the next. A pid is read back as the integer it was
+    written as, the way the run lock's record is read, and one that will not be is the same
+    corrupt file.
     """
     path = lease_path(step_dir)
-    if not path.is_file():
-        return []
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-        return [JobLease(str(r["id"]), str(r["host"]), r.get("pid")) for r in raw]
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
-        # ``OSError`` is the unreadable half of "present-but-unreadable": a ledger another
-        # user's driver wrote, or one that vanished between the check above and the read.
+        return [
+            JobLease(
+                str(r["id"]),
+                str(r["host"]),
+                _recorded_pid(r.get("pid")),
+                _recorded_namespace(r.get("pidns")),
+            )
+            for r in raw
+        ]
+    except FileNotFoundError:
+        return []
+    except OSError as e:
+        # Present and not readable: a ledger another account's driver wrote, or one under a
+        # directory this account cannot search. Nothing says it is damaged.
+        raise CacheError(
+            f"unreadable job lease at {path}: {e.strerror or e} — restore read access, or "
+            f"delete it if the run that wrote it is known dead"
+        ) from e
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
         raise CacheError(
             f"corrupt job lease at {path}: {e!r} — delete it if the run that wrote it is known dead"
         ) from e
 
 
+def _recorded_pid(value: object) -> int | None:
+    """A lease's pid as it was written: an integer, or ``None`` for a scheduler's job.
+
+    Anything else is a damaged record. Coerced, ``true`` and ``1.5`` would both be probed as
+    pid 1, and a pid with a fraction as some other process's.
+    """
+    if value is None or type(value) is int:
+        return value
+    raise TypeError(f"pid {value!r} is no integer")
+
+
+def _recorded_namespace(value: object) -> str | None:
+    """A lease's PID namespace as it was written: the kernel's name for it, or ``None``."""
+    if value is None or type(value) is str:
+        return value
+    raise TypeError(f"pidns {value!r} is no namespace name")
+
+
 def _write_leases(path: Path, leases: list[JobLease]) -> None:
-    """Atomic tempfile + rename, spelled locally on purpose.
+    """The ledger, replaced whole (:func:`chemrefine.io.write_tree_file`) in a plain file's mode.
 
-    Not :func:`chemrefine.cache.atomic_write`: this bottom-layer module must not import
-    upward (the architecture's spine), so the dance is re-spelled here the way
-    :func:`chemrefine.engines.mlip.train.base._fingerprint_sha1` re-spells its concept
-    across the same kind of boundary. Two things are deliberately different. The temp
-    file is created by an exclusive plain ``open`` rather than ``mkstemp``, so it lands
-    with the mode a plain write would give (``0666`` under the umask) and the rename
-    keeps it — ``mkstemp``'s ``0600`` made every ledger owner-only, and the resume fence
-    reads this file from whichever account next drives the tree, which the docs direct
-    to inspect it; the cache writer reaches the same mode with a ``fchmod`` this module
-    would have to re-spell. And there is no ``fsync``: a ledger truncated by a machine
-    crash is a :class:`~chemrefine.errors.CacheError` at the next read, which fails
-    closed, so durability buys nothing here. The driver is the tree's sole writer under
-    the run lock, so a pid-suffixed name is unique.
+    The resume fence reads it from whichever account next drives the tree, which the docs
+    direct to inspect it, so it gets the mode a plain write would give, not a private one.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".tmp_lease_{os.getpid()}")
-    tmp.unlink(missing_ok=True)
-    try:
-        with tmp.open("x", encoding="utf-8") as fh:
-            json.dump([{"id": j.id, "host": j.host, "pid": j.pid} for j in leases], fh)
-        tmp.replace(path)
-    finally:
-        tmp.unlink(missing_ok=True)
+    rows = [
+        {"id": j.id, "host": j.host, "pid": j.pid}
+        | ({} if j.namespace is None else {"pidns": j.namespace})
+        for j in leases
+    ]
+    io.write_tree_file(path, json.dumps(rows), atomic=True)
 
 
-def record_lease(step_dir: Path, job_id: str) -> None:
-    """Append one submitted job to ``step_dir``'s ledger, before anyone waits on it.
+def lease_batch(step_dir: Path) -> str:
+    """Put a batch on record before it asks the scheduler for a job; return its tag.
 
-    Recorded at submission so the lease survives the one thing it exists for — a driver
-    that dies without unwinding. A local job carries its session leader's pid (the
-    process :func:`terminate_local_jobs` signals); a SLURM id carries none.
+    A scheduler job exists from the moment the scheduler accepts it, and its id reaches the
+    ledger only if the answer reaches the driver and the driver lives to write it: a driver
+    killed in between, a SIGTERM while ``sbatch`` waits, an ``sbatch`` that fails or times
+    out after the scheduler took the job, or an answer that holds no id each leave a job no
+    id names. So the record cannot wait for the answer. The tag is this driver's own name
+    for the batch, written here before the first job is asked for and submitted as the tail
+    of every job's name (:func:`submit`, :func:`submit_array`), so the queue answers for the
+    batch's jobs by a name the ledger already holds (:func:`poll_jobs`).
+
+    The queue answers for a job it lists. A submission still on its way — the ``sbatch`` a
+    killed driver left waiting on a slow controller — has no job to list yet, and a run that
+    asks in that moment reads the tag as drained.
+
+    Forty random bits, so no two batches an account has in the queue share one: a job
+    listed under a tag is a job of the batch whose ledger holds it.
     """
-    entry = _LOCAL_PROCS.get(job_id)
-    lease = JobLease(
-        id=job_id,
-        host=socket.gethostname(),
-        pid=entry[0].pid if entry is not None else None,
-    )
-    _write_leases(lease_path(step_dir), [*load_leases(step_dir), lease])
+    batch = f"{_BATCH_TAG_PREFIX}{secrets.token_hex(5)}"
+    record_leases(step_dir, (), batch=batch)
+    return batch
+
+
+def record_leases(step_dir: Path, job_ids: Iterable[str], *, batch: str | None) -> None:
+    """Write ``step_dir``'s ledger as ``batch`` and exactly ``job_ids``, before anyone waits.
+
+    Written at each submission, so the record survives the one thing it exists for — a
+    driver that dies without unwinding — and holds what that driver had running, not every
+    job its batch ever submitted: a job that finished has left the set the caller passes,
+    so the ledger stays bounded by the batch's concurrency, and the fence probes only what
+    could still be alive. A local job carries its session leader's pid (the process
+    :func:`terminate_local_jobs` signals) and the PID namespace that number belongs to
+    (:func:`pid_namespace`); a scheduler id carries neither.
+
+    ``batch`` is the tag :func:`lease_batch` returned, ``None`` for a batch that asks the
+    scheduler for nothing. It stays on every write: the ids beside it are what the driver
+    knows by then, and the tag is what names a job it does not. So a write the output tree
+    refuses once the scheduler has accepted a job leaves that job on record all the same,
+    and the refusal goes on as it came; a local job is in the set the caller's unwind
+    terminates.
+    """
+    host = socket.gethostname()
+    namespace = pid_namespace()
+    leases = [JobLease(batch, host)] if batch is not None else []
+    leases += [
+        JobLease(j, host, _LOCAL_PROCS[j][0].pid, namespace)
+        if j in _LOCAL_PROCS
+        else JobLease(j, host)
+        for j in job_ids
+    ]
+    _write_leases(lease_path(step_dir), leases)
 
 
 def release_leases(step_dir: Path, *, keep_slurm: bool = False) -> None:
-    """Drop ``step_dir``'s leases — all of them, or everything but the SLURM ids.
+    """Drop ``step_dir``'s leases — all of them, or everything but the scheduler's.
 
-    A cleanly drained batch releases everything. Two callers keep the SLURM entries: an
-    unwinding batch — :func:`terminate_local_jobs` has just killed the local jobs, but
-    the scheduler's jobs run on by design, and their leases are what the resume fence
-    reads once the lock is gone — and that fence itself on a host with no ``squeue``,
-    where the local leases are proven dead and the SLURM ids cannot be asked.
+    A cleanly drained batch releases everything. Two callers keep the scheduler's entries,
+    a batch's tag and the ids beside it: an unwinding batch — :func:`terminate_local_jobs`
+    has just killed the local jobs, but the scheduler's jobs run on by design, and their
+    leases are what the resume fence reads once the lock is gone — and that fence itself on
+    a host with no ``squeue``, where the local leases are proven dead and the scheduler's
+    cannot be asked.
+
+    A release that keeps every lease writes nothing, so an unwind under SLURM dispatch,
+    whose leases are all kept, touches no file on the full or read-only disk it may be
+    stopping for.
     """
     path = lease_path(step_dir)
-    if not keep_slurm:
-        path.unlink(missing_ok=True)
-        return
-    kept = [j for j in load_leases(step_dir) if not j.local]
-    if kept:
-        _write_leases(path, kept)
-    else:
-        path.unlink(missing_ok=True)
+    if keep_slurm:
+        leases = load_leases(step_dir)
+        kept = [j for j in leases if not j.local]
+        if len(kept) == len(leases):
+            return
+        if kept:
+            _write_leases(path, kept)
+            return
+    io.remove_tree_file(path)
 
 
 def scheduler_reachable() -> bool:
@@ -555,9 +657,56 @@ def scheduler_reachable() -> bool:
     return shutil.which("squeue") is not None
 
 
+def _name_tail(batch: str) -> str:
+    """How the name of every job of ``batch`` ends: what :func:`_named` writes and
+    :func:`poll_jobs` reads back from the queue."""
+    return f".{batch}"
+
+
+def _named(script_path: str | Path, batch: str | None) -> list[str]:
+    """The ``sbatch`` option that names a job under its batch's tag: ``<script stem>.<tag>``.
+
+    On the command line, which ``sbatch`` reads ahead of its environment and of the
+    script's own ``#SBATCH --job-name``, so the name the scheduler holds is this one
+    whatever either says. The script's stem comes first, so a listing that shows a name's
+    head still shows which structure the job computes. ``None`` — a job outside any batch,
+    which only the script's own directive names — adds nothing.
+    """
+    if batch is None:
+        return []
+    return [f"--job-name={Path(script_path).stem}{_name_tail(batch)}"]
+
+
+def _logs(script_path: Path) -> tuple[Path, Path]:
+    """The two files a job's output and error go to: its runlog and its ``.err``.
+
+    Named by its script, the same stem beside it, for a local job and a scheduled one alike:
+    :func:`_submit_local` opens them itself, and :func:`submit` names them to ``sbatch``.
+    """
+    return job_log.runlog_path(script_path.parent, script_path.stem), script_path.with_suffix(
+        ".err"
+    )
+
+
+def _logged(output: str, error: str) -> list[str]:
+    """The ``sbatch`` options that say where a job's output and its error go.
+
+    On the command line for the reason the name is (:func:`_named`). ``sbatch`` reads
+    ``SBATCH_OUTPUT`` and ``SBATCH_ERROR`` ahead of a script's own directives. With the
+    first exported in the driver's shell and only a directive against it, the runlog is
+    written wherever the environment says: the step finds no account of its jobs, and a job
+    that finished is taken for one that did not. With the second, a failure's reason loses
+    the job's stderr. The script keeps its directives, which are what a submission by hand
+    reads. Both values are filename patterns here as they are there
+    (:func:`~chemrefine.slurm.script.sbatch_literal`).
+    """
+    return [f"--output={output}", f"--error={error}"]
+
+
 def submit(
     script_path: str | Path,
     *,
+    batch: str | None = None,
     sbatch_cmd: str = "sbatch",
     env: dict[str, str] | None = None,
     dispatch: str = "auto",
@@ -569,7 +718,7 @@ def submit(
     ``auto`` with no ``sbatch_cmd`` on ``PATH``), so a user can run
     ChemRefine on a laptop without SLURM the same way it runs on an
     HPC node. The local fallback launches the script in the background
-    and returns a synthetic ``"local-N"`` job ID; :func:`is_finished`
+    and returns a synthetic ``"local-N"`` job ID; :func:`poll_jobs`
     polls (and reaps) the process.
 
     Raises :class:`~chemrefine.errors.JobSubmissionError` if ``sbatch``
@@ -579,15 +728,25 @@ def submit(
 
     ``env`` (e.g. ``{"CUDA_VISIBLE_DEVICES": "1"}``) is applied only on the
     local fallback; under SLURM the scheduler sets the per-job GPU environment.
+    ``batch`` is the tag the job's batch is on record under (:func:`lease_batch`), and
+    reaches ``sbatch`` only: a local job is leased by its pid. The job's two logs are named
+    to ``sbatch`` on the command line as well (:func:`_logged`).
     """
     if dispatch_locally(dispatch, sbatch_cmd=sbatch_cmd):
         return _submit_local(script_path, env=env)
+    runlog, errlog = _logs(Path(script_path))
     try:
         # No shell. `sbatch_cmd` is the scheduler binary the caller named (a config value
         # held to `reject_shell_unsafe`, defaulting to the literal below), and the script is
         # one this process generated moments ago — passed as argv, never interpolated.
         result = subprocess.run(  # noqa: S603
-            [sbatch_cmd, "--parsable", str(script_path)],
+            [
+                sbatch_cmd,
+                "--parsable",
+                *_named(script_path, batch),
+                *_logged(sbatch_literal(runlog), sbatch_literal(errlog)),
+                str(script_path),
+            ],
             capture_output=True,
             text=True,
             check=True,
@@ -630,13 +789,16 @@ class QueueState:
 
     ``None`` when the poll never reached the scheduler. That is a third state, not the same
     as an empty set: no rows says the queue drained, ``None`` says nothing was learned.
-    Reporting the polled *ids* back as though they were rows collapsed the two, and the
+    Reporting the polled *ids* back as though they were rows would collapse the two, and the
     fabricated set differs from the real task rows every time — so a ``squeue`` alternating
-    between working and failing read as a queue moving on every single poll, and the stall
-    bound behind :attr:`~chemrefine.config.Config.job_timeout_seconds` never fired."""
+    between working and failing would read as a queue moving on every single poll, and the
+    stall bound behind :attr:`~chemrefine.config.Config.job_timeout_seconds` would never
+    fire."""
 
 
-def poll_jobs(job_ids: Collection[str], *, squeue_cmd: str = "squeue") -> QueueState:
+def poll_jobs(
+    job_ids: Collection[str], *, squeue_cmd: str = "squeue", every_account: bool = False
+) -> QueueState:
     """Poll the whole batch's state in **one** ``squeue``.
 
     The whole set is answered by a single scheduler query. Asking per job means a step
@@ -648,9 +810,21 @@ def poll_jobs(job_ids: Collection[str], *, squeue_cmd: str = "squeue") -> QueueS
 
     ``"local-N"`` ids are polled via their background process
     (:func:`_local_is_finished`, which also reaps them, so each is polled exactly once
-    per call); real SLURM ids are matched against the current user's queue. An array's
+    per call); real SLURM ids are matched against the queue. An array's
     parent id matches its task rows by prefix — ``squeue`` prints running tasks as
     ``12345_0`` and pending ones as ``12345_[5-999]``, never the bare parent id.
+
+    The queue asked is this account's, unless ``every_account``. A batch polls for the jobs
+    it submitted, which are this account's, and the filter holds each answer to them on a
+    queue of many thousands. The resume fence asks for what a ledger records, and the
+    account that submitted those jobs need not be the one asking — a tree two people drive
+    in turn — so it asks about every account's, as far as the site shows them.
+
+    A batch's tag (:func:`lease_batch`) is answered from the same query, by name: its rows
+    are the queue's jobs whose name ends in the tag, as :func:`submit` and
+    :func:`submit_array` name them, so it is finished once no job carries it. Only the
+    resume fence asks about one, and the names are requested only then; a poll of ids
+    alone reads ids alone.
 
     ``--noheader`` is requested explicitly rather than slicing the first line off the
     output: a site that injects ``--noheader`` (via a ``squeue`` wrapper or
@@ -666,10 +840,10 @@ def poll_jobs(job_ids: Collection[str], *, squeue_cmd: str = "squeue") -> QueueS
     :func:`submit` handles both the same way. Neither case can be told from a genuinely
     idle queue, so neither adds to :attr:`~QueueState.finished` — and
     :attr:`~QueueState.rows` is ``None``, saying the poll learned nothing rather than
-    inventing rows for it. Reporting the polled *ids* there instead is what made an
+    inventing rows for it. Reporting the polled *ids* there instead would make an
     intermittent ``squeue`` restart the stall clock forever: ids made up from the parents
     differ from the real task rows on every alternation, so a caller watching for movement
-    saw it on every tick.
+    would see it on every tick.
     """
     ids = set(job_ids)
     local = {jid for jid in ids if jid.startswith(_LOCAL_JOB_PREFIX)}
@@ -678,20 +852,30 @@ def poll_jobs(job_ids: Collection[str], *, squeue_cmd: str = "squeue") -> QueueS
     rows = local - done
     if not scheduled:
         return QueueState(frozenset(done), frozenset(rows))
+    batches = {jid for jid in scheduled if jid.startswith(_BATCH_TAG_PREFIX)}
+    account = [] if every_account else ["-u", current_user()]
     try:
         # No shell. Every element is either a literal or resolved here: `squeue_cmd` is the
         # scheduler binary the caller named, and the user comes from `getpass.getuser()`.
+        # A name this locale cannot decode is some other job's: the names asked about are
+        # ASCII, so it is read with a replacement character rather than refused.
         result = subprocess.run(  # noqa: S603
-            [squeue_cmd, "--noheader", "-u", _current_user(), "-o", "%i"],
+            [squeue_cmd, "--noheader", *account, "-o", "%i %j" if batches else "%i"],
             capture_output=True,
             text=True,
+            errors="replace",
             check=True,
         )
     except (subprocess.CalledProcessError, FileNotFoundError):
         return QueueState(frozenset(done), None)
-    running = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    # A row is the job's id and, when names were asked for, the rest of the line.
+    queued = [row.split(maxsplit=1) for row in map(str.strip, result.stdout.splitlines()) if row]
+    running = [row[0] for row in queued]
     for jid in scheduled:
-        mine = {line for line in running if line == jid or line.startswith(f"{jid}_")}
+        if jid in batches:
+            mine = {row[0] for row in queued if row[-1].endswith(_name_tail(jid))}
+        else:
+            mine = {line for line in running if line == jid or line.startswith(f"{jid}_")}
         if mine:
             rows |= mine
         else:
@@ -709,16 +893,6 @@ def finished_jobs(job_ids: Collection[str], *, squeue_cmd: str = "squeue") -> se
     return set(poll_jobs(job_ids, squeue_cmd=squeue_cmd).finished)
 
 
-def is_finished(job_id: str, *, squeue_cmd: str = "squeue") -> bool:
-    """Return True if ``job_id`` is no longer running.
-
-    The single-job form of :func:`finished_jobs`, kept for callers that genuinely have
-    one job to wait on (the MLIP trainer submits exactly one). Batch callers must use
-    :func:`finished_jobs` — calling this in a loop is the pathology it exists to avoid.
-    """
-    return job_id in finished_jobs([job_id], squeue_cmd=squeue_cmd)
-
-
 def wait_for_jobs(
     job_ids: Collection[str],
     *,
@@ -729,11 +903,10 @@ def wait_for_jobs(
     """Block until every id in ``job_ids`` reports finished, polling at ``poll_interval``.
 
     The single canonical "wait for these SLURM jobs to drain" loop — used by the job-array
-    path in :mod:`chemrefine.engines._execution` and by the MLIP trainer, which submits one
-    job (the per-structure path uses the budget-aware
-    :class:`chemrefine.throttle.Throttler` instead, which reaps as it waits). ``poll`` is
-    injected (the caller passes :func:`poll_jobs`) so it stays mockable, mirroring the
-    throttler.
+    path in :mod:`chemrefine.engines._execution` (the per-structure path uses the
+    budget-aware :class:`chemrefine.throttle.Throttler` instead, which reaps as it waits).
+    ``poll`` is injected (the caller passes :func:`poll_jobs`) so it stays mockable,
+    mirroring the throttler.
 
     ``max_wait_seconds`` mirrors :meth:`chemrefine.throttle.Throttler.wait_for_completion` so
     ``Config.job_timeout_seconds`` means the same thing on every path — otherwise setting it
@@ -745,8 +918,8 @@ def wait_for_jobs(
     measured in tasks* — the reason this takes a :class:`QueueState` rather than a set of
     finished ids. A ≤1000-structure step is a single array, so ``pending`` holds exactly one
     parent id that does not disappear until the last task exits: re-anchoring on ids alone
-    turned ``job_timeout_seconds`` into a total-runtime bound there, and a healthy long array
-    tripped a timeout meant to catch a stuck one. The rows underneath the parent move
+    would turn ``job_timeout_seconds`` into a total-runtime bound there, and a healthy long
+    array would trip a timeout meant to catch a stuck one. The rows underneath the parent move
     whenever a task does, and that is what restarts the clock.
     """
     pending = set(job_ids)
@@ -773,23 +946,26 @@ def submit_array(
     n_tasks: int,
     max_concurrent: int,
     manifest: Path,
+    batch: str,
     sbatch_cmd: str = "sbatch",
 ) -> str:
-    """Submit one array chunk; return the parent job ID.
+    """Submit one array chunk under its batch's tag; return the parent job ID.
 
     The chunk's manifest rides as the script's first argument — sbatch forwards
     everything after the script path to it — which the generated script captures
     into ``$CR_MANIFEST`` before anything else runs. Not through ``--export``:
-    sbatch splits that on commas, so a comma in the output path truncated the
-    variable and every task read a manifest that did not exist; the argument
+    sbatch splits that on commas, so a comma in the output path would truncate the
+    variable and every task would read a manifest that does not exist; the argument
     channel reserves no character. ``%max_concurrent`` is the scheduler-enforced concurrency cap
     (the caller computes this chunk's *share* of ``max_cores // PAL``, so all
     of a step's arrays together respect the same core budget the per-job
     throttler enforces — a per-array limit alone would grant it once per
-    chunk). Raises
+    chunk). The log a task writes to before it has redirected itself is named on the
+    command line, as a job's two logs are (:func:`_logged`). Raises
     :class:`~chemrefine.errors.JobSubmissionError` like :func:`submit`.
     There is no local fallback — the engine only takes this path under SLURM.
     """
+    fallback = array_fallback_log(Path(script_path).parent)
     try:
         # remaining argv entries are paths we generated.
         result = subprocess.run(  # noqa: S603
@@ -797,6 +973,8 @@ def submit_array(
                 sbatch_cmd,
                 "--parsable",
                 "--export=ALL",
+                *_named(script_path, batch),
+                *_logged(fallback, fallback),
                 f"--array=0-{n_tasks - 1}%{max_concurrent}",
                 str(script_path),
                 str(manifest),

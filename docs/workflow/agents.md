@@ -145,7 +145,15 @@ allow start_run({"config_path": ".../input.yaml", "max_cores": 16})? [y/N]
 
 A declined call is reported to the model as a structured refusal it must respect — nothing
 changes on disk without your yes, which also bounds what any prompt-injected instruction
-could do. In an MCP client the client's own approval dialog plays this role.
+could do. Ctrl-D or Ctrl-C at the prompt answers no as well. In an MCP client the client's
+own approval dialog plays this role.
+
+A tool that refuses on its own account — a config that does not load, an action it does not
+know, a run lock another driver holds — answers the model with the error's class and message
+(`ConfigError: …`), in the terminal chat, the builder's chat panel and over MCP alike, and the
+model adapts from there — the refusal is that call's failed result, not an instruction to
+retry. A model that keeps calling is bounded by the run's own request limit, and every call
+to a mutating tool still waits for your yes (a card per call in the builder's panel).
 
 Small local models make clumsier tool calls (the harness feeds validation errors back and
 they retry) and reason more shallowly about chemistry; the gates, schemas and refusal
@@ -159,6 +167,12 @@ free-tier OpenAI-compatible endpoint works via `--base-url`.
   session; it logs to `output_dir/agent_runs/`. Progress is read back with `run_status` —
   pure filesystem reads (`steps.csv`, `failed_jobs.json`, the lock, the log tail),
   identical whether the run is live, finished, or died.
+- **A failed turn is still part of the conversation.** When the model endpoint drops in
+  the middle of a turn, the chat says so and carries on, and the next turn's model sees
+  your message and every change that ran, with what it returned — so a change you allowed
+  is known to have happened, not proposed again. A tool that crashes is reported as that
+  tool's crash (`tool get_results crashed: KeyError: …`), not the endpoint's, with its
+  traceback in the log.
 - **Results are paginated** so a tool reply cannot flood a model's context window.
 - **Errors are structured.** Tool failures carry ChemRefine's documented
   [exit-code taxonomy](../running/when-a-run-fails.md#exit-codes), and `get_failures`

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import signal
@@ -14,8 +15,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from chemrefine import slurm
-from chemrefine.errors import ConfigError, JobSubmissionError, ThrottleTimeoutError
+from chemrefine import job_log, slurm
+from chemrefine.errors import ConfigError, JobSubmissionError, OutputTreeError, ThrottleTimeoutError
 from chemrefine.slurm import dispatch
 from chemrefine.state import RunBlock
 from chemrefine.throttle import GpuBudget
@@ -24,7 +25,7 @@ from chemrefine.throttle import GpuBudget
 def _drain_local(job_id: str, *, timeout: float = 5.0) -> None:
     """Block until a background ``local-N`` job is reaped (or the timeout)."""
     deadline = time.monotonic() + timeout
-    while not slurm.is_finished(job_id) and time.monotonic() < deadline:
+    while job_id not in slurm.finished_jobs([job_id]) and time.monotonic() < deadline:
         time.sleep(0.01)
 
 
@@ -52,7 +53,7 @@ def _build_kwargs(tmp_path: Path, **overrides):
     base = {
         "job_name": "step1_structure_0",
         "ntasks": 1,
-        "template_path": _write_header(tmp_path),
+        "slurm_header": slurm.read_header(_write_header(tmp_path)),
         "script_path": tmp_path / "out" / "step1_structure_0.slurm",
         "input_path": tmp_path / "in" / "step1_structure_0.inp",
         "output_dir": tmp_path / "out",
@@ -107,7 +108,7 @@ def test_a_builder_refuses_a_resolved_path_it_would_interpolate(tmp_path: Path, 
         slurm.build_array_script(
             step_label="step1_refine",
             ntasks=1,
-            template_path=_write_header(tmp_path),
+            slurm_header=slurm.read_header(_write_header(tmp_path)),
             script_path=tmp_path / "out" / "step1_array.slurm",
             output_dir=tmp_path / "out" if field != "output_dir" else hostile,
             scratch_dir=tmp_path / "scratch" if field != "scratch_dir" else hostile,
@@ -123,14 +124,14 @@ def test_a_symlink_target_passes_both_loaders_and_is_refused_at_render(tmp_path:
     """The route the load-time passes cannot see, closed where the path becomes bash.
 
     `output_dir: ./outputs` is clean as written and clean once anchored to the config's
-    directory — `shell_unsafe_after_resolution` answers nothing — but `outputs` is a symlink
-    whose target carries `$`, and the step directory the script exports is the resolved one.
-    The builder refuses that string; before it did, the script exported
-    `…/run$1/outputs/step1/…` and `$1` expanded to nothing on the node.
+    directory — `load_config` validates both readings and refuses nothing — but `outputs` is
+    a symlink whose target carries `$`, and the step directory the script exports is the
+    resolved one. The builder refuses that string; without it the script would export
+    `…/run$1/outputs/step1/…`, and `$1` would expand to nothing on the node.
     """
     import yaml
 
-    from chemrefine.config import load_config, shell_unsafe_after_resolution
+    from chemrefine.config import load_config
     from chemrefine.step import step_dir_for
 
     target = tmp_path / "run$1" / "outputs"
@@ -145,7 +146,6 @@ def test_a_symlink_target_passes_both_loaders_and_is_refused_at_render(tmp_path:
     )
 
     config = load_config(config_path)  # as written and as anchored: nothing to refuse
-    assert shell_unsafe_after_resolution(config) is None
     step_dir = step_dir_for(config, config.steps[0])
     assert "$1" in str(step_dir)  # what the script would export
 
@@ -170,7 +170,9 @@ def test_a_shared_sbatch_line_keeps_its_unowned_directives(tmp_path: Path):
         "#SBATCH --ntasks=1 --cpus-per-task=4\n",  # only owned options — the line goes
         encoding="utf-8",
     )
-    script = slurm.build_script(**_build_kwargs(tmp_path, template_path=header, ntasks=2))
+    script = slurm.build_script(
+        **_build_kwargs(tmp_path, slurm_header=slurm.read_header(header), ntasks=2)
+    )
     text = script.read_text(encoding="utf-8")
     assert "--time=24:00:00" in text
     assert "--output=old.log" not in text
@@ -193,7 +195,9 @@ def test_a_shared_mem_line_keeps_its_unowned_directives(tmp_path: Path):
         "#!/bin/bash\n#SBATCH --mem=1 --qos=high\n",
         encoding="utf-8",
     )
-    script = slurm.build_script(**_build_kwargs(tmp_path, template_path=header, memory_mb=4000))
+    script = slurm.build_script(
+        **_build_kwargs(tmp_path, slurm_header=slurm.read_header(header), memory_mb=4000)
+    )
     text = script.read_text(encoding="utf-8")
     assert "--qos=high" in text
     assert "--mem=1" not in text
@@ -229,7 +233,7 @@ def _write_header_with(tmp_path: Path, *directives: str) -> Path:
 def test_no_memory_declaration_leaves_the_header_alone(tmp_path: Path):
     """Engines that declare nothing get exactly the header's memory policy, untouched."""
     header = _write_header_with(tmp_path, "--mem-per-cpu=1000")
-    script = slurm.build_script(**_build_kwargs(tmp_path, template_path=header))
+    script = slurm.build_script(**_build_kwargs(tmp_path, slurm_header=slurm.read_header(header)))
     text = script.read_text(encoding="utf-8")
     assert "#SBATCH --mem-per-cpu=1000" in text
     assert text.count("--mem-per-cpu") == 1
@@ -259,16 +263,16 @@ def test_a_single_node_job_pins_the_node_and_a_headers_own_count_yields(tmp_path
     """
     header = _write_header_with(tmp_path, "--nodes=4 --time=01:00:00", "-N 2")
     pinned = slurm.build_script(
-        **_build_kwargs(tmp_path, template_path=header, single_node=True)
+        **_build_kwargs(tmp_path, slurm_header=slurm.read_header(header), single_node=True)
     ).read_text(encoding="utf-8")
     assert "#SBATCH --nodes=1" in pinned
     assert "--nodes=4" not in pinned and "-N 2" not in pinned
     assert "#SBATCH --time=01:00:00" in pinned
     assert pinned.count("--nodes") == 1
 
-    left_alone = slurm.build_script(**_build_kwargs(tmp_path, template_path=header)).read_text(
-        encoding="utf-8"
-    )
+    left_alone = slurm.build_script(
+        **_build_kwargs(tmp_path, slurm_header=slurm.read_header(header))
+    ).read_text(encoding="utf-8")
     assert "#SBATCH --nodes=4 --time=01:00:00" in left_alone
     assert "--nodes=1" not in left_alone
 
@@ -277,7 +281,13 @@ def test_a_sufficient_header_memory_allocation_stands(tmp_path: Path):
     """The cluster's own policy wins whenever it covers the input's requirement."""
     header = _write_header_with(tmp_path, "--mem-per-cpu=4000")
     script = slurm.build_script(
-        **_build_kwargs(tmp_path, template_path=header, ntasks=1, cpus_per_task=8, memory_mb=16000)
+        **_build_kwargs(
+            tmp_path,
+            slurm_header=slurm.read_header(header),
+            ntasks=1,
+            cpus_per_task=8,
+            memory_mb=16000,
+        )
     )
     text = script.read_text(encoding="utf-8")
     assert "#SBATCH --mem-per-cpu=4000" in text  # 8 cpus x 4000 = 32000 >= 16000
@@ -288,7 +298,13 @@ def test_a_sufficient_total_memory_header_counts_its_units(tmp_path: Path):
     """A ``--mem=64G`` grant is read as 65536 MB, not compared as the bare number 64."""
     header = _write_header_with(tmp_path, "--mem=64G")
     script = slurm.build_script(
-        **_build_kwargs(tmp_path, template_path=header, ntasks=1, cpus_per_task=8, memory_mb=60000)
+        **_build_kwargs(
+            tmp_path,
+            slurm_header=slurm.read_header(header),
+            ntasks=1,
+            cpus_per_task=8,
+            memory_mb=60000,
+        )
     )
     text = script.read_text(encoding="utf-8")
     assert "#SBATCH --mem=64G" in text
@@ -298,23 +314,59 @@ def test_a_sufficient_total_memory_header_counts_its_units(tmp_path: Path):
 def test_a_short_header_memory_allocation_is_extended(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ):
-    """A header grant below the input's requirement is replaced, loudly; GPU memory is not.
-
-    ``--mem-per-gpu`` only shares a prefix with the directives this owns — stripping it
-    would starve a GPU job of the memory its header deliberately granted.
-    """
-    header = _write_header_with(tmp_path, "--mem-per-cpu=1000", "--mem-per-gpu=8G")
+    """A header grant below the input's requirement is replaced, loudly."""
+    header = _write_header_with(tmp_path, "--mem-per-cpu=1000")
     with caplog.at_level("INFO"):
         script = slurm.build_script(
             **_build_kwargs(
-                tmp_path, template_path=header, ntasks=1, cpus_per_task=8, memory_mb=32000
+                tmp_path,
+                slurm_header=slurm.read_header(header),
+                ntasks=1,
+                cpus_per_task=8,
+                memory_mb=32000,
             )
         )
     text = script.read_text(encoding="utf-8")
     assert "#SBATCH --mem-per-cpu=4000" in text  # ceil(32000 / 8)
     assert "--mem-per-cpu=1000" not in text
-    assert "#SBATCH --mem-per-gpu=8G" in text
     assert "32000" in caplog.text and "8000 MB" in caplog.text
+
+
+@pytest.mark.parametrize("directive", ["--mem-per-gpu=8G", "--mem-per-gpu 8G --gres=gpu:1"])
+def test_a_header_that_grants_memory_per_gpu_stands_as_written(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, directive: str
+):
+    """``--mem-per-gpu`` is the header's whole memory policy, and no directive joins it.
+
+    ``sbatch`` takes one of ``--mem``, ``--mem-per-cpu`` and ``--mem-per-gpu``: a script
+    carrying two is refused ("--mem, --mem-per-cpu, and --mem-per-gpu are mutually
+    exclusive"), so a derived ``--mem-per-cpu`` appended beside the header's own directive
+    left a GPU step whose input declares its memory with no job it could submit. The grant
+    depends on a GPU count this does not read, so the requirement is not held against it —
+    said once, as a warning with both values, never silently.
+    """
+    header = _write_header_with(tmp_path, directive)
+    with caplog.at_level("INFO"):
+        script = slurm.build_script(
+            **_build_kwargs(
+                tmp_path,
+                slurm_header=slurm.read_header(header),
+                ntasks=1,
+                cpus_per_task=8,
+                memory_mb=32000,
+            )
+        )
+    text = script.read_text(encoding="utf-8")
+    assert f"#SBATCH {directive}" in text
+    assert "--mem-per-cpu" not in text and "--mem=" not in text
+    [said] = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert "32000 MB" in said.getMessage() and "--mem-per-gpu=8G" in said.getMessage()
+    assert "not enforced" in said.getMessage()
+
+    # An input that declares nothing is not spoken to: the header is the whole policy.
+    caplog.clear()
+    slurm.build_script(**_build_kwargs(tmp_path, slurm_header=slurm.read_header(header)))
+    assert not caplog.records
 
 
 def test_an_absent_header_memory_grant_is_requested(tmp_path: Path):
@@ -326,7 +378,9 @@ def test_an_absent_header_memory_grant_is_requested(tmp_path: Path):
 def test_a_kilobyte_header_grant_is_floored_to_mb(tmp_path: Path):
     """``2048K`` reads as 2 MB — flooring understates the grant, which only ever extends."""
     header = _write_header_with(tmp_path, "--mem-per-cpu=2048K")
-    script = slurm.build_script(**_build_kwargs(tmp_path, template_path=header, memory_mb=2))
+    script = slurm.build_script(
+        **_build_kwargs(tmp_path, slurm_header=slurm.read_header(header), memory_mb=2)
+    )
     text = script.read_text(encoding="utf-8")
     assert "#SBATCH --mem-per-cpu=2048K" in text  # 2 MB covers the 2 MB requirement
     assert text.count("--mem-per-cpu") == 1
@@ -341,7 +395,9 @@ def test_a_kilobyte_header_grant_is_not_read_as_megabytes(tmp_path: Path):
     and the job would OOM. This side can only pass when K genuinely reads as 2 MB.
     """
     header = _write_header_with(tmp_path, "--mem-per-cpu=2048K")
-    script = slurm.build_script(**_build_kwargs(tmp_path, template_path=header, memory_mb=3))
+    script = slurm.build_script(
+        **_build_kwargs(tmp_path, slurm_header=slurm.read_header(header), memory_mb=3)
+    )
     text = script.read_text(encoding="utf-8")
     assert "2048K" not in text, "a 2 MB grant cannot cover 3 MB and must be replaced"
     assert "#SBATCH --mem-per-cpu=3" in text  # ceil(3 / (1 task x 1 cpu))
@@ -350,7 +406,9 @@ def test_a_kilobyte_header_grant_is_not_read_as_megabytes(tmp_path: Path):
 def test_a_whole_node_grant_satisfies_any_requirement(tmp_path: Path):
     """``--mem=0`` is SLURM's "all the node's memory" — never extended, whatever is asked."""
     header = _write_header_with(tmp_path, "--mem=0")
-    script = slurm.build_script(**_build_kwargs(tmp_path, template_path=header, memory_mb=999999))
+    script = slurm.build_script(
+        **_build_kwargs(tmp_path, slurm_header=slurm.read_header(header), memory_mb=999999)
+    )
     text = script.read_text(encoding="utf-8")
     assert "#SBATCH --mem=0" in text
     assert "--mem-per-cpu" not in text
@@ -371,7 +429,9 @@ def test_build_script_keeps_ntasks_per_node_directive(tmp_path: Path):
         "#SBATCH --output=old.log\n",
         encoding="utf-8",
     )
-    script = slurm.build_script(**_build_kwargs(tmp_path, template_path=header, ntasks=8))
+    script = slurm.build_script(
+        **_build_kwargs(tmp_path, slurm_header=slurm.read_header(header), ntasks=8)
+    )
     text = script.read_text(encoding="utf-8")
     assert "#SBATCH --ntasks-per-node=16" in text
     assert "#SBATCH --ntasks-per-core=1" in text
@@ -385,8 +445,33 @@ def test_build_script_emits_absolute_runlog_output_directives(tmp_path: Path):
     out = (tmp_path / "out").resolve()
     script = slurm.build_script(**_build_kwargs(tmp_path, output_dir=out))
     text = script.read_text(encoding="utf-8")
-    assert f'#SBATCH --output="{out}/step1_structure_0.runlog"' in text
-    assert f'#SBATCH --error="{out}/step1_structure_0.err"' in text
+    home = str(out).replace("%", "%%")  # as sbatch is told it, wherever this test's own tree is
+    assert f'#SBATCH --output="{home}/step1_structure_0.runlog"' in text
+    assert f'#SBATCH --error="{home}/step1_structure_0.err"' in text
+
+
+def test_a_percent_sign_in_a_run_directory_reaches_sbatch_as_itself(tmp_path: Path):
+    """``sbatch`` reads ``--output`` and ``--error`` as patterns, in every part of the path.
+
+    Both directories here are ones SLURM 25.05 was seen to rewrite: ``5%NaCl`` to a node's
+    name in place of ``%N``, ``run_%j`` to the job's id. It did so for an absolute path,
+    for a bare file name submitted from the directory, and under ``--chdir``, and left each
+    alone once its ``%`` was doubled. The rest of the script is bash, where the character
+    is no pattern at all.
+    """
+    out = (tmp_path / "5%NaCl" / "run_%j").resolve()
+    script = slurm.build_script(
+        **_build_kwargs(
+            tmp_path, output_dir=out, script_path=out / "step1_structure_0.slurm", scratch_dir=None
+        )
+    )
+    text = script.read_text(encoding="utf-8")
+
+    assert '/5%%NaCl/run_%%j/step1_structure_0.runlog"\n' in text
+    assert '/5%%NaCl/run_%%j/step1_structure_0.err"\n' in text
+    assert f'export OUTPUT_DIR="{out}"' in text
+    assert f'export WORK_DIR="{out}/_work_' in text
+    assert f"  output={out}\n" in text, "and the runlog names the directory as it is"
 
 
 def test_build_script_includes_runlog_header_and_footer_fields(tmp_path: Path):
@@ -431,16 +516,15 @@ def test_build_script_explicit_scratch_uses_chemrefine_subdir(tmp_path: Path):
     assert f'export WORK_DIR="{scratch}/ChemRefine_' in script.read_text(encoding="utf-8")
 
 
-def test_build_script_always_removes_the_scratch_directory(tmp_path: Path):
-    """Scratch removal is unconditional — there is no keep-it knob to reach.
+def test_build_script_removes_the_scratch_directory_once_its_results_are_home(tmp_path: Path):
+    """No knob keeps scratch: it goes unless a result could not be copied home.
 
-    `build_script` used to take a `save_scratch` flag, a v1 concept carried into the
-    rewrite's signature that no caller ever passed. Keeping artifacts is engine-owned
-    instead (`RunBlock.cleanup`, `output_dirs`), which the array path honours too.
+    Keeping an artifact is the engine's to ask for (`RunBlock.cleanup`, `output_dirs`),
+    which the array path honours too. The one thing that leaves scratch behind is a copy
+    the exit handler could not make, since scratch then holds the only whole copy.
     """
     text = slurm.build_script(**_build_kwargs(tmp_path)).read_text(encoding="utf-8")
-    assert 'rm -rf "$WORK_DIR"' in text
-    assert "scratch_kept=true" not in text
+    assert '$scratch_kept || { cd "$OUTPUT_DIR" && rm -rf "$WORK_DIR"; }' in text
 
 
 def test_build_script_emits_exit_trap(tmp_path: Path):
@@ -454,20 +538,51 @@ def test_build_script_copies_output_dirs_back(tmp_path: Path):
     """``output_dirs`` (e.g. pyscf ``tensors/``) are copied back wholesale on exit."""
     script = slurm.build_script(**_build_kwargs(tmp_path, output_dirs=("tensors",)))
     text = script.read_text(encoding="utf-8")
-    assert 'cp -r "tensors" "$OUTPUT_DIR/" 2>/dev/null || true' in text
+    assert (
+        'if [ -e "tensors" ]; then cp -r -- "tensors" "$OUTPUT_DIR/" || scratch_kept=true; fi'
+        in text
+    )
 
 
-def test_build_script_missing_template_raises(tmp_path: Path):
-    with pytest.raises(ConfigError):
-        slurm.build_script(**_build_kwargs(tmp_path, template_path=tmp_path / "missing.header"))
+def test_a_missing_header_is_refused_where_it_is_read(tmp_path: Path):
+    with pytest.raises(ConfigError, match="SLURM header template not found"):
+        slurm.read_header(tmp_path / "missing.header")
+
+
+def test_a_header_is_parsed_into_what_every_script_of_a_batch_shares(tmp_path: Path):
+    """The owned options leave; the rest stays, in order, as tuples no script can extend."""
+    assert slurm.read_header(_write_header(tmp_path)) == slurm.SlurmHeader(
+        sbatch=("#SBATCH --partition=normal", "#SBATCH --time=24:00:00"),
+        body=("#!/bin/bash", "module load orca/6.0"),
+    )
+
+
+def test_scripts_built_from_one_parse_carry_only_their_own_directives(tmp_path: Path):
+    """One parse serves a whole batch, so no script may carry another's job name or memory."""
+    header = slurm.read_header(_write_header(tmp_path))
+    texts = [
+        slurm.build_script(
+            **_build_kwargs(
+                tmp_path,
+                slurm_header=header,
+                memory_mb=4000,
+                job_name=f"step1_structure_{i}",
+                script_path=tmp_path / "out" / f"step1_structure_{i}.slurm",
+            )
+        ).read_text(encoding="utf-8")
+        for i in (0, 1)
+    ]
+    for text in texts:
+        assert text.count("#SBATCH --job-name=") == 1
+        assert text.count("--mem-per-cpu") == 1
+    assert "#SBATCH --job-name=step1_structure_1" in texts[1]
 
 
 def test_build_script_uses_caller_supplied_output_globs(tmp_path: Path):
-    """The back-copy line must reflect the engine's declared file extensions."""
+    """The copy-back loops over the engine's declared file extensions."""
     script = slurm.build_script(**_build_kwargs(tmp_path, output_globs=("*.json", "*.npz")))
     text = script.read_text(encoding="utf-8")
-    assert 'cp *.json *.npz "$OUTPUT_DIR/"' in text
-    assert "files_copied=$(ls *.json *.npz 2>/dev/null | wc -l)" in text
+    assert "for item in *.json *.npz; do" in text
     # Engine-specific ORCA globs must not leak in.
     assert "*.gbw" not in text
 
@@ -554,7 +669,7 @@ def test_submit_falls_back_to_local_when_sbatch_missing(tmp_path: Path):
         job_id = slurm.submit(script)
     assert job_id.startswith("local-")
     _drain_local(job_id)
-    assert slurm.is_finished(job_id) is True
+    assert job_id in slurm.finished_jobs([job_id])
 
 
 def test_submit_local_writes_runlog_and_err_alongside_script(tmp_path: Path):
@@ -582,12 +697,12 @@ def test_two_local_jobs_run_in_background_concurrently(tmp_path: Path):
         j1 = slurm.submit(s1)
         j2 = slurm.submit(s2)
     # Right after submit, both are still running → they run in parallel.
-    assert slurm.is_finished(j1) is False
-    assert slurm.is_finished(j2) is False
+    assert j1 not in slurm.finished_jobs([j1])
+    assert j2 not in slurm.finished_jobs([j2])
     _drain_local(j1)
     _drain_local(j2)
-    assert slurm.is_finished(j1) is True
-    assert slurm.is_finished(j2) is True
+    assert j1 in slurm.finished_jobs([j1])
+    assert j2 in slurm.finished_jobs([j2])
 
 
 def test_submit_local_failure_is_not_raised_but_recorded_on_disk(tmp_path: Path):
@@ -600,7 +715,7 @@ def test_submit_local_failure_is_not_raised_but_recorded_on_disk(tmp_path: Path)
     with patch("chemrefine.slurm.dispatch.shutil.which", return_value=None):
         job_id = slurm.submit(script)  # does not raise
     _drain_local(job_id)
-    assert slurm.is_finished(job_id) is True
+    assert job_id in slurm.finished_jobs([job_id])
     assert script.with_suffix(".runlog").read_text(encoding="utf-8") == "partial stdout\n"
     assert script.with_suffix(".err").read_text(encoding="utf-8") == "boom\n"
 
@@ -645,7 +760,7 @@ def test_submit_local_closes_the_first_log_when_the_second_cannot_be_opened(tmp_
 
     def open_runlog_only(self, *args, **kwargs):
         if self.suffix == ".err":
-            raise OSError("ENOSPC: no space left on device")
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(self))
         handle = real_open(self, *args, **kwargs)
         opened.append(handle)
         return handle
@@ -653,32 +768,33 @@ def test_submit_local_closes_the_first_log_when_the_second_cannot_be_opened(tmp_
     before = set(dispatch._LOCAL_PROCS)
     with (
         patch.object(Path, "open", open_runlog_only),
-        pytest.raises(OSError, match="ENOSPC"),
+        pytest.raises(OutputTreeError) as refusal,
     ):
         dispatch._submit_local(script)
+    assert str(refusal.value) == f"cannot write {tmp_path / 'half.err'}: No space left on device"
     assert len(opened) == 1 and opened[0].closed, "the .runlog handle outlived its function"
     assert set(dispatch._LOCAL_PROCS) == before
 
 
 # ---------------------------------------------------------------------------
-# is_finished
+# finished_jobs: one job's answer
 # ---------------------------------------------------------------------------
 
 
-def test_is_finished_passes_noheader_to_squeue():
+def test_finished_jobs_passes_noheader_to_squeue():
     """``--noheader`` must be requested, not assumed.
 
     The output is consumed line-for-line with no header slice, so the flag is
     what keeps ``JOBID`` out of the job-id list. See
-    :func:`test_is_finished_false_for_the_only_queued_job`.
+    :func:`test_finished_jobs_false_for_the_only_queued_job`.
     """
     fake = MagicMock(returncode=0, stdout="", stderr="")
     with patch.object(subprocess, "run", return_value=fake) as run:
-        slurm.is_finished("12345")
+        slurm.finished_jobs(["12345"])
     assert "--noheader" in run.call_args.args[0]
 
 
-def test_is_finished_false_for_the_only_queued_job():
+def test_finished_jobs_false_for_the_only_queued_job():
     """The sole queued job must not be mistaken for a header row.
 
     The previous implementation dropped ``lines[0]`` as a header. On a site whose
@@ -688,62 +804,62 @@ def test_is_finished_false_for_the_only_queued_job():
     """
     fake = MagicMock(returncode=0, stdout="12345\n", stderr="")
     with patch.object(subprocess, "run", return_value=fake):
-        assert slurm.is_finished("12345") is False
+        assert "12345" not in slurm.finished_jobs(["12345"])
 
 
-def test_is_finished_true_when_queue_is_empty():
+def test_finished_jobs_true_when_queue_is_empty():
     """An empty queue (no header, no rows) means every job is finished."""
     for stdout in ("", "\n"):
         fake = MagicMock(returncode=0, stdout=stdout, stderr="")
         with patch.object(subprocess, "run", return_value=fake):
-            assert slurm.is_finished("12345") is True
+            assert "12345" in slurm.finished_jobs(["12345"])
 
 
-def test_is_finished_true_when_job_absent():
+def test_finished_jobs_true_when_job_absent():
     fake = MagicMock(returncode=0, stdout="9999\n", stderr="")
     with patch.object(subprocess, "run", return_value=fake):
-        assert slurm.is_finished("12345") is True
+        assert "12345" in slurm.finished_jobs(["12345"])
 
 
-def test_is_finished_false_when_job_still_running():
+def test_finished_jobs_false_when_job_still_running():
     fake = MagicMock(returncode=0, stdout="9999\n12345\n", stderr="")
     with patch.object(subprocess, "run", return_value=fake):
-        assert slurm.is_finished("12345") is False
+        assert "12345" not in slurm.finished_jobs(["12345"])
 
 
-def test_is_finished_false_while_array_tasks_run():
+def test_finished_jobs_false_while_array_tasks_run():
     """An array's parent id never appears bare in squeue — running tasks print
     as ``12345_0`` and pending ones as ``12345_[5-99%4]``; both must count."""
     fake = MagicMock(returncode=0, stdout="12345_3\n", stderr="")
     with patch.object(subprocess, "run", return_value=fake):
-        assert slurm.is_finished("12345") is False
+        assert "12345" not in slurm.finished_jobs(["12345"])
     fake = MagicMock(returncode=0, stdout="12345_[4-99%4]\n", stderr="")
     with patch.object(subprocess, "run", return_value=fake):
-        assert slurm.is_finished("12345") is False
+        assert "12345" not in slurm.finished_jobs(["12345"])
 
 
-def test_is_finished_array_prefix_does_not_match_other_jobs():
+def test_finished_jobs_array_prefix_does_not_match_other_jobs():
     """``123`` must not be held back by an unrelated ``1234`` or ``1234_0``."""
     fake = MagicMock(returncode=0, stdout="1234\n1234_0\n", stderr="")
     with patch.object(subprocess, "run", return_value=fake):
-        assert slurm.is_finished("123") is True
+        assert "123" in slurm.finished_jobs(["123"])
 
 
-def test_is_finished_treats_squeue_failure_as_not_finished():
+def test_finished_jobs_treats_squeue_failure_as_not_finished():
     err = subprocess.CalledProcessError(1, ["squeue"])
     with patch.object(subprocess, "run", side_effect=err):
-        assert slurm.is_finished("12345") is False
+        assert "12345" not in slurm.finished_jobs(["12345"])
 
 
-def test_is_finished_true_for_local_job_id():
+def test_finished_jobs_true_for_local_job_id():
     """Unknown / already-reaped local IDs are reported finished without touching squeue."""
     with patch.object(subprocess, "run") as run:
-        assert slurm.is_finished("local-9999") is True
+        assert "local-9999" in slurm.finished_jobs(["local-9999"])
     run.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
-# _current_user
+# current_user
 # ---------------------------------------------------------------------------
 
 
@@ -754,34 +870,28 @@ def test_current_user_falls_back_to_uid_when_no_passwd_entry():
     import getpass
     import os
 
-    dispatch._current_user.cache_clear()
+    slurm.current_user.cache_clear()
     try:
         with patch.object(getpass, "getuser", side_effect=KeyError("getpwuid(): uid not found")):
-            assert dispatch._current_user() == str(os.getuid())
+            assert slurm.current_user() == str(os.getuid())
     finally:
-        dispatch._current_user.cache_clear()
+        slurm.current_user.cache_clear()
 
 
 def test_current_user_returns_login_name():
     import getpass
 
-    dispatch._current_user.cache_clear()
+    slurm.current_user.cache_clear()
     try:
         with patch.object(getpass, "getuser", return_value="alice"):
-            assert dispatch._current_user() == "alice"
+            assert slurm.current_user() == "alice"
     finally:
-        dispatch._current_user.cache_clear()
+        slurm.current_user.cache_clear()
 
 
 # ---------------------------------------------------------------------------
 # GPU budget + device-aware headers
 # ---------------------------------------------------------------------------
-
-
-def test_header_name_for_device():
-    assert slurm.header_name_for_device("cuda") == "cuda.slurm.header"
-    assert slurm.header_name_for_device("CUDA") == "cuda.slurm.header"
-    assert slurm.header_name_for_device("cpu") == "cpu.slurm.header"
 
 
 def test_resolve_gpu_budget_explicit_value_wins():
@@ -878,7 +988,7 @@ def test_dispatch_local_forces_local_runner_despite_sbatch(tmp_path: Path):
         job_id = slurm.submit(script, dispatch="local")
     assert job_id.startswith("local-")
     _drain_local(job_id)
-    assert slurm.is_finished(job_id) is True
+    assert job_id in slurm.finished_jobs([job_id])
 
 
 def test_dispatch_slurm_requires_sbatch():
@@ -955,7 +1065,7 @@ def test_build_array_script_resolves_task_from_manifest(tmp_path: Path):
     script = slurm.build_array_script(
         step_label="step2_refine",
         ntasks=8,
-        template_path=_write_header(tmp_path),
+        slurm_header=slurm.read_header(_write_header(tmp_path)),
         script_path=tmp_path / "out" / "step2_refine_array.slurm",
         output_dir=tmp_path / "out",
         scratch_dir=tmp_path / "scratch",
@@ -988,6 +1098,27 @@ def test_build_array_script_resolves_task_from_manifest(tmp_path: Path):
     assert "array_%A_%a.log" in text
 
 
+def test_an_array_scripts_fallback_log_is_a_pattern_in_its_file_name_alone(tmp_path: Path):
+    """The step directory reaches ``sbatch`` as itself; ``%A`` and ``%a`` stay its to fill in."""
+    out = tmp_path / "5%NaCl" / "run_%j"
+    script = slurm.build_array_script(
+        step_label="step2_refine",
+        ntasks=1,
+        slurm_header=slurm.read_header(_write_header(tmp_path)),
+        script_path=out / "step2_refine_array.slurm",
+        output_dir=out,
+        scratch_dir=None,
+        run_block=RunBlock(body="orca $INP_NAME > $OUTPUT_DIR/$OUT_NAME"),
+        engine="orca",
+        operation="opt_sp",
+        step=2,
+        output_globs=("*.out",),
+    )
+    text = script.read_text(encoding="utf-8")
+
+    assert text.count('/5%%NaCl/run_%%j/array_%A_%a.log"\n') == 2, "--output and --error"
+
+
 def test_write_array_manifests_chunks_at_max_array_size(tmp_path: Path):
     files = tuple((tmp_path / f"s{i}.inp", tmp_path / f"s{i}.out", str(i)) for i in range(2500))
     manifests = slurm.write_array_manifests(files, tmp_path, step_label="step1")
@@ -1015,13 +1146,19 @@ def test_submit_array_passes_the_manifest_as_the_script_argument(tmp_path: Path)
     manifest = tmp_path / "out,puts" / "m.0"
     with patch.object(subprocess, "run", return_value=fake) as run:
         job_id = slurm.submit_array(
-            tmp_path / "a.slurm", n_tasks=10, max_concurrent=4, manifest=manifest
+            tmp_path / "a.slurm",
+            n_tasks=10,
+            max_concurrent=4,
+            manifest=manifest,
+            batch="cr0123456789",
         )
     assert job_id == "777"
     argv = run.call_args[0][0]
     assert "--parsable" in argv
     assert "--export=ALL" in argv
     assert "--array=0-9%4" in argv
+    # Every chunk of the batch goes out under the one tag the ledger already holds.
+    assert "--job-name=a.cr0123456789" in argv
     assert argv[-2:] == [str(tmp_path / "a.slurm"), str(manifest)]
 
 
@@ -1031,7 +1168,9 @@ def test_submit_array_raises_on_sbatch_failure(tmp_path: Path):
         patch.object(subprocess, "run", side_effect=err),
         pytest.raises(JobSubmissionError, match="invalid partition specified"),
     ):
-        slurm.submit_array(tmp_path / "a.slurm", n_tasks=1, max_concurrent=1, manifest=tmp_path)
+        slurm.submit_array(
+            tmp_path / "a.slurm", n_tasks=1, max_concurrent=1, manifest=tmp_path, batch="cr0"
+        )
 
 
 def test_submit_array_raises_when_output_lacks_job_id(tmp_path: Path):
@@ -1040,7 +1179,9 @@ def test_submit_array_raises_when_output_lacks_job_id(tmp_path: Path):
         patch.object(subprocess, "run", return_value=fake),
         pytest.raises(JobSubmissionError, match="could not parse job ID"),
     ):
-        slurm.submit_array(tmp_path / "a.slurm", n_tasks=1, max_concurrent=1, manifest=tmp_path)
+        slurm.submit_array(
+            tmp_path / "a.slurm", n_tasks=1, max_concurrent=1, manifest=tmp_path, batch="cr0"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1135,11 +1276,11 @@ def _alive(pid: int) -> bool:
     A reaped-but-not-yet-collected child is present in the pid space and consuming
     nothing; that is stopped. "Still running" means a live state.
     """
-    try:
-        state = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0]
-    except (ProcessLookupError, FileNotFoundError, IndexError):
-        return False
-    return state != "Z"
+    status = subprocess.run(
+        ["ps", "-o", "state=", "-p", str(pid)], capture_output=True, text=True, check=False
+    )
+    state = status.stdout.strip()
+    return bool(state) and not state.startswith("Z")
 
 
 def _await_stopped(pid: int, *, timeout: float = 5.0) -> None:
@@ -1267,8 +1408,8 @@ def test_terminate_local_jobs_ignores_unknown_and_finished_ids():
 def test_terminate_local_jobs_with_an_empty_batch_spares_everything_else(tmp_path: Path):
     """An empty collection means empty — it is not the no-argument sweep.
 
-    The scheduler passes its live job ids from a `finally`, and on every clean exit that
-    collection *is* empty; reading falsiness as "everything" made the ordinary end of a batch
+    The scheduler's unwind passes its live job ids, and an unwind with nothing in flight
+    passes an empty collection; reading falsiness as "everything" would make that unwind
     mean "kill every local job this process started".
     """
     script, pidfile = _job_with_a_foreground_calculation(tmp_path)
@@ -1338,20 +1479,44 @@ def test_terminate_local_jobs_escalates_to_kill_when_sigterm_is_ignored(
 # ---------------------------------------------------------------------------
 
 
-def _runnable(tmp_path: Path, body: str, cleanup: str = "") -> Path:
+def _runnable(tmp_path: Path, body: str, cleanup: str = "", **overrides: object) -> Path:
     """Build a generated script that can actually execute (its input file exists)."""
-    kwargs = _build_kwargs(tmp_path, run_block=RunBlock(body=body, cleanup=cleanup))
+    kwargs = _build_kwargs(tmp_path, run_block=RunBlock(body=body, cleanup=cleanup), **overrides)
     inp = Path(kwargs["input_path"])
     inp.parent.mkdir(parents=True, exist_ok=True)
     inp.write_text("! SP\n", encoding="utf-8")
     return slurm.build_script(**kwargs)
 
 
-def _run_generated(script: Path) -> subprocess.CompletedProcess[str]:
+def _run_generated(
+    script: Path, *, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     """Execute a generated script with bash, as the local runner does."""
     return subprocess.run(
-        ["bash", str(script)], capture_output=True, text=True, timeout=60, check=False
+        ["bash", str(script)], capture_output=True, text=True, timeout=60, check=False, env=env
     )
+
+
+def _with_df(tmp_path: Path, answer: str) -> dict[str, str]:
+    """An environment whose ``df`` is the bash in ``answer``: what a job is told of its disk.
+
+    No test can fill the filesystem it runs on, so the generated script's question is
+    answered by a stand-in placed first on ``PATH``.
+    """
+    stand_ins = tmp_path / "bin"
+    stand_ins.mkdir()
+    df = stand_ins / "df"
+    df.write_text(f"#!/bin/bash\n{answer}\n", encoding="utf-8")
+    df.chmod(0o755)
+    return {**os.environ, "PATH": f"{stand_ins}{os.pathsep}{os.environ['PATH']}"}
+
+
+_DF_HEADER = "echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'"
+_DF_FULL = "echo 'tmpfs 1024 1024 0 100% /mnt'"
+_DF_ROOM = "echo 'tmpfs 1024 24 1000 3% /mnt'"
+
+_BARE_HEADER = slurm.SlurmHeader(sbatch=(), body=())
+"""A header that runs nothing, for a test that reads the whole of a job's stderr."""
 
 
 def test_generated_script_records_the_real_exit_code(tmp_path: Path):
@@ -1364,6 +1529,41 @@ def test_generated_script_records_the_real_exit_code(tmp_path: Path):
     assert "exit_code=7" in result.stdout
 
 
+def _stopped_once_it_says(script: Path, marker: str, log: Path) -> int:
+    """Run ``script`` in a group of its own, stop the group once its program says ``marker``.
+
+    Returns the script's exit status; ``log`` takes its stdout. The whole process group is
+    signalled, which is what ``scancel`` does: signalling bash alone would leave its
+    foreground child running, and bash defers a trap until that child returns.
+
+    ``marker`` is a line the run block's own process writes, not a guessed interval and not
+    a line the script's shell writes ahead of it. A group signalled before the child exists
+    reaches the shell alone: the child then starts unsignalled and the trap waits it out.
+    How long the shell takes to get there is the filesystem's to say (the scratch setup,
+    then the lookup of the program on ``PATH``), and on a cluster's shared filesystems it
+    was long enough to lose both ways.
+
+    The group is never left running. A marker that never came, or a wait that ran out,
+    kills and reaps it: an abandoned ``Popen`` fails whichever test is running when it is
+    collected, and its ``sleep`` outlives this one.
+    """
+    with log.open("w", encoding="utf-8") as fh:
+        proc = subprocess.Popen(
+            ["bash", str(script)], stdout=fh, stderr=subprocess.DEVNULL, start_new_session=True
+        )
+        try:
+            deadline = time.monotonic() + 30
+            while marker not in log.read_text(encoding="utf-8"):
+                assert time.monotonic() < deadline, f"the run block never said {marker!r}"
+                time.sleep(0.02)
+            os.killpg(proc.pid, signal.SIGTERM)
+            return proc.wait(timeout=30)
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+
+
 def test_generated_script_reports_a_cancelled_job_as_failed(tmp_path: Path):
     """A SIGTERM'd job must not read as a success in its runlog.
 
@@ -1371,19 +1571,10 @@ def test_generated_script_reports_a_cancelled_job_as_failed(tmp_path: Path):
     before the explicit TERM trap a `scancel`-ed run recorded `exit_code=0`, i.e. it looked
     like it had finished cleanly. 143 is the conventional 128+SIGTERM.
     """
-    script = _runnable(tmp_path, "sleep 30")
-
-    # Signal the whole process group, which is what `scancel` does. Signalling bash alone
-    # would leave the foreground `sleep` running -- and bash defers a trap until its
-    # foreground child returns, so the handler would not fire for another 30 seconds.
+    script = _runnable(tmp_path, "bash -c 'echo run-block-reached; exec sleep 30'")
     log = tmp_path / "run.log"
-    with log.open("w", encoding="utf-8") as fh:
-        proc = subprocess.Popen(
-            ["bash", str(script)], stdout=fh, stderr=subprocess.DEVNULL, start_new_session=True
-        )
-        time.sleep(0.5)
-        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-        proc.wait(timeout=30)
+
+    _stopped_once_it_says(script, "run-block-reached", log)
     stdout = log.read_text(encoding="utf-8")
 
     assert "exit_code=143" in stdout, stdout
@@ -1407,6 +1598,227 @@ def test_generated_script_runs_engine_cleanup_before_copying_back(tmp_path: Path
     assert result.stdout.index("HOOK_RAN") < result.stdout.index("files_copied=")
 
 
+def _scratch_dirs(tmp_path: Path) -> list[Path]:
+    """The scratch directories a generated script left under the configured scratch root."""
+    root = tmp_path / "scratch"
+    return sorted(root.iterdir()) if root.is_dir() else []
+
+
+def test_a_result_that_cannot_come_home_fails_the_job_and_keeps_its_scratch(tmp_path: Path):
+    """A copy the output directory refuses is the job's failure, and scratch is not removed.
+
+    A directory already sits where the result belongs, so `cp` refuses it as a full disk
+    would. The run block succeeded, so the script exits with the status kept for exactly
+    this; the footer says both things, and scratch still holds the result whole.
+    """
+    script = _runnable(tmp_path, "echo energy > result.out")
+    (tmp_path / "out" / "result.out").mkdir(parents=True)
+
+    result = _run_generated(script)
+
+    assert result.returncode == job_log.COPY_BACK_FAILED
+    assert "exit_code=0" in result.stdout
+    assert "scratch_kept=true" in result.stdout
+    assert "result.out" in result.stderr  # cp says which file and why
+    (kept,) = _scratch_dirs(tmp_path)
+    assert (kept / "result.out").read_text(encoding="utf-8") == "energy\n"
+
+
+def test_a_result_there_is_no_room_to_copy_is_moved_home(tmp_path: Path):
+    """A rename needs no room, so a job whose scratch filled its own disk loses no result.
+
+    The stand-in `cp` refuses every copy home the way a full disk does and copies the input
+    in as usual. The result arrives all the same, the job is a success, and nothing is said
+    of a copy that did not matter.
+    """
+    script = _runnable(tmp_path, "echo energy > result.out")
+    stand_ins = tmp_path / "bin"
+    stand_ins.mkdir()
+    cp = stand_ins / "cp"
+    cp.write_text(
+        '#!/bin/bash\nif [ "$1" = -- ]; then echo "cp: no space left on device" >&2; exit 1; fi\n'
+        'exec /bin/cp "$@"\n',
+        encoding="utf-8",
+    )
+    cp.chmod(0o755)
+    env = {**os.environ, "PATH": f"{stand_ins}{os.pathsep}{os.environ['PATH']}"}
+
+    result = _run_generated(script, env=env)
+
+    assert result.returncode == 0
+    assert (tmp_path / "out" / "result.out").read_text(encoding="utf-8") == "energy\n"
+    assert "files_copied=1" in result.stdout and "scratch_kept=false" in result.stdout
+    assert "no space left" not in result.stderr
+    assert _scratch_dirs(tmp_path) == []
+
+
+def test_a_declared_directory_that_cannot_come_home_fails_the_job_too(tmp_path: Path):
+    """An ``output_dirs`` entry is a result like any file: refused, it keeps scratch."""
+    script = _runnable(tmp_path, "mkdir tensors; echo t > tensors/t.npy", output_dirs=("tensors",))
+    (tmp_path / "out").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "out" / "tensors").write_text("in the way\n", encoding="utf-8")
+
+    result = _run_generated(script)
+
+    assert result.returncode == job_log.COPY_BACK_FAILED
+    assert "scratch_kept=true" in result.stdout
+    (kept,) = _scratch_dirs(tmp_path)
+    assert (kept / "tensors" / "t.npy").read_text(encoding="utf-8") == "t\n"
+
+
+def test_a_failed_run_block_keeps_its_own_status_when_a_result_stays_behind(tmp_path: Path):
+    """The copy-back's status stands in only for a run block that succeeded."""
+    script = _runnable(tmp_path, "echo energy > result.out; exit 7")
+    (tmp_path / "out" / "result.out").mkdir(parents=True)
+
+    result = _run_generated(script)
+
+    assert result.returncode == 7
+    assert "exit_code=7" in result.stdout
+    assert "scratch_kept=true" in result.stdout
+    assert len(_scratch_dirs(tmp_path)) == 1
+
+
+def test_a_pattern_or_directory_nothing_wrote_is_no_failure(tmp_path: Path):
+    """The patterns are a superset by design, and a declared directory is optional."""
+    script = _runnable(tmp_path, "true", output_dirs=("tensors",))
+
+    result = _run_generated(script)
+
+    assert result.returncode == 0
+    assert "files_copied=0" in result.stdout
+    assert "scratch_kept=false" in result.stdout
+    assert "cp:" not in result.stderr
+    assert _scratch_dirs(tmp_path) == []
+
+
+def test_files_copied_counts_the_files_that_came_home(tmp_path: Path):
+    """One for each file a pattern brought home; a directory a pattern matches is no file."""
+    script = _runnable(tmp_path, "echo a > a.out; echo b > b.xyz; mkdir c.out; echo d > c.out/d")
+
+    result = _run_generated(script)
+
+    assert result.returncode == 0
+    assert "files_copied=2" in result.stdout
+    assert sorted(p.name for p in (tmp_path / "out").iterdir() if p.suffix != ".slurm") == [
+        "a.out",
+        "b.xyz",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("body", "blocked", "verdict"),
+    [
+        ("echo e > result.out", False, job_log.Footer(exit_code=0, scratch_kept=False)),
+        ("echo e > result.out; exit 7", False, job_log.Footer(exit_code=7, scratch_kept=False)),
+        ("echo e > result.out", True, job_log.Footer(exit_code=0, scratch_kept=True)),
+    ],
+    ids=["ran to its end", "failed", "a result left in scratch"],
+)
+def test_the_reader_reads_the_verdict_a_real_script_wrote(
+    tmp_path: Path, body: str, blocked: bool, verdict: job_log.Footer
+):
+    """`job_log.read_footer` over what the exit handler itself wrote, not a stand-in's text."""
+    script = _runnable(tmp_path, body)
+    if blocked:
+        (tmp_path / "out" / "result.out").mkdir(parents=True)
+    runlog = job_log.runlog_path(tmp_path / "out", "step1_structure_0")
+
+    runlog.write_text(_run_generated(script).stdout, encoding="utf-8")
+
+    assert job_log.read_footer(runlog) == verdict
+
+
+def test_a_stopped_job_exits_143_whatever_its_program_made_of_the_signal(tmp_path: Path):
+    """A stopped job's script exits with the status its footer reports.
+
+    The program here answers TERM by exiting 0, as a trainer that saves its state on a
+    signal does. The script was stopped all the same, and both its footer and its exit
+    status say so. The signal is sent once the program has said its trap is armed.
+    """
+    script = _runnable(tmp_path, "bash -c 'trap \"exit 0\" TERM; echo READY; sleep 30 & wait'")
+    log = tmp_path / "run.log"
+
+    assert _stopped_once_it_says(script, "READY", log) == 143
+    assert "exit_code=143" in log.read_text(encoding="utf-8")
+
+
+def test_a_job_that_ends_on_a_full_filesystem_says_so_on_its_stderr(tmp_path: Path):
+    """A job whose own scratch filled the disk leaves the reason, though the disk has room again.
+
+    While the filesystem holding a job's directory is full, what the program writes to its
+    ``.err`` is refused, and the exit handler then removes the scratch that filled it: an
+    empty ``.err`` on a disk with room. The stand-in ``df`` reports no space for as long as
+    the job's scratch directory exists, so the line also proves the handler asked before it
+    removed anything.
+    """
+    script = _runnable(tmp_path, "exit 3", slurm_header=_BARE_HEADER)
+    scratch = tmp_path / "scratch"
+    full_until_the_scratch_goes = (
+        f'{_DF_HEADER}\nif ls -d "{scratch}"/ChemRefine_* >/dev/null 2>&1; '
+        f"then {_DF_FULL}; else {_DF_ROOM}; fi"
+    )
+
+    result = _run_generated(script, env=_with_df(tmp_path, full_until_the_scratch_goes))
+
+    assert result.stderr == (
+        f"ChemRefine: the filesystem holding {tmp_path / 'out'} had no space left when this "
+        "job ended; what the job wrote there, this file included, may be cut short or missing\n"
+    )
+    assert result.returncode == 3
+    assert "exit_code=3" in result.stdout
+    assert not list(scratch.glob("ChemRefine_*"))
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        f"{_DF_HEADER}\n{_DF_ROOM}",
+        f"{_DF_HEADER}\necho 'fuse 0 0 0 - /mnt'",
+        "echo 'df: cannot read table of mounted file systems' >&2\nexit 1",
+        _DF_HEADER,
+        f"{_DF_HEADER}\necho '//nas/My Share 1024 0 1024 0% /mnt'",
+    ],
+    ids=["room-left", "no-size", "no-answer", "no-filesystem-line", "a-blank-in-its-name"],
+)
+def test_a_job_says_nothing_of_its_filesystem_unless_df_found_it_full(tmp_path: Path, answer: str):
+    """Room left, or a ``df`` that cannot say: no line, and the job ends as it would have.
+
+    The line states what ``df`` measured. A filesystem that reports no size at all has not
+    been measured, an empty figure is no measurement, and ``df``'s own complaint is not the
+    job's to pass on; none of them costs the job anything — the handler still removes the
+    scratch and writes the footer with the real exit code.
+    """
+    script = _runnable(tmp_path, "exit 3", slurm_header=_BARE_HEADER)
+
+    result = _run_generated(script, env=_with_df(tmp_path, answer))
+
+    assert result.stderr == ""
+    assert result.returncode == 3
+    assert "exit_code=3" in result.stdout
+    assert not list((tmp_path / "scratch").glob("ChemRefine_*"))
+
+
+def test_the_exit_handler_asks_before_it_frees_anything_and_answers_after_the_scratch_is_gone(
+    tmp_path: Path,
+):
+    """The question precedes the engine's teardown; the line follows the scratch removal.
+
+    Asked later, the scratch that filled the disk is gone and ``df`` finds room. Said
+    earlier, the line is one more write to the full filesystem it is about. The handler is
+    straight-line bash, so the order of its text is the order it runs in.
+    """
+    script = _runnable(tmp_path, "true", cleanup="echo TEARDOWN")
+    text = script.read_text(encoding="utf-8")
+    handler = text[text.index("_on_exit() {") : text.index("trap _on_exit EXIT")]
+
+    asked, teardown, removed, said = (
+        handler.index(mark)
+        for mark in ('df -Pk "$OUTPUT_DIR"', "echo TEARDOWN", 'rm -rf "$WORK_DIR"', "no space left")
+    )
+    assert asked < teardown < removed < said
+
+
 def test_wait_for_jobs_times_out_when_a_deadline_is_set():
     """The array path honours `job_timeout_seconds` too.
 
@@ -1419,8 +1831,19 @@ def test_wait_for_jobs_times_out_when_a_deadline_is_set():
 
 
 def test_wait_for_jobs_returns_when_all_drain():
-    """No deadline configured (the default) keeps the old wait-forever behaviour."""
-    slurm.wait_for_jobs(["1", "2"], poll_interval=0.01, poll=_all_done)
+    """No deadline configured (the default) keeps the old wait-forever behaviour.
+
+    The queue drains on the second poll, so the loop sits through one that finishes
+    nothing, with no deadline to trip.
+    """
+    asked: list[frozenset[str]] = []
+
+    def poll(ids: Collection[str]) -> slurm.QueueState:
+        asked.append(frozenset(ids))
+        return _all_done(ids) if len(asked) > 1 else _stuck_at(*ids)(ids)
+
+    slurm.wait_for_jobs(["1", "2"], poll_interval=0.01, poll=poll)
+    assert asked == [frozenset({"1", "2"})] * 2
 
 
 def test_wait_for_jobs_deadline_bounds_the_stall_not_the_whole_drain():
@@ -1572,8 +1995,7 @@ def test_leases_round_trip_and_an_absent_ledger_reads_empty(tmp_path: Path):
     proc = subprocess.Popen(["sleep", "5"])
     try:
         with patch.dict(dispatch._LOCAL_PROCS, {"local-7": (proc, None, None)}):
-            slurm.record_lease(tmp_path, "12345")
-            slurm.record_lease(tmp_path, "local-7")
+            slurm.record_leases(tmp_path, ["12345", "local-7"], batch=None)
     finally:
         proc.kill()
         proc.wait()
@@ -1584,18 +2006,74 @@ def test_leases_round_trip_and_an_absent_ledger_reads_empty(tmp_path: Path):
     assert all(lease.host for lease in by_id.values())
 
 
+def test_a_local_lease_says_which_pid_namespace_its_pid_belongs_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A pid is a process's name only inside its namespace, so the lease carries both.
+
+    Two containers on one host each number their processes from 1. A lease that named a
+    local job by host and pid alone was probed, from outside its container, as whatever
+    process has that number there. The kernel's own name for the namespace travels with the
+    pid; a scheduler's job has no pid and so none, and a host that names no namespace
+    writes the row it always wrote.
+    """
+    import json
+
+    asked: list[str] = []
+
+    def the_kernels_name(link: Path) -> Path:
+        asked.append(str(link))
+        return Path("pid:[4026531836]")
+
+    def no_proc(link: Path) -> Path:
+        raise FileNotFoundError(str(link))
+
+    proc = subprocess.Popen(["sleep", "5"])
+    try:
+        with patch.dict(dispatch._LOCAL_PROCS, {"local-7": (proc, None, None)}):
+            monkeypatch.setattr(Path, "readlink", the_kernels_name)
+            slurm.record_leases(tmp_path, ["12345", "local-7"], batch="cr0123456789")
+            assert asked == ["/proc/self/ns/pid"]
+            rows = json.loads(slurm.lease_path(tmp_path).read_text(encoding="utf-8"))
+            assert [row.get("pidns") for row in rows] == [None, None, "pid:[4026531836]"]
+            assert [lease.namespace for lease in slurm.load_leases(tmp_path)] == [
+                None,
+                None,
+                "pid:[4026531836]",
+            ]
+
+            monkeypatch.setattr(Path, "readlink", no_proc)
+            assert slurm.pid_namespace() is None
+            slurm.record_leases(tmp_path, ["local-7"], batch=None)
+            rows = json.loads(slurm.lease_path(tmp_path).read_text(encoding="utf-8"))
+            assert rows == [{"id": "local-7", "host": rows[0]["host"], "pid": proc.pid}]
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_the_ledger_is_written_whole_as_the_jobs_in_flight(tmp_path: Path):
+    """Each write replaces the ledger: a job no longer in flight leaves it."""
+    slurm.record_leases(tmp_path, ["local-1", "local-2"], batch=None)
+    slurm.record_leases(tmp_path, ["local-2", "local-3"], batch=None)
+    assert [lease.id for lease in slurm.load_leases(tmp_path)] == ["local-2", "local-3"]
+
+
 def test_an_unwinding_release_keeps_the_slurm_leases_only(tmp_path: Path):
-    """`keep_slurm` is the unwind's shape: local jobs were just killed, SLURM jobs run on."""
-    slurm.record_lease(tmp_path, "12345")
-    slurm.record_lease(tmp_path, "local-3")  # no registry entry: pid stays None
+    """`keep_slurm` is the unwind's shape: local jobs were just killed, SLURM jobs run on.
+
+    What stays is everything the scheduler holds: the batch's tag and the id beside it.
+    """
+    # No registry entry for local-3, so its pid stays None.
+    slurm.record_leases(tmp_path, ["12345", "local-3"], batch="cr0123456789")
 
     slurm.release_leases(tmp_path, keep_slurm=True)
-    assert [lease.id for lease in slurm.load_leases(tmp_path)] == ["12345"]
+    assert [lease.id for lease in slurm.load_leases(tmp_path)] == ["cr0123456789", "12345"]
 
     # A second unwind with nothing but local leases must not leave an empty ledger
     # behind — an existing-but-empty file and no file must mean the same thing.
     slurm.release_leases(tmp_path)
-    slurm.record_lease(tmp_path, "local-4")
+    slurm.record_leases(tmp_path, ["local-4"], batch=None)
     slurm.release_leases(tmp_path, keep_slurm=True)
     assert not slurm.lease_path(tmp_path).exists()
 
@@ -1612,23 +2090,63 @@ def test_a_corrupt_lease_ledger_is_refused_not_read_as_empty(tmp_path: Path):
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads through any mode")
-def test_an_unreadable_lease_ledger_is_the_same_worded_refusal(tmp_path: Path):
+@pytest.mark.parametrize("locked", ["file", "directory"])
+def test_an_unreadable_lease_ledger_is_refused_and_not_called_corrupt(tmp_path: Path, locked: str):
     """Present but unreadable is what the docstring promises to refuse — not a traceback.
 
     Another account's driver, or a ledger the user is told to inspect from another host:
-    the fence cannot prove those jobs dead either, and the message that names the escape
-    is the same one a corrupt file gets.
+    the fence cannot prove those jobs dead either. Nothing says the file is damaged, so
+    the refusal names both ways out, restoring access first. So for a ledger under a
+    ``_cache/`` this account cannot search, on every Python: asked of ``Path.is_file``
+    first, that is a traceback on 3.11 to 3.13 and "no leases" on 3.14, which waves the
+    fence through over a live job.
     """
     from chemrefine.errors import CacheError
 
-    slurm.record_lease(tmp_path, "local-1")
+    slurm.record_leases(tmp_path, ["local-1"], batch=None)
     path = slurm.lease_path(tmp_path)
-    path.chmod(0)
+    target = path if locked == "file" else path.parent
+    target.chmod(0)
     try:
-        with pytest.raises(CacheError, match="delete it"):
+        with pytest.raises(CacheError) as refused:
             slurm.load_leases(tmp_path)
     finally:
-        path.chmod(0o644)
+        target.chmod(0o755)
+    assert str(refused.value) == (
+        f"unreadable job lease at {path}: Permission denied — restore read access, or "
+        f"delete it if the run that wrote it is known dead"
+    )
+
+
+@pytest.mark.parametrize(
+    "pid",
+    ['"abc"', "[1]", "Infinity", "NaN", "true", "1.5", '"12"'],
+    ids=["a-word", "a-list", "infinity", "not-a-number", "a-boolean", "a-fraction", "digits"],
+)
+def test_a_lease_pid_that_is_no_integer_is_a_corrupt_ledger(tmp_path: Path, pid: str):
+    """A pid is read back as the integer it was written as, or the ledger is corrupt.
+
+    Handed on as it came, a word reaches the fence's probe as a ``TypeError`` and the run
+    ends in a traceback. Coerced, ``true`` and ``1.5`` would both be probed as pid 1.
+    """
+    from chemrefine.errors import CacheError
+
+    path = slurm.lease_path(tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text(f'[{{"id": "local-1", "host": "here", "pid": {pid}}}]', encoding="utf-8")
+    with pytest.raises(CacheError, match=r"^corrupt job lease .* delete it"):
+        slurm.load_leases(tmp_path)
+
+
+def test_a_lease_namespace_that_is_no_name_is_a_corrupt_ledger(tmp_path: Path):
+    """The namespace is read back as the string it was written as, like the pid's integer."""
+    from chemrefine.errors import CacheError
+
+    path = slurm.lease_path(tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text('[{"id": "local-1", "host": "here", "pid": 7, "pidns": 4026531836}]', "utf-8")
+    with pytest.raises(CacheError, match=r"^corrupt job lease .* delete it"):
+        slurm.load_leases(tmp_path)
 
 
 def test_the_lease_ledger_is_written_readable_for_the_next_driver(tmp_path: Path):
@@ -1642,7 +2160,7 @@ def test_the_lease_ledger_is_written_readable_for_the_next_driver(tmp_path: Path
 
     previous = os.umask(0o027)
     try:
-        slurm.record_lease(tmp_path, "local-1")
+        slurm.record_leases(tmp_path, ["local-1"], batch=None)
         mode = stat.S_IMODE(slurm.lease_path(tmp_path).stat().st_mode)
     finally:
         os.umask(previous)
@@ -1650,14 +2168,271 @@ def test_the_lease_ledger_is_written_readable_for_the_next_driver(tmp_path: Path
 
 
 def test_a_failed_lease_write_leaves_no_temp_file_behind(tmp_path: Path):
-    """The temp file is the writer's, and it is gone whether or not the rename happened."""
+    """The temp file is the writer's, and it is gone whether or not the rename happened.
+
+    The refusal is the output tree's, naming the ledger, and it goes on as it came whatever
+    the write was recording: a local job is the unwind's to stop, and a scheduler job is on
+    record under its batch's tag.
+    """
     with (
-        patch.object(dispatch.json, "dump", side_effect=OSError("disk full")),
-        pytest.raises(OSError, match="disk full"),
+        patch.object(Path, "replace", side_effect=OSError(errno.ENOSPC, "disk full")),
+        pytest.raises(OutputTreeError) as refusal,
     ):
-        slurm.record_lease(tmp_path, "local-1")
-    assert not list(slurm.lease_path(tmp_path).parent.glob(".tmp_lease_*"))
+        slurm.record_leases(tmp_path, ["local-1"], batch=None)
+    assert str(refusal.value) == f"cannot write {slurm.lease_path(tmp_path)}: disk full"
+    assert not list(slurm.lease_path(tmp_path).parent.glob(".tmp_*"))
     assert not slurm.lease_path(tmp_path).exists()
+
+
+def test_an_unwinding_release_writes_nothing_when_it_drops_nothing(tmp_path: Path):
+    """A release that keeps every lease touches no file, on a disk that refuses them all.
+
+    Under SLURM dispatch an unwind keeps every lease, and a rewrite of the same ledger
+    could only meet the full or read-only disk the unwind may be stopping for. A step with
+    no ledger at all is the same release: nothing to drop, nothing to remove.
+    """
+    slurm.record_leases(tmp_path, ["12345"], batch="cr0123456789")
+    unrecorded = tmp_path / "step2"
+    refused = OSError(errno.EROFS, os.strerror(errno.EROFS))
+    with (
+        patch.object(Path, "replace", side_effect=refused),
+        patch.object(Path, "unlink", side_effect=refused),
+    ):
+        slurm.release_leases(tmp_path, keep_slurm=True)
+        slurm.release_leases(unrecorded, keep_slurm=True)
+    assert [lease.id for lease in slurm.load_leases(tmp_path)] == ["cr0123456789", "12345"]
+    assert not unrecorded.exists()
+
+
+def test_a_release_the_tree_refuses_is_named(tmp_path: Path):
+    """After a drained batch, a ledger the filesystem will not remove is the batch's refusal."""
+    slurm.record_leases(tmp_path, ["local-1"], batch=None)
+    ledger = slurm.lease_path(tmp_path)
+    with (
+        patch.object(
+            Path, "unlink", side_effect=OSError(errno.EROFS, os.strerror(errno.EROFS), str(ledger))
+        ),
+        pytest.raises(OutputTreeError) as refusal,
+    ):
+        slurm.release_leases(tmp_path)
+    assert str(refusal.value) == f"cannot write {ledger}: Read-only file system"
+    assert ledger.exists()
+
+
+def test_a_batch_is_on_record_under_its_own_tag_before_any_job_is(tmp_path: Path):
+    """The tag is written alone, ahead of every id, and no two batches share one.
+
+    It is the one record that needs no answer from the scheduler, so it is the one that
+    names a job whose id never reached the driver.
+    """
+    first = slurm.lease_batch(tmp_path)
+    assert [(lease.id, lease.pid, lease.local) for lease in slurm.load_leases(tmp_path)] == [
+        (first, None, False)
+    ]
+    second = slurm.lease_batch(tmp_path)
+    assert first != second
+    assert [lease.id for lease in slurm.load_leases(tmp_path)] == [second]
+    assert all(tag.startswith("cr") and len(tag) == 12 for tag in (first, second))
+
+
+def test_the_batchs_tag_stays_on_the_ledger_through_every_submission(tmp_path: Path):
+    """Each write is the tag and the jobs then in flight; a batch without one writes none."""
+    batch = slurm.lease_batch(tmp_path)
+    slurm.record_leases(tmp_path, ["4241"], batch=batch)
+    slurm.record_leases(tmp_path, ["4241", "4242"], batch=batch)
+    assert [lease.id for lease in slurm.load_leases(tmp_path)] == [batch, "4241", "4242"]
+    slurm.record_leases(tmp_path, ["local-1"], batch=None)
+    assert [lease.id for lease in slurm.load_leases(tmp_path)] == ["local-1"]
+
+
+def test_a_job_is_submitted_under_its_batchs_tag():
+    """``--job-name`` on the command line, where neither the script nor the environment
+    outranks it; a job outside a batch is named by its script alone. Its two logs are named
+    there either way."""
+    fake = MagicMock(returncode=0, stdout="4242\n", stderr="")
+    with (
+        patch("chemrefine.slurm.dispatch.shutil.which", return_value="/usr/bin/sbatch"),
+        patch.object(subprocess, "run", return_value=fake) as run,
+    ):
+        slurm.submit("out/step1/0/step1_0.slurm", batch="cr0123456789")
+        slurm.submit("out/step1/0/step1_0.slurm")
+    tagged, plain = (call.args[0] for call in run.call_args_list)
+    logs = ["--output=out/step1/0/step1_0.runlog", "--error=out/step1/0/step1_0.err"]
+    assert tagged == [
+        "sbatch",
+        "--parsable",
+        "--job-name=step1_0.cr0123456789",
+        *logs,
+        "out/step1/0/step1_0.slurm",
+    ]
+    assert plain == ["sbatch", "--parsable", *logs, "out/step1/0/step1_0.slurm"]
+
+
+def test_a_jobs_two_logs_are_named_on_the_command_line(tmp_path: Path):
+    """``--output`` and ``--error`` reach ``sbatch`` as arguments, as the name does.
+
+    ``sbatch`` reads ``SBATCH_OUTPUT`` and ``SBATCH_ERROR`` ahead of a script's own
+    directives and behind its command line, for one job and for an array (measured on SLURM
+    25.05 with held jobs). Left to the directives, a runlog goes where an exported variable
+    says, and the step reads a job that ended with ``exit_code=0`` as one that never
+    finished. The values on the command line are filename patterns as the directives are, so
+    a ``%`` in a directory is doubled here too.
+    """
+    out = tmp_path / "5%NaCl" / "run_%j"
+    fake = MagicMock(returncode=0, stdout="4242\n", stderr="")
+    with (
+        patch("chemrefine.slurm.dispatch.shutil.which", return_value="/usr/bin/sbatch"),
+        patch.object(subprocess, "run", return_value=fake) as run,
+    ):
+        slurm.submit(out / "step1_0.slurm")
+        slurm.submit_array(
+            out / "step1_array.slurm",
+            n_tasks=2,
+            max_concurrent=1,
+            manifest=out / "m.0",
+            batch="cr0123456789",
+        )
+    job, array = (call.args[0] for call in run.call_args_list)
+    home = str(out).replace("%", "%%")  # as sbatch is told it, wherever this test's own tree is
+    assert job[2:4] == [f"--output={home}/step1_0.runlog", f"--error={home}/step1_0.err"]
+    assert [arg for arg in array if arg.startswith(("--output=", "--error="))] == [
+        f"--output={home}/array_%A_%a.log",
+        f"--error={home}/array_%A_%a.log",
+    ]
+
+
+def _squeue_says(stdout: str) -> MagicMock:
+    """A ``squeue`` that answers with ``stdout``."""
+    return MagicMock(returncode=0, stdout=stdout, stderr="")
+
+
+def test_poll_jobs_finds_a_batchs_jobs_by_the_tag_their_names_carry():
+    """A job is its batch's by name, whether or not its id was ever recorded.
+
+    One ``squeue`` answers for the ids and the tag alike. The tag's rows are the jobs and
+    array tasks named under it; another batch's job and a job with no tag are not among
+    them.
+    """
+    queue = (
+        "4241 step1_0.cr0123456789\n"
+        "4242 step1_1.cr0123456789\n"
+        "4243_7 step1_array.cr0123456789\n"
+        "4243_[8-99%4] step1_array.cr0123456789\n"
+        "4250 step1_0.crffffffffff\n"
+        "4251 step1_0\n"
+    )
+    with patch.object(subprocess, "run", return_value=_squeue_says(queue)) as run:
+        state = slurm.poll_jobs(["cr0123456789", "4241", "999"])
+    assert run.call_count == 1
+    assert run.call_args.args[0][-2:] == ["-o", "%i %j"]
+    assert state.finished == {"999"}
+    assert state.rows == frozenset({"4241", "4242", "4243_7", "4243_[8-99%4]"})
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["cr0123456789", "cr0123456789.step1_0", "step1_0.cr0123456789x", "step1_0cr0123456789", ""],
+    ids=["tag-alone", "tag-first", "tag-inside", "no-dot", "no-name"],
+)
+def test_a_job_is_its_batchs_only_when_its_name_ends_in_the_tag(name: str):
+    """The tag is the name's tail after a dot, as :func:`submit` writes it — nothing looser."""
+    with patch.object(subprocess, "run", return_value=_squeue_says(f"4242 {name}\n")):
+        state = slurm.poll_jobs(["cr0123456789"])
+    assert state.finished == {"cr0123456789"}
+    assert state.rows == frozenset()
+
+
+def test_a_job_name_with_spaces_is_read_whole():
+    """The id is the first field and the name the rest of the line, less the padding."""
+    padded = "  4242 my job step1_0.cr0123456789  \n"
+    with patch.object(subprocess, "run", return_value=_squeue_says(padded)):
+        assert slurm.poll_jobs(["cr0123456789"]).rows == frozenset({"4242"})
+
+
+def test_poll_jobs_asks_for_names_only_when_a_tag_is_asked_about():
+    """The throttler's poll of ids reads ids alone, as squeue prints them for ``%i``."""
+    with patch.object(subprocess, "run", return_value=_squeue_says("4241\n")) as run:
+        slurm.poll_jobs(["4241"])
+    assert run.call_args.args[0][-2:] == ["-o", "%i"]
+
+
+def test_poll_jobs_asks_about_this_accounts_jobs_unless_told_every_accounts():
+    """A batch polls for its own jobs; the fence asks the queue without the account filter."""
+    with patch.object(subprocess, "run", return_value=_squeue_says("4241\n")) as run:
+        slurm.poll_jobs(["4241"])
+        slurm.poll_jobs(["4241"], every_account=True)
+    own, every = (call.args[0] for call in run.call_args_list)
+    assert own == ["squeue", "--noheader", "-u", slurm.current_user(), "-o", "%i"]
+    assert every == ["squeue", "--noheader", "-o", "%i"]
+
+
+def test_a_job_name_that_cannot_be_decoded_is_some_other_jobs(tmp_path: Path):
+    """A name is bytes whoever submitted the job chose; one this locale cannot decode stops
+    nothing.
+
+    A real ``squeue`` stand-in, since the decoding is the subprocess's: the batch's own job
+    is found beside a job whose name is not text at all.
+    """
+    squeue = tmp_path / "squeue"
+    squeue.write_text(
+        "#!/bin/bash\nprintf '4241 \\377\\376 job\\n4242 step1_0.cr0123456789\\n'\n",
+        encoding="utf-8",
+    )
+    squeue.chmod(0o755)
+    state = slurm.poll_jobs(["cr0123456789"], squeue_cmd=str(squeue))
+    assert state.rows == frozenset({"4242"})
+
+
+def _array_script(tmp_path: Path) -> Path:
+    """``build_array_script`` aimed at ``out/``, the array-path twin of ``_build_kwargs``."""
+    return slurm.build_array_script(
+        step_label="step1_refine",
+        ntasks=1,
+        slurm_header=slurm.read_header(_write_header(tmp_path)),
+        script_path=tmp_path / "out" / "step1_refine_array.slurm",
+        output_dir=tmp_path / "out",
+        scratch_dir=tmp_path / "scratch",
+        run_block=RunBlock(body="echo hi"),
+        engine="orca",
+        operation="opt_sp",
+        step=1,
+        output_globs=("*.out",),
+    )
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode")
+@pytest.mark.parametrize(
+    ("name", "write"),
+    [
+        ("step1_structure_0.slurm", lambda tmp_path: slurm.build_script(**_build_kwargs(tmp_path))),
+        ("step1_refine_array.slurm", _array_script),
+        (
+            "step1_array.manifest.0",
+            lambda tmp_path: slurm.write_array_manifests(
+                ((tmp_path / "0.inp", tmp_path / "0.out", "0"),),
+                tmp_path / "out",
+                step_label="step1",
+            ),
+        ),
+    ],
+    ids=["job-script", "array-script", "array-manifest"],
+)
+def test_a_script_or_manifest_the_tree_refuses_is_named(
+    tmp_path: Path, name: str, write: Callable[[Path], object]
+):
+    """Each file a submission writes before it submits refuses as the output tree's.
+
+    Refused, nothing is submitted: the script a job would run is never handed over torn.
+    """
+    out = tmp_path / "out"
+    out.mkdir()
+    out.chmod(0o555)
+    try:
+        with pytest.raises(OutputTreeError) as refusal:
+            write(tmp_path)
+    finally:
+        out.chmod(0o755)
+    assert str(refusal.value) == f"cannot write {out / name}: Permission denied"
 
 
 def test_scheduler_reachable_answers_for_squeue_on_path():

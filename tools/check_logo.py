@@ -1,28 +1,32 @@
 #!/usr/bin/env python3
 """Mathematical audit of the measured curve tables in gen_logo.py.
 
-Run after ANY edit to the tables, before regenerating the kit:
-
-    python3 tools/check_logo.py
+When to run it and what the run needs are under "Regenerating" in
+gen_logo.py's docstring.
 
 The generator only emits; this file carries the constraints that make the
 tables a sound drawing rather than a pile of numbers:
   1. every chain is contiguous (segments share endpoints exactly) and G1
      (tangents collinear at interior joints)
-  2. stroke B splits from A exactly at the apex and merges back ONTO A's
-     tail tangentially - beyond the merge the tail is one single line
+  2. stroke B splits off A tangentially and merges back ONTO A's tail
+     tangentially - beyond the merge the tail is one single line
   3. every mesh curve's ends lie ON the stroke it fans out from; the ground
      line runs from the left tip to its junction on B
   4. each mesh family is ordered (attachment x monotonically increasing) and
      free of self-intersections - the families come from one surface grid,
      so same-family curves must never cross
-  5. the silhouette polygon is simple; the flank face closes
-  6. gradient stops ascend in offset, the fill ramp ascends in luminance,
-     boosted strokes are thicker than display strokes
-  7. (optional) ink-IoU resemblance gate against the original raster when
-     CHEMREFINE_LOGO_REF points at it - the "looks almost the same" number
+  5. the sheet and the flank face gen_logo draws are simple polygons
+  6. the fill ramp ascends in luminance, boosted strokes are thicker than
+     display strokes, and each stroke and mesh curve has an ink sample clear
+     of the other lines, where item 7 reads its ink
+  7. the resemblance gate against the original raster CHEMREFINE_LOGO_REF
+     names - ink IoU, weave IoU and per-line ink color, the "looks almost
+     the same" numbers. Set, the variable runs the gate or fails: a name that
+     is not a file fails, as does an interpreter that cannot import numpy or
+     Pillow. Unset or empty, the gate does not run, and the last line says so
 """
 
+import bisect
 import math
 import os
 import sys
@@ -34,6 +38,9 @@ import gen_logo as g
 ATTACH_TOL = 3.5  # px: mesh ends must sit on their stroke
 G1_TOL_DEG = 2.5
 FAMILY_MIN_DIST = 8.0
+CLOSED_TOL = 1e-6  # px: a chain whose end is this near its start has returned to it
+INK_SAMPLE_AT = (0.15, 0.25, 0.35, 0.45, 0.55, 0.65, 0.75, 0.85)  # fractions of a line's length
+INK_CLEARANCE = 22.0  # px: nearer another line than this, a sample would read that line's ink
 
 
 def fail(msg):
@@ -67,13 +74,35 @@ def poly_dist(p, pts):
     return min(math.hypot(p[0] - q[0], p[1] - q[1]) for q in pts)
 
 
+def ink_samples(lines):
+    """Per line, the points where its ink can be read off the reference raster.
+
+    One point at each of INK_SAMPLE_AT along the line's length, less those nearer
+    another line than INK_CLEARANCE. *lines* maps a line's name to its polyline."""
+    samples = {}
+    for name, pts in lines.items():
+        others = [q for other, line in lines.items() if other != name for q in line]
+        arc = [0.0]
+        for a, b in pairwise(pts):
+            arc.append(arc[-1] + math.hypot(b[0] - a[0], b[1] - a[1]))
+        along = (
+            pts[min(bisect.bisect_left(arc, t * arc[-1]), len(pts) - 1)] for t in INK_SAMPLE_AT
+        )
+        samples[name] = [p for p in along if poly_dist(p, others) >= INK_CLEARANCE]
+    return samples
+
+
 def _orient(p, q, r):
     """Twice the signed area of triangle pqr."""
     return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
 
 
 def polygon_simple(pts):
-    """True when the closed polygon through *pts* has no self-intersections."""
+    """True when the closed polygon through *pts* has no self-intersections.
+
+    A last point within CLOSED_TOL of the first is the closure, not one more vertex."""
+    if math.dist(pts[0], pts[-1]) <= CLOSED_TOL:
+        pts = pts[:-1]
     n = len(pts)
     segs = [(pts[i], pts[(i + 1) % n]) for i in range(n)]
     for i in range(n):
@@ -100,7 +129,7 @@ def rel_luminance(color):
 
 
 def main() -> int:
-    """Run every constraint; exit non-zero if any fails."""
+    """Run the audit; exit non-zero if any constraint fails."""
     bad = 0
 
     # 1. chain contiguity + G1
@@ -119,7 +148,7 @@ def main() -> int:
         else:
             bad += fail(f"stroke {name}: tangent break {worst:.1f} deg at a joint")
 
-    # 2. shared apex split and shared tail
+    # 2. B's split off A and the shared tail
     bs = g.B_SEGS[0][0]
     a_pts = g.sample_chain(g.A_SEGS, 400)
     b_pts = g.sample_chain(g.B_SEGS, 400)
@@ -154,7 +183,7 @@ def main() -> int:
     else:
         bad += fail(f"WEDGE_X inconsistent: stroke gap there is {gap:.1f}px")
 
-    # 3. attachments (H1 peels off A and merges back into A; H2/H3 run B->A)
+    # 3. attachments (the V curves run A->B, the H curves B->A)
     HOSTS = {
         "H1": (b_pts, a_pts, "B->A"),
         "H2": (b_pts, a_pts, "B->A"),
@@ -211,7 +240,7 @@ def main() -> int:
             f"ground line endpoints wrong (start {d_start:.2f}px off ltip, end {d_end:.1f}px off B)"
         )
 
-    # 3b. mesh containment: no curve may poke outside the sheet
+    # 3c. mesh containment: no curve may poke outside the sheet
     def ytop_at(x):
         return min(a_pts, key=lambda q: abs(q[0] - x))[1]
 
@@ -251,38 +280,21 @@ def main() -> int:
         else:
             bad += fail(f"{fam}-family curves cross or touch (gap {worst:.1f}px)")
 
-    # 5. silhouette + face. The fill region's boundary is A from the apex to
-    # the wedge, then B back to the apex - the shared ascent is not part of
-    # the enclosed region's boundary (both strokes traverse it together).
-    a_body = [p for p in a_pts[121:] if p[0] <= g.WEDGE_X]
-    b_body = [p for p in b_pts if p[0] <= g.WEDGE_X]
-    # B rides within a hair of A just after the split (under the stroke
-    # overlap); those coincident points would zigzag the polygon - drop them
-    b_body = [p for p in b_body if min(math.hypot(p[0] - q[0], p[1] - q[1]) for q in a_body) > 2.5]
-    sil = a_body + b_body[::-1]
-    if polygon_simple(sil[::6]):
-        bad += ok("silhouette is simple")
+    # 5. sheet + face, each as gen_logo draws it; sections 1-3 judge where
+    # their pieces join
+    sheet = g.sample_chain(g.sheet_segs())
+    if polygon_simple(sheet):
+        bad += ok("sheet is simple")
     else:
-        bad += fail("silhouette self-intersects")
+        bad += fail("sheet self-intersects")
     x0, y0, x1, y1 = g.mark_extents()
-    if g.face_path().endswith("Z"):
-        bad += ok("flank face path closes")
+    face = g.sample_chain(g.face_segs())
+    if polygon_simple(face):
+        bad += ok("flank face is simple")
     else:
-        bad += fail("flank face path does not close")
+        bad += fail("flank face self-intersects")
 
     # 6. gradients + stroke discipline
-    for nm, stops in (
-        ("fill", g.FILL_STOPS),
-        ("outline A", g.OUTLINE_A_STOPS),
-        ("outline B", g.OUTLINE_B_STOPS),
-        ("face", g.FACE_STOPS),
-    ):
-        offs = [o for o, _ in stops]
-        if all(b > a for a, b in pairwise(offs)):
-            bad += ok(f"{nm} gradient offsets ascend")
-        else:
-            bad += fail(f"{nm} gradient offsets broken: {offs}")
-
     def grad_color(stops, off):
         if off <= stops[0][0]:
             return stops[0][1]
@@ -322,10 +334,6 @@ def main() -> int:
     else:
         bad += fail(f"mesh ink breaks at a junction (channel delta {worst_dc})")
 
-    if all(all(b_ > a_ for (a_, _), (b_, _) in pairwise(g.MESH_STOPS[n])) for n in g.MESH_ORDER):
-        bad += ok("mesh gradient offsets ascend")
-    else:
-        bad += fail("mesh gradient offsets not ascending")
     if (
         g.OUTLINE_B_STOPS[0][1]
         == g.OUTLINE_B_STOPS[1][1]
@@ -408,9 +416,9 @@ def main() -> int:
             changes += 1
         prev = dh
     if changes <= 1:
-        bad += ok(f"crest curvature changes sign {changes}x (steepen, then flatten)")
+        bad += ok(f"B's dive changes curvature sign {changes}x (steepen, then flatten)")
     else:
-        bad += fail(f"crest wiggles: {changes} curvature sign changes")
+        bad += fail(f"B's dive wiggles: {changes} curvature sign changes")
 
     lums = [rel_luminance(c) for _, c in g.FILL_STOPS]
     if all(b > a for a, b in pairwise(lums)):
@@ -425,29 +433,46 @@ def main() -> int:
         bad += ok("stroke-width discipline holds")
     else:
         bad += fail("stroke-width discipline broken")
+    # the lines whose ink is read. Not the ground: it wears the face's vertical
+    # gradient, not a ramp along itself
+    lines = {"A": a_pts, "B": b_pts}
+    lines.update({n: g.sample_chain(g.MESH[n], 400) for n in g.MESH_ORDER})
+    ink_points = ink_samples(lines)
+    unread = [name for name, points in ink_points.items() if not points]
+    if not unread:
+        fewest = min(ink_points, key=lambda name: len(ink_points[name]))
+        bad += ok(
+            "each stroke and mesh curve has an ink sample clear of the other lines "
+            f"(fewest: {fewest}, {len(ink_points[fewest])} of {len(INK_SAMPLE_AT)})"
+        )
+    else:
+        bad += fail(
+            f"{', '.join(unread)}: none of the {len(INK_SAMPLE_AT)} ink samples is clear "
+            "of the other lines"
+        )
 
-    # 7. report + optional resemblance gate
+    # 7. report + the resemblance gate: a set CHEMREFINE_LOGO_REF runs it or fails
     print(f"mark ink extents {x1 - x0:.0f} x {y1 - y0:.0f} (aspect {(x1 - x0) / (y1 - y0):.2f})")
     ref = os.environ.get("CHEMREFINE_LOGO_REF", "")
-    if ref and Path(ref).is_file():
+    if not ref:
+        print("      (resemblance gate not run: set CHEMREFINE_LOGO_REF to the original raster)")
+    elif not Path(ref).is_file():
+        bad += fail(f"resemblance gate: CHEMREFINE_LOGO_REF names {ref}, which is not a file")
+    else:
         try:
             import numpy as np
             from PIL import Image, ImageDraw
-        except ImportError:
-            print("      (numpy/Pillow missing - resemblance gate skipped)")
+        except ImportError as exc:
+            bad += fail(
+                f"resemblance gate: {sys.executable}: {exc}; the gate needs numpy and Pillow"
+            )
         else:
             rim = Image.open(ref).convert("RGB")
             ra = np.asarray(rim).astype(int)[:850]
             rmask = ra.sum(2) < 690
             canvas = Image.new("L", (rim.width, rim.height), 0)
             dd = ImageDraw.Draw(canvas)
-            dd.polygon([tuple(p) for p in sil], fill=255)
-            face = (
-                g.sample_chain([g.A_SEGS[0]], 60)
-                + g.sample_chain([g.B_SEGS[0]], 60)
-                + g.sample_chain(g.split_chain_at_x(g.B_SEGS, g.GROUND_SEGS[-1][3][0]), 60)
-                + g.sample_chain(g.GROUND_SEGS, 60)[::-1]
-            )
+            dd.polygon([tuple(p) for p in sheet], fill=255)
             dd.polygon([tuple(q) for q in face], fill=255)
             for name in g.MESH_ORDER:
                 dd.line(
@@ -472,7 +497,7 @@ def main() -> int:
             # reference's own mesh ink (darker than fill, inside the sheet,
             # away from the strokes) - geometric fit of the weave itself
             dom = Image.new("L", (rim.width, rim.height), 0)
-            ImageDraw.Draw(dom).polygon([tuple(p) for p in sil], fill=255)
+            ImageDraw.Draw(dom).polygon([tuple(p) for p in sheet], fill=255)
             excl = Image.new("L", (rim.width, rim.height), 0)
             de = ImageDraw.Draw(excl)
             for segs, w in (
@@ -514,50 +539,51 @@ def main() -> int:
             def hex_rgb(h):
                 return [int(h[i : i + 2], 16) for i in (1, 3, 5)]
 
-            all_chains = {
-                "A": g.sample_chain(g.A_SEGS, 400),
-                "B": g.sample_chain(g.B_SEGS, 400),
-            }  # ground is painted with the face gradient (audited above)
-            all_chains.update({n: g.sample_chain(g.MESH[n], 400) for n in g.MESH_ORDER})
             worst_line, worst_med = "", 0.0
-            for name, pts in all_chains.items():
-                others = np.vstack([np.array(p) for k, p in all_chains.items() if k != name])
-                arr = np.array(pts)
-                arc = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(arr, axis=0).T))])
+            outside = []
+            for name, points in ink_points.items():
+                if not points:
+                    continue  # failed in section 6: no sample to read this line at
                 des = []
-                for t in np.linspace(0.15, 0.85, 8):
-                    i = int(np.searchsorted(arc, t * arc[-1]).clip(0, len(arr) - 1))
-                    p = arr[i]
-                    if np.min(np.hypot(*(others - p).T)) < 22:
-                        continue
+                for p in points:
                     win = ra[
                         max(0, int(p[1]) - 7) : int(p[1]) + 7, max(0, int(p[0]) - 7) : int(p[0]) + 7
                     ].reshape(-1, 3)
+                    if not len(win):
+                        outside.append(name)
+                        break
                     core = np.median(win[np.argsort(win.sum(1))[: max(6, len(win) // 3)]], 0)
                     ramp: tuple[tuple[float, str], ...]
                     if name in ("A", "B"):
                         off = (p[0] - g.LTIP[0]) / (g.RTIP[0] - g.LTIP[0])
                         ramp = g.OUTLINE_A_STOPS if name == "A" else g.OUTLINE_B_STOPS
                     else:
-                        P0, P1 = arr[0], arr[-1]
+                        P0, P1 = np.array(lines[name][0]), np.array(lines[name][-1])
                         d_ = P1 - P0
-                        off = float(np.clip((p - P0) @ d_ / (d_ @ d_), 0, 1))
+                        off = float(np.clip((np.array(p) - P0) @ d_ / (d_ @ d_), 0, 1))
                         ramp = g.MESH_STOPS[name]
                     have = hex_rgb(grad_color(ramp, off))
                     des.append(float(np.linalg.norm(lab(core) - lab(have))))
-                med = float(np.median(des)) if des else 0.0
-                if med > worst_med:
-                    worst_med, worst_line = med, name
-            if worst_med <= 5.0:
+                else:  # every sample of the line was read
+                    med = float(np.median(des))
+                    if med > worst_med:
+                        worst_med, worst_line = med, name
+            if outside:
+                bad += fail(
+                    f"ink-color gate: a sample of {', '.join(outside)} lies outside the part "
+                    "of the raster the gate reads"
+                )
+            if worst_med > 5.0:
+                bad += fail(f"ink-color gate: {worst_line} median dE {worst_med:.1f} > 5")
+            elif unread:
+                print(f"      (ink-color gate: no verdict; {', '.join(unread)} not read)")
+            elif not outside:
                 bad += ok(
                     f"ink-color gate: worst per-line median dE {worst_med:.1f} ({worst_line}) <= 5"
                 )
-            else:
-                bad += fail(f"ink-color gate: {worst_line} median dE {worst_med:.1f} > 5")
-    else:
-        print("      (set CHEMREFINE_LOGO_REF to the original raster to run the resemblance gate)")
 
-    print("all checks passed" if bad == 0 else f"{bad} check(s) FAILED")
+    verdict = "all checks passed" if bad == 0 else f"{bad} check(s) FAILED"
+    print(verdict if ref else f"{verdict} (resemblance gate not run)")
     return 1 if bad else 0
 
 

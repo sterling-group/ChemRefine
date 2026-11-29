@@ -116,11 +116,11 @@ def resolve_target(config: Config, key: str | int) -> StepConfig:
 
     **The one step lookup.** The CLI's targets, the agent tools' ``step`` arguments and
     the GUI behind them all resolve here, so one typo gets one refusal, and the refusal
-    lists what would have matched — spelled per caller, the copies drifted, and the
-    agent's answer was the one without the list. A :class:`~chemrefine.errors.ConfigError`
-    — exit 2, the documented "config invalid" code — because a target no step matches is
-    a mistake about the config's own vocabulary; as the base :class:`ChemRefineError` the
-    same typo exited 1 from the CLI and 2 from the agent tools.
+    lists what would have matched — spelled per caller, the copies would drift. A
+    :class:`~chemrefine.errors.ConfigError` — exit 2, the documented "config invalid" code
+    — because a target no step matches is a mistake about the config's own vocabulary; as
+    the base :class:`ChemRefineError` the same typo would exit 1 from the CLI and 2 from the
+    agent tools.
     """
     step = config.find_step(key)
     if step is None:
@@ -187,9 +187,9 @@ def _action_rerun_errors(config: Config, target: str | int | None) -> None:
 
     Later steps resume rather than cache-hit because the run halted at the target — that is
     what left the failures pending — so they have no cache to hit and never ran. Left
-    ``CACHE_ONLY`` they raise from :func:`chemrefine.step.run_step` for a cache that could not
-    exist, which failed the command after it had already repaired what it was pointed at, and
-    told the user to run ``resume`` when ``resume`` is what they had just run.
+    ``CACHE_ONLY`` they would raise from :func:`chemrefine.step.run_step` for a cache that
+    cannot exist, which would fail the command after it has repaired what it was pointed at,
+    and tell the user to run ``resume`` — the command they just ran.
     """
     target_step = _resolve_target_or_last(config, target)
     step_dir = config.step_dir(target_step).resolve()
@@ -294,7 +294,10 @@ def _action_rebuild_nms(config: Config, target: str | int | None) -> None:
     Round 1 is re-parsed and its displaced children are re-derived and read back from the
     ``attemptK/`` they ran in, so tuning what counts as *resolved* costs a re-read rather
     than a re-run. The frequencies are the expensive part of an NMS step and they are
-    already on disk; recomputing them is what ``rerun`` is for.
+    already on disk; recomputing them is what ``rerun`` is for. A child the re-read finds at
+    the target over a canonical output that is not its own is ledgered here, never
+    promoted (:func:`chemrefine.nms.rebuild_nms`): the run that follows displaces that
+    structure again and promotes a winner of its own.
 
     Aimed at the NMS step rather than the last one — see :func:`_nms_target`.
     """
@@ -334,7 +337,7 @@ def execute(
         # only inside it would leave a refused command having destroyed state on the
         # way to being refused — the tree must be exactly as found. And no mutation may
         # happen while a dead driver's jobs still write into the tree, which is what the
-        # fence is asking. (The invalidation touches only step.json, step.pkl and the
+        # fence is asking. (The invalidation touches only step.json, arrays.npz and the
         # manifest; the lease ledgers survive it, so the inner fence re-reads the same
         # evidence and finds it already swept.)
         pipeline.require_no_live_jobs(config)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -9,6 +10,7 @@ import numpy as np
 from chemrefine.engines.qiskit.integral_io import load_integrals
 from chemrefine.engines.qiskit.options import QiskitOptions
 from chemrefine.engines.qiskit.problem import PreparedProblem, prepare_problem
+from chemrefine.engines.qiskit.provenance import ScientificInput
 from chemrefine.errors import ConfigError
 from chemrefine.io import read_xyz_frames
 
@@ -25,7 +27,8 @@ def prepare_integral_job(
     source = options.integral_source
     if source is None:
         raise ConfigError("integral preparation requires integral_source")
-    data = load_integrals(Path(source.bundle_path), max_bytes=source.max_input_bytes)
+    bundle = ScientificInput.capture(Path(source.bundle_path), "quantum_bundle")
+    data = load_integrals(bundle.path, max_bytes=source.max_input_bytes)
     molecule = data.molecular_metadata
     if molecule is None or data.nuclear_repulsion_energy is None:
         raise ConfigError("molecular integral input requires molecular_metadata and nuclear energy")
@@ -45,4 +48,13 @@ def prepare_integral_job(
         or data.multiplicity != multiplicity
     ):
         raise ConfigError("integral bundle geometry, charge or multiplicity differs from the job")
-    return prepare_problem(data, active_space=options.active_space, freeze_core=options.freeze_core)
+    prepared = prepare_problem(
+        data, active_space=options.active_space, freeze_core=options.freeze_core
+    )
+    return replace(
+        prepared,
+        provenance={
+            **prepared.provenance,
+            "integral_bundle": bundle.identity(),
+        },
+    )

@@ -26,8 +26,9 @@ coordinates inline; those are the ones a person opens, and they are a
 few KB each.
 The cache is keyed at the grain the work has (:class:`StepKey`). Each
 parent structure's job carries a *row key* (:func:`row_key`): everything
-that reaches that job — engine, operation, the options as the engine's
-declared model reads them, the effective charge and multiplicity, the
+that decides what that job computes — engine, operation, the options as the
+engine's declared model reads them (less those that choose only where or how
+it runs), the effective charge and multiplicity, the
 template's and any named file's bytes — plus the parent's own content
 (:func:`structure_digest`: symbols, coordinates, energy). An NMS step
 adds a *resolution key* (:func:`resolution_keys`) that touches no row,
@@ -63,8 +64,6 @@ import hashlib
 import io
 import json
 import logging
-import os
-import tempfile
 import zipfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -78,6 +77,7 @@ from numpy.typing import NDArray
 from chemrefine import ids
 from chemrefine.config import STEP_OPTION_PATHS, StepConfig
 from chemrefine.errors import CacheError
+from chemrefine.io import remove_tree_file, write_tree_file
 from chemrefine.state import (
     FailureRecord,
     StepInputs,
@@ -100,9 +100,10 @@ RESULT_FORMAT_VERSION = "v1.0"
 
 The record body is :func:`structure_record` — the same schema the cache
 document's ``structures`` entries use — wrapped in a ``result_format``
-envelope. Bump when a key is renamed/removed or its semantics change;
-purely additive keys need no bump (:func:`structure_from_record` reads
-the optional ones with ``.get``)."""
+envelope. Bump when a key is added, renamed or removed, or its meaning
+changes. The cache document stores the same records and its reader
+requires every key, so such a change moves :data:`CACHE_FORMAT_VERSION`
+too."""
 
 logger = logging.getLogger(__name__)
 
@@ -122,9 +123,10 @@ class StepCache:
     name: str | None
     engine: str
     operation: str | None
+    """The operation the results were read as (:attr:`StepKey.operation`)."""
     parent_ids: tuple[str, ...]
     results: StepResults
-    on_failure: str = ""
+    on_failure: str
     """The ``on_failure`` policy the stored results were finalized under.
 
     The policy shapes what :func:`save` persists — ``stop`` and ``skip`` store the
@@ -133,9 +135,7 @@ class StepCache:
     :func:`chemrefine.step._policy_conflict` compares this against the current config; a
     step whose policy moved across that line re-attempts its ledgered failures and
     re-finalizes rather than serving the previous policy's survivor set as if it were its
-    own. ``""`` is a document written before this key existed and is treated as serving
-    any policy — an additive key read with ``.get``, so older caches and the recorded e2e
-    archives are not stranded (which is also why there is no format bump)."""
+    own."""
 
 
 # ---------------------------------------------------------------------------
@@ -153,10 +153,9 @@ def _fingerprint_sha1() -> hashlib._Hash:
     the only way to reach the flag is to hand it a constructor instead. This is that
     constructor.
 
-    The gap it closes was invisible to review for a mechanical reason worth recording:
-    ruff's ``S324`` matches ``hashlib.sha1(...)`` by name and does not match
-    ``file_digest(handle, "sha1")``, so the lint-visible sites acquired the flag and the two
-    streamed ones did not. Nothing chose that asymmetry.
+    No lint catches a streamed digest without the flag: ruff's ``S324`` matches
+    ``hashlib.sha1(...)`` by name and not ``file_digest(handle, "sha1")``, so every streamed
+    site takes this constructor.
     """
     return hashlib.sha1(usedforsecurity=False)
 
@@ -193,17 +192,22 @@ def template_digest(path: Path | None) -> str:
     engines: two of them hashing the same file to different keys is not a crash, it is a step
     that silently re-runs or silently does not.
 
-    **The one home for what an absent template means to a key**, and both absences mean the
+    **The one home for what an absent template means to a key**, and every absence means the
     same thing here. ``None`` is an engine that reads no template at all; a path that is not a
-    file is a template that was named and is missing. Neither can contribute bytes, so neither
-    contributes a digest — and for the second the ``""`` is load-bearing: it *changes* the
-    fingerprint, so the step misses its cache and re-runs, and the actionable error arrives
-    from :func:`chemrefine.ids.require_template` at the moment of rendering rather than from
-    the cache.
+    file, or one this account cannot read, is a template that was named and cannot be used.
+    None of them can contribute bytes, so none contributes a digest — and for the named ones
+    the ``""`` is load-bearing: it *changes* the fingerprint, so the step misses its cache and
+    re-runs, and the actionable error arrives from :func:`chemrefine.ids.require_template` at
+    the moment of rendering rather than from the cache, as it does for the operation the
+    template would infer (:func:`chemrefine.engines.api.resolve_operation`).
     """
-    if path is None or not path.is_file():
+    if path is None:
         return ""
-    return hashlib.sha1(path.read_bytes(), usedforsecurity=False).hexdigest()[:16]
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return ""
+    return hashlib.sha1(data, usedforsecurity=False).hexdigest()[:16]
 
 
 def option_file_digests(options: Mapping[str, Any] | None) -> dict[str, str]:
@@ -221,10 +225,10 @@ def option_file_digests(options: Mapping[str, Any] | None) -> dict[str, str]:
     loader resolves and :func:`chemrefine.step.derive_step_key` keys by basename; this is
     its third reader, and the three agree by construction. Guessed from the value instead
     — every string that happens to name an existing file — the digest pins the wrong
-    things: ``backend_python`` names an interpreter, so patching Python in place re-ran
-    every finished step of a workflow that had merely named it, and a value never meant
-    as a path resolved against the working directory, so a step keyed differently
-    depending on where the driver was launched from. A knob that names a file is declared
+    things: ``backend_python`` names an interpreter, so patching Python in place would
+    re-run every finished step of a workflow that merely names it, and a value never meant
+    as a path would resolve against the working directory, keying a step by where the
+    driver is launched from. A knob that names a file is declared
     in that list, and the declaration is what makes it one.
 
     A declared path whose file is missing or unreadable contributes **no entry at all**
@@ -254,8 +258,9 @@ def aux_file_digests(references: Mapping[str, Path]) -> dict[str, str]:
     :func:`option_file_digests`, with the latter's rationale applying verbatim: a
     template that quotes a docking guest or point-charge file makes every job's result
     depend on that file's bytes, while the template digest covers only the *path
-    string* — so editing the referenced file in place left every fingerprint standing
-    and ``resume`` served results computed from the old file. Which strings reference
+    string* — so without these digests, editing the referenced file in place would leave
+    every fingerprint standing and ``resume`` would serve results computed from the old
+    file. Which strings reference
     which files is the engine's reading, not this module's
     (:class:`chemrefine.engines.api.AuxFileConsuming`); this digests the enumeration it
     is handed, streamed like :func:`option_file_digests` and with its same escape — a
@@ -304,7 +309,8 @@ def row_key(
     """One structure's job identity — everything that determines *this row's* result.
 
     The fields are exactly the config surface that can reach a job plus its geometry:
-    the engine and operation select the code, the template digest is the input text,
+    the engine and the operation its outputs are read as select the code, the template
+    digest is the input text,
     ``charge``/``multiplicity`` are the **effective** (inheritance-resolved) physics
     inputs, ``engine_options`` is the options mapping *as the engine's own declared
     model reads it* (``{}`` for an engine that declares none — an undeclared key can
@@ -373,6 +379,12 @@ def resolution_keys(resolution: ResolutionSpec | None) -> tuple[str, str, str]:
     / ``seed``) changes the geometries themselves while the child ids stay the same,
     so the same attempt answers a question this configuration never asked — the one
     adoption ``rebuild-cache`` must refuse.
+
+    They are also recorded at different grains. The search half is stamped once on the
+    step's manifest (:class:`ManifestStamp`), because every attempt one submission makes is
+    displaced under one search. The criterion half is not: it belongs to each attempt's own
+    resolution, and :mod:`chemrefine.nms` writes it into that attempt's record as the winner
+    is named — one stamp for the whole step could not say which attempts it describes.
     """
     if resolution is None:
         return "", "", ""
@@ -391,12 +403,12 @@ def resolution_keys(resolution: ResolutionSpec | None) -> tuple[str, str, str]:
 
 def _cache_path(step_dir: Path) -> Path:
     """Return the ``step.json`` cache document path inside ``step_dir/_cache/``."""
-    return step_dir / "_cache" / "step.json"
+    return ids.cache_dir(step_dir) / "step.json"
 
 
 def _arrays_path(step_dir: Path) -> Path:
     """Return the ``arrays.npz`` coordinate sidecar path inside ``step_dir/_cache/``."""
-    return step_dir / "_cache" / "arrays.npz"
+    return ids.cache_dir(step_dir) / "arrays.npz"
 
 
 #: Record keys held in the ``arrays.npz`` sidecar rather than inline in ``step.json``.
@@ -539,11 +551,6 @@ def structure_record(s: Structure) -> dict[str, Any]:
     - ``frequencies`` — the whole mode table, same shape, same index space
     - ``resolved_from`` — the NMS child this structure's artifacts came from
 
-    ``resolved_from`` and ``frequencies`` are additive: :func:`structure_from_record` reads
-    them with ``.get``, so a record written before they existed loads as ``None`` and needs
-    no :data:`RESULT_FORMAT_VERSION` bump. A tree cached before ``frequencies`` existed
-    gains it by re-parsing its outputs — that is what ``rebuild-cache`` is for.
-
     Only symbols + positions of the ``Atoms`` are stored — that is all the
     pipeline ever reads back (and all that :func:`structure_digest` hashes).
     ``normal_modes`` is deliberately excluded: a transient displacement
@@ -602,13 +609,12 @@ def structure_from_record(d: dict[str, Any]) -> Structure:
         forces_ev_per_a=None if forces is None else np.asarray(forces, dtype=np.float64),
         converged=d["converged"],
         terminated_normally=d["terminated_normally"],
-        # Thermochemistry + the mode tables are additive — older caches lack these keys.
-        gibbs_hartree=d.get("gibbs_hartree"),
-        enthalpy_hartree=d.get("enthalpy_hartree"),
-        energy_zpe_hartree=d.get("energy_zpe_hartree"),
-        imaginary_freqs=_freq_from_record(d.get("imaginary_freqs")),
-        frequencies=_freq_from_record(d.get("frequencies")),
-        resolved_from=d.get("resolved_from"),
+        gibbs_hartree=d["gibbs_hartree"],
+        enthalpy_hartree=d["enthalpy_hartree"],
+        energy_zpe_hartree=d["energy_zpe_hartree"],
+        imaginary_freqs=_freq_from_record(d["imaginary_freqs"]),
+        frequencies=_freq_from_record(d["frequencies"]),
+        resolved_from=d["resolved_from"],
     )
 
 
@@ -616,7 +622,7 @@ def save_result_records(structures: Sequence[Structure], job_dir: Path, step: in
     """Write each structure's canonical ``*.result.json`` record into ``job_dir``.
 
     The engine-independent parsed-result artifact: whatever native output a
-    backend produced (ORCA ``.out``, a script footer JSON, …), the pipeline
+    backend produced (a program's output file, a script footer JSON, …), the pipeline
     drops the normalized :func:`structure_record` next to it after parsing.
     A derived artifact — inspection, tooling, and contract goldens read it;
     the pipeline itself never does (rebuilds re-parse the native output).
@@ -626,98 +632,9 @@ def save_result_records(structures: Sequence[Structure], job_dir: Path, step: in
         write_json(ids.result_record_path(job_dir, step, s.id), record)
 
 
-_PROC_STATUS = Path("/proc/self/status")
-"""Where Linux publishes this process's umask — see :func:`_umask`."""
-
-
-def _umask() -> int:
-    """This process's umask, read without writing it.
-
-    ``os.umask`` is the only POSIX way to *read* the umask and it reads by setting it,
-    which is process-global: between the clear and the restore, anything another thread
-    creates is made with no mask at all, so a ``mkdir`` lands 0777. That window is
-    reachable rather than theoretical — the GUI is served by waitress on four threads
-    whose handlers both write through here (``agent_tools.save_config``) and call
-    ``Path.mkdir`` (``/api/save``, ``/api/scaffold``, ``/api/template``, ``/api/run``).
-
-    ``umask(2)`` names the remedy itself: since Linux 4.7 the value is published in
-    ``/proc/self/status``, and reading it changes nothing. CPython was asked for a
-    thread-safe wrapper and declined (bpo-35275, wontfix — the POSIX API has none
-    either), so this is the documented answer rather than a workaround. The probe stays
-    as the fallback for a kernel that does not publish the field; there the window is
-    back, which is the narrower of the two evils.
-    """
-    try:
-        for line in _PROC_STATUS.read_text(encoding="utf-8").splitlines():
-            if line.startswith("Umask:"):
-                return int(line.split()[1], 8)
-    except (OSError, ValueError, IndexError):
-        pass
-    mask = os.umask(0)
-    os.umask(mask)
-    return mask
-
-
-def atomic_write(path: Path, data: bytes) -> None:
-    """Write ``data`` to ``path`` via a temp file + fsync + rename.
-
-    The ``fsync`` is what makes the atomicity survive more than a process death: a
-    rename is ordered against the data only once the data is on the device, so without
-    it a machine crash (not a kill) could leave the renamed file truncated or empty —
-    exactly the half-baked cache the temp-file dance exists to prevent.
-
-    Public, not underscored, because :func:`chemrefine.agent_tools.save_config` writes the
-    user's config through it: a write that must not be torn has to be able to reach the
-    writer that guarantees it, wherever the caller lives.
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp_", suffix=".part")
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            # ``mkstemp`` creates 0600 and the rename preserves it — right for a private temp
-            # file, wrong for the cache document it becomes. Left alone, every ``_cache/``
-            # file on a shared tree was owner-only: a colleague handed the outputs could read
-            # the ``.out`` files but not the cache, the manifest or the failure ledger beside
-            # them. Re-moded to what a plain ``open()`` would have given — 0666 honouring the
-            # umask. (The server *token* sidecar keeps mkstemp's 0600; there the restriction
-            # is the point.)
-            #
-            # Done through the open file rather than the bare descriptor, and inside the
-            # ``with`` rather than before it, because this is the one step here that can
-            # genuinely fail — shared filesystems and FUSE/CIFS mounts do refuse ``fchmod``.
-            # Ahead of the ``fdopen`` its failure stranded both halves: nothing owned the
-            # descriptor yet, so it leaked, and the ``finally`` had not been entered, so the
-            # ``.tmp_*.part`` stayed behind in the user's directory. One failed write in a
-            # long-lived driver is a nuisance; the GUI writes the user's config through here
-            # on four waitress threads, where it would have been one of each per attempt.
-            os.fchmod(fh.fileno(), 0o666 & ~_umask())
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-        Path(tmp).replace(path)
-    finally:
-        Path(tmp).unlink(missing_ok=True)
-
-
 #: ``json.dumps`` separators with no padding: ``{"a":1,"b":2}`` rather than ``{"a": 1, "b": 2}``.
 #: Only worth using where a document is machine-read and large — see :func:`write_json`.
 _COMPACT_SEPARATORS = (",", ":")
-
-
-def _write_cache_file(path: Path, data: bytes) -> None:
-    """:func:`atomic_write` for a ``_cache/`` document, with a failure named as the cache's.
-
-    ``atomic_write`` itself stays raw: the config writers (:func:`chemrefine.agent_tools.
-    save_config`, the GUI's save) call it for the user's own file and answer their own
-    error. Here the file is the cache's, and the docs promise "cache corrupt or unwritable"
-    the cache's exit code and the ``rebuild-cache`` advice — which the bare ``OSError`` from
-    a read-only ``_cache/`` (another account's tree, a full or read-only mount) never
-    reached: it escaped every handler as a traceback with exit 1.
-    """
-    try:
-        atomic_write(path, data)
-    except OSError as e:
-        raise CacheError(f"cannot write {path}: {e}") from e
 
 
 def write_json(path: Path, data: Any, *, indent: int | None = 2) -> None:
@@ -739,10 +656,17 @@ def write_json(path: Path, data: Any, *, indent: int | None = 2) -> None:
     parse boundary (:func:`chemrefine.engines._script.output._require_finite`) already
     refuses those values, so this is the assertion that it did — a ``ValueError`` here
     means something upstream let one through.
+
+    Replaced whole through :func:`chemrefine.io.write_tree_file`, so a refusal — a full
+    disk, a read-only ``_cache/`` — is :class:`~chemrefine.errors.OutputTreeError`, the
+    answer every file of the run's tree gives; :class:`CacheError` is this module's verdict
+    on what it reads, proves or stores.
     """
     separators = None if indent is not None else _COMPACT_SEPARATORS
-    _write_cache_file(
-        path, json.dumps(data, indent=indent, separators=separators, allow_nan=False).encode()
+    write_tree_file(
+        path,
+        json.dumps(data, indent=indent, separators=separators, allow_nan=False),
+        atomic=True,
     )
 
 
@@ -755,8 +679,9 @@ def _npz_bytes(arrays: _SidecarArrays) -> bytes:
     stable. Deflating float64 coordinates buys about 5% and costs roughly twenty times the
     encode; the point of this format is that writing it is a memcpy.
 
-    Going through bytes rather than writing the file directly is what lets it reuse
-    :func:`atomic_write`, so a killed run never leaves a half-written sidecar.
+    Going through bytes rather than writing the file directly is what lets it be replaced
+    whole (:func:`chemrefine.io.write_tree_file` with ``atomic=True``), so a killed run never
+    leaves a half-written sidecar.
     """
     buf = io.BytesIO()
     np.savez(buf, **arrays)
@@ -771,8 +696,6 @@ def _read_arrays(path: Path) -> Any:
     object array. The cache's promise that loading it can never run code from the file
     therefore holds for the ``.npz`` sidecar too, as a check rather than a convention.
     """
-    if not path.is_file():
-        raise CacheError(f"step cache at {path.parent} has no {path.name}; rebuild the step")
     try:
         # The handle is opened here rather than left to ``np.load``: handed a path, numpy
         # opens the file itself and hands it to the archive reader *after* releasing its
@@ -781,34 +704,45 @@ def _read_arrays(path: Path) -> Any:
         # the handle closes on every exit below.
         with path.open("rb") as handle, np.load(handle, allow_pickle=False) as loaded:
             return {key: loaded[key] for key in loaded.files}
+    except FileNotFoundError:
+        raise CacheError(
+            f"step cache at {path.parent} has no {path.name}; rebuild the step"
+        ) from None
     except (OSError, EOFError, ValueError, zipfile.BadZipFile) as e:
         # The net is the file's layers, not a list of the failures that have been seen. A
         # sidecar is a filesystem entry holding a ZIP container holding ``.npy`` members,
         # and each layer refuses in its own type: the filesystem in ``OSError`` (a
-        # directory, a mode-000 file); an empty file in ``EOFError`` (nothing to sniff);
-        # a torn archive or a member whose CRC no longer matches in ``BadZipFile``; a short
-        # or garbled member in ``ValueError``, which is also numpy's refusal of an object
-        # array. Named by layer the list can be checked complete — one test per layer holds
-        # it — where a list grown from surprises let a truncated ``rsync`` reach the user
-        # as a traceback with exit 1, in place of this error and its rebuild advice.
+        # directory, a mode-000 file, a ``_cache/`` this account cannot search — a file
+        # that is not there is the absence above); an empty file in ``EOFError`` (nothing
+        # to sniff); a torn archive or a member whose CRC no longer matches in
+        # ``BadZipFile``; a short or garbled member in ``ValueError``, which is also numpy's
+        # refusal of an object array. Named by layer the list can be checked complete — one
+        # test per layer holds it — where a list grown from surprises lets the next unlisted
+        # failure reach the user as a traceback with exit 1, in place of this error and its
+        # rebuild advice.
         raise CacheError(f"corrupt coordinate sidecar at {path}: {e}") from e
 
 
 def read_json(path: Path, default: Any, *, label: str) -> Any:
-    """Return the JSON parsed from ``path``, or ``default`` if it doesn't exist.
+    """Return the JSON parsed from ``path``, or ``default`` if there is no such file.
 
     Raises :class:`CacheError` (naming ``label``) if the file is present but cannot be
     read as JSON — malformed, not text, or not readable by this account — so callers
     treat a corrupt or unreadable sidecar as fatal rather than silently continuing from
     an empty state. Unreadable is in the net for the reason the lease and sidecar readers
-    give: ``is_file`` is true of a mode-000 document or another user's, and left to the
-    reader the ``PermissionError`` escaped every handler as a traceback with exit 1,
-    where the docs promise the cache's own code and the ``rebuild-cache`` advice.
+    give: a mode-000 document or another user's is there, and left to the reader the
+    ``PermissionError`` would escape every handler as a traceback with exit 1, where the
+    docs promise the cache's own code and say to restore access for an unreadable file.
+
+    Absence is the read's own ``FileNotFoundError``, never a question asked first: under a
+    ``_cache/`` this account cannot search, ``Path.is_file`` raises on one Python and
+    answers ``False`` on the next, where a ledger, a manifest or a resolution record would
+    read as never written.
     """
-    if not path.is_file():
-        return default
     try:
         return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return default
     except json.JSONDecodeError as e:
         raise CacheError(f"corrupt {label} at {path}: {e}") from e
     except (OSError, ValueError) as e:
@@ -827,13 +761,13 @@ def _require_finite_arrays(structure: Structure, step_dir: Path) -> None:
     ``allow_nan=False``, so a non-finite value in the *document* is refused — but the
     coordinates and forces are the one part of a record that never reaches it: they are moved
     out by :func:`_split_arrays` and written to the ``arrays.npz`` sidecar, which is a raw
-    buffer with no such check. So the very fields the document protects most carefully were
-    the only ones that could be stored unexamined.
+    buffer with no such check. Unchecked here, the very fields the document protects most
+    carefully would be the only ones stored unexamined.
 
-    What that cost is not a crash but a silence. A NaN geometry round-trips ``save`` → ``load``
-    intact, and :func:`structure_digest` hashes it to a perfectly stable key, so the step
-    validates, the fingerprint matches, and every later step is computed from coordinates
-    that are not numbers — with nothing anywhere reporting a problem.
+    What that would cost is not a crash but a silence. A NaN geometry round-trips
+    ``save`` → ``load`` intact, and :func:`structure_digest` hashes it to a perfectly stable
+    key, so the step validates, the fingerprint matches, and every later step is computed
+    from coordinates that are not numbers — with nothing anywhere reporting a problem.
 
     A backstop, and meant to stay one: the parse boundaries and
     :func:`chemrefine.pipeline._state_from_frames` refuse these values where a person can act
@@ -841,7 +775,7 @@ def _require_finite_arrays(structure: Structure, step_dir: Path) -> None:
     bypassed, which is why this raises rather than repairs.
 
     Forces are held to the same rule for the reason the parse boundary gives: a non-finite
-    force is what an ``mlip-train`` step would go on to fit.
+    force is what a downstream training step would go on to fit.
     """
     for field, array in (
         ("coordinates", structure.atoms.get_positions()),
@@ -888,7 +822,7 @@ def save(
         "step": step_cfg.step,
         "name": step_cfg.name,
         "engine": step_cfg.engine,
-        "operation": step_cfg.operation,
+        "operation": key.operation,
         # The policy these results were finalized under — see StepCache.on_failure.
         "on_failure": step_cfg.on_failure,
         "parent_ids": list(key.parent_ids),
@@ -903,7 +837,7 @@ def save(
     # `_cache/` atomic, and a step is re-saved whenever `resume` repairs one, which leaves the
     # previous document beside the new sidecar. `arrays_digest` is what makes the pair
     # provable rather than merely likely.
-    _write_cache_file(_arrays_path(step_dir), _npz_bytes(arrays))
+    write_tree_file(_arrays_path(step_dir), _npz_bytes(arrays), atomic=True)
     write_json(_cache_path(step_dir), document, indent=None)
     logger.info("saved step %d cache (fingerprint %s)", step_cfg.step, key.fingerprint)
 
@@ -911,16 +845,13 @@ def save(
 class ManifestStamp(TypedDict):
     """What a manifest records of the :class:`StepKey` it was written under.
 
-    A shape rather than four loose keywords because :func:`save_manifest` defaults every
-    stamp field to ``""`` — the *unprovable, adoptable* value — so a field forgotten at one
-    of its call sites is not an error but a manifest that reads as "never proven wrong"
-    and silently disarms the refusals built on it. Handed to ``save_manifest`` whole
-    (``**key.manifest_stamp()``), the only way to forget is to forget the whole stamp,
-    which is a row-less manifest and fails loud at the next resume.
+    The step's fingerprint, the search half of its NMS resolution's identity, and each
+    row's ``(row_key, parent_digest)``: what lets a later ``resume`` prove an output on
+    disk is the one this configuration would compute. :func:`save_manifest` takes it whole
+    and requires it, so no route can write a manifest that proves less than its key.
     """
 
     fingerprint: str
-    criterion_key: str
     search_key: str
     rows: dict[str, tuple[str, str]]
 
@@ -937,11 +868,11 @@ class StepKey:
 
     The identity is layered the way the domain is layered. ``row_keys`` (one per parent,
     aligned with ``parent_ids``/``parent_digests``) are the per-structure job identities
-    (:func:`row_key`); ``criterion_key``/``search_key`` are the NMS resolution's
-    identity, kept as two halves because they age differently on disk
-    (:func:`resolution_keys`, both ``""`` for a step that resolves nothing); and
-    ``fingerprint`` composes them with the step number — an exact hit means "the whole
-    step, bit for bit", while every finer question is asked of the rows.
+    (:func:`row_key`); ``search_key`` is the half of the NMS resolution's identity that
+    says how this configuration displaces a structure's children (:func:`resolution_keys`,
+    ``""`` for a step that resolves nothing); and ``fingerprint`` composes the rows and
+    the whole resolution with the step number — an exact hit means "the whole step, bit
+    for bit", while every finer question is asked of the rows.
 
     :meth:`of` is the one place the derivation happens. The effective charge and
     multiplicity, the engine's own reading of the options, and the resolution spec are
@@ -953,9 +884,12 @@ class StepKey:
     parent_ids: tuple[str, ...] = ()
     parent_digests: tuple[str, ...] = ()
     row_keys: tuple[str, ...] = ()
-    criterion_key: str = ""
     search_key: str = ""
     fingerprint: str = ""
+    operation: str | None = None
+    """The operation every row was keyed by — the one the step's outputs are read as. The
+    manifest and the cache document record it beside the key, so each says what the step
+    ran as, inferred or declared."""
 
     def manifest_rows(self) -> dict[str, tuple[str, str]]:
         """``id -> (row_key, parent_digest)`` — the per-row provenance a manifest stores."""
@@ -969,14 +903,13 @@ class StepKey:
     def manifest_stamp(self) -> ManifestStamp:
         """The key's projection onto a manifest: ``save_manifest(..., **key.manifest_stamp())``.
 
-        The step stamp (``fingerprint``), the two resolution halves and the row
+        The step stamp (``fingerprint``), the resolution's search half and the row
         provenance, in one shape, so the four routes that write a manifest cannot each
-        copy the quintet by hand and drift — :func:`save` already takes the key whole,
-        and this is the manifest's equivalent.
+        copy them by hand and drift — :func:`save` already takes the key whole, and this
+        is the manifest's equivalent.
         """
         return ManifestStamp(
             fingerprint=self.fingerprint,
-            criterion_key=self.criterion_key,
             search_key=self.search_key,
             rows=self.manifest_rows(),
         )
@@ -988,6 +921,7 @@ class StepKey:
         parents: Sequence[Structure],
         template: Path | None,
         *,
+        operation: str | None = None,
         charge: int = 0,
         multiplicity: int = 1,
         engine_options: Mapping[str, Any] | None = None,
@@ -997,6 +931,9 @@ class StepKey:
     ) -> StepKey:
         """Derive the key for ``step_cfg`` run over ``parents`` with ``template``.
 
+        ``operation`` is the one the engine reads the outputs as
+        (:func:`chemrefine.step.derive_step_key` resolves it), ``step_cfg.operation`` as
+        written when ``None``.
         ``charge``/``multiplicity`` are the **effective** values (the ones jobs render),
         not the per-step overrides — hashing the override let a workflow-level edit
         change every job's physics while every fingerprint stood still. Their defaults
@@ -1017,10 +954,11 @@ class StepKey:
         input_digs = aux_file_digests(input_files or {})
         parent_ids = tuple(s.id for s in parents)
         parent_digs = tuple(structure_digest(s) for s in parents)
+        keyed = operation if operation is not None else step_cfg.operation
         rows = tuple(
             row_key(
                 engine=step_cfg.engine,
-                operation=step_cfg.operation,
+                operation=keyed,
                 template_digest=template_dig,
                 charge=charge,
                 multiplicity=multiplicity,
@@ -1032,7 +970,7 @@ class StepKey:
             )
             for digest in parent_digs
         )
-        res_key, crit_key, search_key = resolution_keys(resolution)
+        res_key, _criterion_key, search_key = resolution_keys(resolution)
         step_fingerprint = _hash_payload(
             {
                 "format": CACHE_FORMAT_VERSION,
@@ -1045,9 +983,9 @@ class StepKey:
             parent_ids=parent_ids,
             parent_digests=parent_digs,
             row_keys=rows,
-            criterion_key=crit_key,
             search_key=search_key,
             fingerprint=step_fingerprint,
+            operation=keyed,
         )
 
 
@@ -1056,8 +994,7 @@ def load(step_dir: Path) -> StepCache | None:
 
     Raises :class:`CacheError` when the document exists but is malformed —
     bad JSON, missing fields, or a ``cache_format`` this version doesn't
-    read. A summary-only ``step.json`` sitting beside a ``step.pkl`` lands here too
-    (it has no ``structures``), forcing a clean rebuild rather than a wrong read.
+    read — forcing a clean rebuild rather than a wrong read.
     """
     path = _cache_path(step_dir)
     data = read_json(path, None, label="step cache")
@@ -1070,9 +1007,8 @@ def load(step_dir: Path) -> StepCache | None:
                 f"expected {CACHE_FORMAT_VERSION}"
             )
         records = data["structures"]
-        # Arrays come from the sidecar or not at all. A document written before the split
-        # still carries them inline, and quietly reading those would be the one way to load
-        # a cache half in each format — so the absent sidecar is an error, not a fallback.
+        # Arrays come from the sidecar or not at all: the document holds none, so an absent
+        # sidecar is an error, not a fallback.
         arrays = _read_arrays(_arrays_path(step_dir))
         _require_paired(arrays, data, path)
         _join_arrays(records, arrays)
@@ -1086,7 +1022,7 @@ def load(step_dir: Path) -> StepCache | None:
             operation=data["operation"],
             parent_ids=tuple(data["parent_ids"]),
             results=StepResults(structures=tuple(structure_from_record(d) for d in records)),
-            on_failure=data.get("on_failure", ""),
+            on_failure=data["on_failure"],
         )
     except (KeyError, TypeError, ValueError) as e:
         raise CacheError(f"stale or corrupt cache at {path}: {e!r}") from e
@@ -1118,9 +1054,9 @@ def has_results(step_dir: Path) -> bool:
 
     The document, not the directory: ``_cache/`` also holds the manifest, the failure
     ledger and the lease ledger, and it outlives :func:`discard_step`. A status read that
-    probed the directory reported a step ``rerun`` had just discarded as cached, and the
-    GUI drew the tick. Existence only — validity against a key is :func:`load_if_valid`'s
-    question, and it needs the key.
+    probed the directory would report a step ``rerun`` has just discarded as cached, and
+    the GUI would draw the tick. Existence only — validity against a key is
+    :func:`load_if_valid`'s question, and it needs the key.
     """
     return _cache_path(step_dir).is_file()
 
@@ -1132,11 +1068,12 @@ def invalidate(step_dir: Path) -> None:
     outputs on disk after the results document is gone. Callers that mean "redo this step
     from scratch" want :func:`discard_step` instead.
 
-    Also removes any ``step.pkl`` in the cache directory, so re-running over an old output
-    tree leaves no stale binary around.
+    The results are the pair :func:`save` writes, the document and its arrays sidecar. The
+    document goes first: a crash between the two leaves a sidecar with no document, which
+    :func:`load` reads as nothing cached.
     """
-    _cache_path(step_dir).unlink(missing_ok=True)
-    (step_dir / "_cache" / "step.pkl").unlink(missing_ok=True)
+    remove_tree_file(_cache_path(step_dir))
+    remove_tree_file(_arrays_path(step_dir))
 
 
 def discard_step(step_dir: Path) -> None:
@@ -1152,7 +1089,7 @@ def discard_step(step_dir: Path) -> None:
     re-parse the very outputs it was asked to discard instead of resubmitting them.
     """
     invalidate(step_dir)
-    manifest_path(step_dir).unlink(missing_ok=True)
+    remove_tree_file(manifest_path(step_dir))
 
 
 # ---------------------------------------------------------------------------
@@ -1162,7 +1099,7 @@ def discard_step(step_dir: Path) -> None:
 
 def manifest_path(step_dir: Path) -> Path:
     """Return the manifest file path for ``step_dir``."""
-    return step_dir / "_cache" / "manifest.json"
+    return ids.cache_dir(step_dir) / "manifest.json"
 
 
 def save_manifest(
@@ -1171,10 +1108,7 @@ def save_manifest(
     *,
     operation: str | None,
     engine: str,
-    fingerprint: str = "",
-    criterion_key: str = "",
-    search_key: str = "",
-    rows: Mapping[str, tuple[str, str]] | None = None,
+    stamp: ManifestStamp,
 ) -> Path:
     """Persist ``inputs`` plus step metadata to ``manifest.json``; return the path.
 
@@ -1182,32 +1116,31 @@ def save_manifest(
     is what ``rerun`` / recovery rehydrates via :func:`load_manifest` after a
     restart. Written atomically, like the cache document.
 
-    The stamp — ``fingerprint``, the two resolution halves and ``rows`` — arrives whole
-    as :meth:`StepKey.manifest_stamp` from every route that has a key. ``fingerprint``
-    is the step key :func:`save` would store, written **before** the jobs go out;
-    ``rows`` (``id -> (row_key, parent_digest)``) is the same provenance at row grain;
-    ``criterion_key``/``search_key`` are the two halves of the NMS resolution's identity
-    (:func:`resolution_keys`), stamped separately because ``resume`` and
-    ``rebuild-cache`` each ask a different half — the composed key would answer
-    neither. Together they are what lets a later ``resume`` prove, structure by
-    structure, that an output on disk is the one this configuration would compute —
-    the manifest with row provenance *is* the current-format marker
-    (:func:`load_manifest_provenance`); one without is adoptable only by the explicit
-    ``rebuild-cache``, never silently. The ``""`` defaults exist for exactly that
-    manifest: the hand-written v1 adoption record, which has no key to stamp.
+    ``stamp`` is :meth:`StepKey.manifest_stamp`. Its ``fingerprint`` is the step key
+    :func:`save` would store, written **before** the jobs go out; ``rows``
+    (``id -> (row_key, parent_digest)``) is the same provenance at row grain;
+    ``search_key`` is the search half of the NMS resolution's identity
+    (:func:`resolution_keys`), stamped apart from the fingerprint because
+    ``rebuild-cache`` asks that half alone — the composed key would not answer it.
+    Together they are what lets a later ``resume`` prove, structure by
+    structure, that an output on disk is the one this configuration would compute — and,
+    for an artifact step, whose one job is no structure and so carries no row key, by the
+    step stamp that its product is. The manifest with provenance at its step's grain
+    *is* the current-format marker (:func:`load_manifest_provenance`). A hand-written v1
+    adoption manifest carries none, and is adoptable only by the explicit
+    ``rebuild-cache``, never silently.
     """
     path = manifest_path(step_dir)
-    provenance = rows or {}
+    provenance = stamp["rows"]
     data = {
         "operation": operation,
         "engine": engine,
-        "fingerprint": fingerprint,
-        "criterion_key": criterion_key,
-        "search_key": search_key,
+        "fingerprint": stamp["fingerprint"],
+        "search_key": stamp["search_key"],
         "files": [
             {
-                "input": _manifest_path_text(inp, step_dir),
-                "output": _manifest_path_text(out, step_dir),
+                "input": ids.step_relative(inp, step_dir),
+                "output": ids.step_relative(out, step_dir),
                 "id": sid,
                 **(
                     {"row_key": provenance[sid][0], "parent_digest": provenance[sid][1]}
@@ -1222,41 +1155,25 @@ def save_manifest(
     return path
 
 
-def _manifest_path_text(path: Path, step_dir: Path) -> str:
-    """How a manifest spells a file: relative to the step directory when it lives there.
-
-    Everything else about a tree is addressed relatively — ``Config.step_dir`` derives from
-    ``output_dir``, which resolves against the config file's own directory, and no key holds
-    a path — so a tree copied or moved keeps working everywhere. The manifest was the one
-    exception: spelled absolute, it named the machine the step ran on, and ``rebuild-cache``
-    and a ledgered ``rerun`` on the copy read paths that were not there. Every shipped engine
-    writes its jobs under the step directory, so the relative spelling is the normal one;
-    a file elsewhere stays absolute, and :func:`load_manifest` reads both.
-    """
-    return str(path.relative_to(step_dir)) if path.is_relative_to(step_dir) else str(path)
-
-
 @dataclass(frozen=True)
 class ManifestProvenance:
     """The provable half of a manifest: the step stamp and each row's job identity.
 
     ``rows`` is ``id -> (row_key, parent_digest)`` for exactly the rows that carry
-    provenance; empty means the manifest predates the current rules (a pre-release tree,
-    or a hand-written v1 adoption manifest) and is *unprovable* — never proven wrong,
-    never proven right. Absence of proof routes to the explicit ``rebuild-cache``.
+    provenance; empty means none does — a hand-written v1 adoption manifest, or an
+    artifact step's, whose one product ``fingerprint`` proves instead. A manifest with no
+    provenance at its step's grain is *unprovable*: never proven wrong, never proven
+    right. Absence of proof routes to the explicit ``rebuild-cache``.
     """
 
     fingerprint: str
-    criterion_key: str
-    """The criterion half of the resolution the rows were resolved under — what decides
-    whether a passthrough's ``resolved_from`` label may be worn on *resume*, which fans
-    out fresh children (an attempt on disk predates its submission)."""
     search_key: str
-    """The search half — what decides whether the ``attemptK/`` children themselves may
-    be re-read at all: a search retune changes the displaced geometries under unchanged
-    child ids, so an attempt from another search key answers a different question.
-    ``""`` for a manifest written before this key existed — unprovable, adoptable only
-    by the explicit ``rebuild-cache``, the row doctrine."""
+    """The search half of the resolution's identity — what decides whether the
+    ``attemptK/`` children may be re-read at all: a search retune changes the displaced
+    geometries under unchanged child ids, so an attempt from another search key answers a
+    different question.
+    ``""`` when the step resolves nothing, and in a hand-written v1 adoption manifest —
+    unprovable, adoptable only by the explicit ``rebuild-cache``, the row doctrine."""
     rows: dict[str, tuple[str, str]]
 
 
@@ -1264,9 +1181,8 @@ class ManifestProvenance:
 class _ManifestRecord:
     """One ``files`` record of a manifest, shape-checked: the job triple and its provenance.
 
-    ``row_key`` is ``None`` for a record written without provenance — a pre-provenance
-    tree, or a hand-written v1 adoption manifest — which is a legal record, not a broken
-    one.
+    ``row_key`` is ``None`` for a record written without provenance — a hand-written v1
+    adoption manifest's — which is a legal record, not a broken one.
     """
 
     input: Path
@@ -1281,7 +1197,6 @@ class _Manifest:
     """A manifest document as read from disk: the step stamp and every record."""
 
     fingerprint: str
-    criterion_key: str
     search_key: str
     records: tuple[_ManifestRecord, ...]
 
@@ -1291,19 +1206,17 @@ def _read_manifest(step_dir: Path) -> _Manifest | None:
 
     **The one reader of the record shape.** :func:`load_manifest` projects the job
     triples out of this reading and :func:`load_manifest_provenance` the stamp and the
-    provenanced rows, so the two cannot disagree about what a broken manifest is. Each
-    walked ``files`` on its own, each behind its own net, and the nets drifted: a record
-    without an ``id`` was the cache's error to one and a bare ``KeyError`` to the other,
-    and a document that was no object at all was corrupt to one and *unprovenanced* to
-    the other — advice that routed to ``rebuild-cache``, which reads the same file
-    through the first reader and refuses it.
+    provenanced rows, so the two cannot disagree about what a broken manifest is: a record
+    without an ``id``, or a document that is no object at all, is the same
+    :class:`CacheError` to both, and neither routes to a ``rebuild-cache`` that would
+    refuse the same file.
 
     A document of the wrong shape is the :class:`CacheError` every ``_cache/`` reader
     raises — exit 7 with the cache's own advice, never a traceback. A relative entry is
     anchored to ``step_dir`` (the spelling :func:`save_manifest` writes, which is what
-    lets a moved tree find its own outputs); an absolute one is taken verbatim, so every
-    manifest written before that spelling, and every hand-written v1 adoption manifest,
-    reads exactly as it did. ``Path.is_absolute`` tells the two apart without ambiguity.
+    lets a moved tree find its own outputs); an absolute one — a hand-written v1 adoption
+    manifest may give one — is taken verbatim. ``Path.is_absolute`` tells the two apart
+    without ambiguity.
     """
     path = manifest_path(step_dir)
     data = read_json(path, None, label="manifest")
@@ -1326,7 +1239,6 @@ def _read_manifest(step_dir: Path) -> _Manifest | None:
         raise CacheError(f"corrupt manifest at {path}: {e}") from e
     return _Manifest(
         fingerprint=str(data.get("fingerprint", "")),
-        criterion_key=str(data.get("criterion_key", "")),
         search_key=str(data.get("search_key", "")),
         records=records,
     )
@@ -1336,17 +1248,18 @@ def load_manifest_provenance(step_dir: Path) -> ManifestProvenance:
     """The provenance recorded alongside a step's manifest; all-empty when there is none.
 
     Read separately from :func:`load_manifest` so callers that want only the file layout
-    are untouched. All-empty covers a missing manifest and one written before these keys
-    existed alike — neither can equal a real stamp, so every reader falls back to the
-    route that recomputes. A manifest of the wrong shape is :func:`_read_manifest`'s
-    :class:`CacheError` — the same one :func:`load_manifest` raises over the same file.
+    are untouched. All-empty covers a missing manifest and a hand-written v1 adoption
+    manifest alike — neither can equal a real stamp, so no reader adopts on it: a resume
+    runs a step that has no manifest and refuses by name one whose manifest names jobs
+    and proves nothing, and only ``rebuild-cache`` adopts that on the caller's word. A
+    manifest of the wrong shape is :func:`_read_manifest`'s :class:`CacheError` — the same
+    one :func:`load_manifest` raises over the same file.
     """
     manifest = _read_manifest(step_dir)
     if manifest is None:
-        return ManifestProvenance(fingerprint="", criterion_key="", search_key="", rows={})
+        return ManifestProvenance(fingerprint="", search_key="", rows={})
     return ManifestProvenance(
         fingerprint=manifest.fingerprint,
-        criterion_key=manifest.criterion_key,
         search_key=manifest.search_key,
         rows={
             rec.id: (rec.row_key, rec.parent_digest)
@@ -1383,7 +1296,7 @@ def _anchor(text: str, step_dir: Path) -> Path:
 
 def failed_jobs_path(step_dir: Path) -> Path:
     """Return the failed-jobs ledger path for ``step_dir``."""
-    return step_dir / "_cache" / "failed_jobs.json"
+    return ids.cache_dir(step_dir) / "failed_jobs.json"
 
 
 def save_failure_records(step_dir: Path, failed: Sequence[FailureRecord]) -> None:
@@ -1416,4 +1329,4 @@ def load_failure_records(step_dir: Path) -> list[FailureRecord]:
 
 def clear_failed_jobs(step_dir: Path) -> None:
     """Delete the failed-jobs ledger. No-op if absent."""
-    failed_jobs_path(step_dir).unlink(missing_ok=True)
+    remove_tree_file(failed_jobs_path(step_dir))

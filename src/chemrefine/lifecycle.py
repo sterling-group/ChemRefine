@@ -18,8 +18,9 @@ The phases:
   work: a re-run, or a :class:`ChildRound` (NMS round 2), starts as soon as the job that
   earned it frees a slot rather than after the batch drains.
 * :func:`run_child_rounds` — the same queue for a caller whose parents finished elsewhere.
-* :func:`apply_failure_policy` — ``stop | skip | best``, and the ledger that records it.
-* :func:`finalize` — the two of those a step always ends with, in the right order.
+* :func:`apply_failure_policy` — ``stop | skip | best``: what the policy keeps.
+* :func:`finalize` — the tail every step ends with: the policy, the parents' order, the cache
+  write, and the failure ledger on both sides of it.
 
 It does **not** own the order of a whole step. :mod:`chemrefine.step` interleaves phases with
 work of its own — the manifest is written between ``prepare`` and ``submit``, so an interrupted
@@ -29,15 +30,21 @@ run leaves proof of what its outputs were computed for — and that composition 
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
-from chemrefine import __version__, attempts, cache
+from chemrefine import __version__, attempts, cache, ids, io, job_log
 from chemrefine.config import StepConfig
 from chemrefine.engines.api import CalculationEngine, OutputValidating, StreamingSubmit, sweep
-from chemrefine.errors import ChemRefineError, OutputParseError, OutputTerminationError
+from chemrefine.errors import (
+    CacheError,
+    ChemRefineError,
+    OutputParseError,
+    OutputTerminationError,
+)
 from chemrefine.state import (
     Failure,
     FailureKind,
@@ -54,10 +61,12 @@ logger = logging.getLogger(__name__)
 
 
 def succeeded(s: Structure) -> bool:
-    """A parsed structure failed only when an engine success flag is explicitly False.
+    """A parsed structure failed only when a success flag is explicitly False.
 
-    ``None`` (engine doesn't report it) is treated as 'not a failure signal', so
-    backends that don't set termination/convergence flags are never gated.
+    ``None`` (the engine doesn't report it) is no failure signal here, so an engine that
+    sets no convergence flag is never gated on one. A termination flag an engine leaves
+    unset is filled in from the job's own account before this is asked, where the job
+    left one (:func:`_held_to_exit_status`).
     """
     return s.terminated_normally is not False and s.converged is not False
 
@@ -81,8 +90,8 @@ def _parse_job(
 ) -> tuple[list[Structure], Failure | None]:
     """Parse one job: the structures it produced, and its failure if it has one.
 
-    A job is a *failure* when its output is missing, unparseable, or parses to a structure
-    the engine marks unconverged / not-terminated. A fan-out job (a GOAT ensemble, a PES
+    A job is a *failure* when its output is missing, unreadable, unparseable, or parses to a
+    structure the engine marks unconverged / not-terminated. A fan-out job (a GOAT ensemble, a PES
     scan) yields several structures and at most one failure, described by the best geometry
     among the bad frames — the reason has to describe the geometry carried forward, because
     :func:`retry_unconverged` routes on it.
@@ -91,9 +100,19 @@ def _parse_job(
     :attr:`~chemrefine.state.FailureKind.NOT_TERMINATED_NORMALLY` rather than ``UNPARSEABLE``: both
     describe an unusable output, but only one of them points at the job. A ledger full of
     "unparseable" sends a reader to the parser for what is a cluster or input problem.
+
+    *Missing* is the filesystem's own "no such file" (:func:`chemrefine.io.absent`). An
+    output that is there, or cannot be ruled out, and that the filesystem will not let this
+    account read is :attr:`~chemrefine.state.FailureKind.UNREADABLE`. An engine's parse reads
+    the job's files and nothing else, so an ``OSError`` out of it is the refusal of one of
+    them — the output, a sidecar beside it — and it is filed here, once for every engine,
+    under the file the filesystem named (:func:`_refused_file`).
+
+    A structure its engine finds nothing wrong with is still held to its job's own account
+    wherever the engine could not say how the program ended (:func:`_held_to_exit_status`).
     """
     _inp, out, sid = triple
-    if not out.is_file():
+    if io.absent(out):
         return [], Failure(sid, FailureKind.MISSING_OUTPUT, None)
     try:
         inputs = StepInputs(files=(triple,))
@@ -104,11 +123,100 @@ def _parse_job(
         return [], Failure(sid, FailureKind.NOT_TERMINATED_NORMALLY, None, detail=str(e))
     except OutputParseError as e:
         return [], Failure(sid, FailureKind.UNPARSEABLE, None, detail=str(e))
+    except FileNotFoundError:
+        # Gone since the question above, or a file the parse reads beside the output.
+        return [], Failure(sid, FailureKind.MISSING_OUTPUT, None)
+    except OSError as e:
+        if e.errno is None:
+            # No refusal of the filesystem's: a decoder's own error, which is the engine's
+            # to raise as OutputParseError and no reason to leave the job unrun.
+            raise
+        detail = _refused_file(e, out, ctx.step_dir)
+        return [], Failure(sid, FailureKind.UNREADABLE, None, detail=detail)
+    parsed, died = _held_to_exit_status(parsed, triple, ctx)
     bad = [s for s in parsed if not succeeded(s)]
     if not bad:
         return parsed, None
     best = min(bad, key=lambda s: (s.energy_hartree is None, s.energy_hartree or 0.0))
-    return parsed, Failure(sid, failure_kind(best), best)
+    kind = failure_kind(best)
+    # The job's account is the reason of a structure it failed, not of one that did not
+    # converge beside it.
+    detail = died if kind is FailureKind.NOT_TERMINATED_NORMALLY else ""
+    return parsed, Failure(sid, kind, best, detail=detail)
+
+
+def _held_to_exit_status(
+    parsed: list[Structure], triple: JobTriple, ctx: StepContext
+) -> tuple[list[Structure], str]:
+    """A job's structures with its own account standing in for a verdict its engine lacks.
+
+    ``terminated_normally`` is an engine's reading of how the program ended, and ``None``
+    is an engine that could not say: its program prints no closing line, or nothing reads
+    one. :func:`succeeded` takes ``None`` for no complaint, so a program that died after
+    printing an energy and a geometry would be cached, ranked and handed to the next step.
+    The job gave an account all the same, in its runlog: its script records the run
+    block's status in a footer (:func:`chemrefine.job_log.read_footer`), the record an
+    artifact step is judged by too. Two things in it answer for the engine:
+
+    * a footer with a non-zero ``exit_code`` — the run block failed, or was stopped;
+    * a run that started and left no footer (:func:`chemrefine.job_log.cut_short`) — the
+      job was killed outright, or stopped and cut down before its handler finished.
+
+    Either way every structure in question is one whose program did not terminate
+    normally, and the second value returned is the reason: the runlog, relative to the
+    directory the job's context names (:func:`chemrefine.ids.step_relative`), and what it
+    shows. Otherwise the structures come back as they are, with no reason.
+
+    **The structures in question are the ones the engine left undecided and found nothing
+    wrong with**, each on its own. An engine that read the program's own ending has the
+    better evidence, and a structure its engine already faults keeps the kind the engine
+    gave it, which is what routes a convergence failure to its retry. A job that has none
+    in question is not asked for its account at all.
+
+    A runlog that records no run is no account, never a failure: a tree copied without
+    its runlogs must still rebuild. And an exit status of zero vouches for nothing by
+    itself — a launcher can return it for a program that died — so this narrows what
+    passes and replaces no engine's own reading of its output. A status that is not zero
+    is taken at its word, which is the other reason an engine reads the ending itself: a
+    launcher that returns one for a run that ended well fails every structure its engine
+    leaves undecided.
+
+    The runlog is the one beside the output, named after the input
+    (:func:`chemrefine.job_log.runlog_path`). It is the account of the calculation at that
+    path because the two travel together: a superseded attempt is archived whole and a
+    promoted child's files are copied up whole (:mod:`chemrefine.attempts`).
+    """
+
+    def in_question(s: Structure) -> bool:
+        return s.terminated_normally is None and succeeded(s)
+
+    if not any(in_question(s) for s in parsed):
+        return parsed, ""
+    inp, out, _sid = triple
+    runlog = job_log.runlog_path(out.parent, inp.stem)
+    footer = job_log.read_footer(runlog)
+    if footer is None:
+        if not job_log.cut_short(runlog):
+            return parsed, ""
+        shows = "records a run that left no footer"
+    elif footer.exit_code == 0:
+        return parsed, ""
+    else:
+        shows = f"ends with exit_code={footer.exit_code}"
+    held = [replace(s, terminated_normally=False) if in_question(s) else s for s in parsed]
+    return held, f"{ids.step_relative(runlog, ctx.step_dir)} {shows}"
+
+
+def _refused_file(error: OSError, out: Path, step_dir: Path) -> str:
+    """Which of a job's files the filesystem would not let the parse read, and why.
+
+    The file the error names, the job's output when it names none, spelled relative to the
+    step (:func:`chemrefine.ids.step_relative`) so the reason still points at the file once
+    the tree is copied or moved, then the system's own reason.
+    """
+    named = error.filename
+    refused = Path(os.fsdecode(named)) if isinstance(named, (str, bytes, os.PathLike)) else out
+    return f"{ids.step_relative(refused, step_dir)}: {error.strerror or error}"
 
 
 def parse_with_failures(
@@ -160,6 +268,18 @@ def submit_and_parse(
     return parse_and_record(engine, inputs, run_ctx)
 
 
+_NOT_RESUBMITTED = frozenset({FailureKind.NOT_CONVERGED, FailureKind.UNREADABLE})
+"""The failures :func:`resubmit_unusable` spends no job on: each has a remedy a re-run is not.
+
+A structure that did not converge restarts from the geometry it reached
+(:func:`retry_unconverged`); resubmitting the identical input would only fail the same way.
+An output this account cannot read may hold a whole calculation, and what restores it is
+access to the file — archiving it and running the job again would spend the job's cost on a
+permission. It stays a failure for the step's ``on_failure`` policy, and the next parse
+reads it.
+"""
+
+
 def resubmit_unusable(
     engine: CalculationEngine,
     ctx: StepContext,
@@ -175,16 +295,19 @@ def resubmit_unusable(
     actually re-run are parsed a second time.
 
     *Unusable* means the job did not leave a result this step can stand behind: no output at
-    all, an output that will not parse, or one whose engine says it did not terminate
-    normally. A structure that merely failed to **converge** is excluded and left to
-    :func:`retry_unconverged`, which restarts it from the geometry it did reach —
-    resubmitting the identical input would only fail the same way.
+    all, an output that will not parse, or one whose program did not terminate normally —
+    by its engine's reading of the output, or by the job's own account. Two failures are
+    excluded (:data:`_NOT_RESUBMITTED`), each because a re-run is not its remedy: a
+    structure that merely failed to **converge** is left to :func:`retry_unconverged`, and
+    an output this account **cannot read** is left a failure for the step's ``on_failure``
+    policy.
 
     Judging by what parsed rather than by which files exist is what closes the window every
     re-run opens: preparing one archives the previous attempt and writes a fresh input, so a
     run killed in between leaves an output that is present but truncated.
-    A caller that asked ``out.is_file()`` would call that finished and hand the structure to
-    the failure policy with an unused attempt and a good geometry sitting in ``attemptK/``.
+    A caller that asked only whether the output is there would call that finished and hand
+    the structure to the failure policy with an unused attempt and a good geometry sitting in
+    ``attemptK/``.
 
     Prior artifacts are archived into ``attemptK/`` and inputs are **regenerated** rather than
     reused: archiving is what stops a job that dies without producing output from re-reading
@@ -208,7 +331,7 @@ def resubmit_unusable(
     ledger.absorb_all(engine, ctx, inputs)
     _successes, failures = ledger.emit()
 
-    unusable = {f.sid for f in failures if f.kind is not FailureKind.NOT_CONVERGED} | condemned
+    unusable = {f.sid for f in failures if f.kind not in _NOT_RESUBMITTED} | condemned
     seeds = tuple(s for s in ctx.prev_state.structures if s.id in unusable)
     if not seeds:
         return ledger.emit()
@@ -237,7 +360,7 @@ def retryable_best(failure: Failure) -> Structure | None:
     and a convergence failure with no geometry to restart from has nothing to offer either.
 
     Both retry paths ask this and only this. How a retry is then *scheduled* differs between
-    them for a real reason — :func:`rerun_from_best` submits a whole batch and parses it
+    them for a real reason — :func:`retry_unconverged` submits a whole batch and parses it
     against one combined ``prev_state``, while :class:`_QueueSink` handles one job at a time
     and carries each structure separately — so that part is deliberately not shared.
     """
@@ -742,11 +865,11 @@ def _drain(
 ) -> None:
     """Submit a batch, block, hand every job to ``sink``; repeat for the follow-ups.
 
-    ``submit`` is called before the emptiness test rather than gated on it. ``mlip-train``
-    prepares no files at all and does its entire job inside ``submit`` — a loop that skipped
-    an empty batch would skip the training, with no jobs and no error to show for it. Nothing
-    else changes for it: the sweep is empty, and the step yields no structures exactly as it
-    does today.
+    ``submit`` is called before the emptiness test rather than gated on it. An artifact step
+    can prepare no per-structure files and do its whole job inside ``submit`` — a loop that
+    skipped an empty batch would skip that job, with nothing run and no error to show for
+    it. Nothing else changes for it: the sweep is empty, and the step yields no structures
+    exactly as it does today.
 
     Follow-up batches are submitted with the step context. Submission does not read
     ``prev_state`` — the context that matters for a re-run is the one it is *parsed* with,
@@ -766,24 +889,26 @@ def apply_failure_policy(
     failures: list[Failure],
     ctx: StepContext,
     step_cfg: StepConfig,
-) -> StepResults:
-    """Record failures to the ledger and resolve them per ``step_cfg.on_failure``.
+) -> tuple[Structure, ...]:
+    """Resolve a step's failures per ``step_cfg.on_failure``: what the policy keeps.
 
-    The ``failed_jobs.json`` ledger is **always** written for any failures (so
-    they're visible regardless of policy) and cleared on a clean step. ``skip``
-    drops the failures and keeps the successes; ``best`` keeps every
+    ``skip`` drops the failures and keeps the successes; ``best`` keeps every
     structure, backfilling a failure with the best geometry obtained for it
     (else its submitted input, as a geometry alone — :func:`_backfill_for`);
     ``stop`` (the default) keeps the successes too but the run is
     halted by :func:`chemrefine.step.halt_if_pending` (from the pipeline)
     *after* the cache is written (so ``resume`` / ``rerun-errors`` re-attempt
     only those failed jobs).
+
+    The ``failed_jobs.json`` ledger is :func:`finalize`'s to write, on both sides of the
+    cache; nothing is read or written here.
+
+    Returns what the policy keeps, in the order it met them; :func:`finalize` puts that
+    in the parents' order before it is stored.
     """
     if not failures:
-        cache.clear_failed_jobs(ctx.step_dir)
-        return StepResults(structures=tuple(successes))
+        return tuple(successes)
 
-    cache.save_failure_records(ctx.step_dir, [FailureRecord.of(f) for f in failures])
     for f in failures:
         logger.debug("step %d: structure %s failed — %s", step_cfg.step, f.sid, f.reason)
     logger.warning(
@@ -809,11 +934,11 @@ def apply_failure_policy(
             backfilled = [
                 fallback for f in failures if (fallback := _backfill_for(f, prev_by_id)) is not None
             ]
-            return StepResults(structures=(*successes, *backfilled))
+            return (*successes, *backfilled)
         case "skip" | "stop":
             # `stop` keeps the successes too; the run is halted afterwards by
             # `chemrefine.step.halt_if_pending`, once this cache is written.
-            return StepResults(structures=tuple(successes))
+            return tuple(successes)
 
 
 def _backfill_for(failure: Failure, prev_by_id: dict[str, Structure]) -> Structure | None:
@@ -821,49 +946,45 @@ def _backfill_for(failure: Failure, prev_by_id: dict[str, Structure]) -> Structu
 
     The input is carried as a **geometry with its lineage and nothing else**. The
     structure the step was given is the previous step's result, energies and
-    thermochemistry included — and a backfill that kept them handed this step a number
-    it never computed: the previous level of theory's energy, ranked by this step's
-    filter against this step's energies and printed in ``steps.csv`` under this step.
-    The docs describe the backfill as "the input it was submitted with", and a submitted
-    input is a geometry; every field that only a calculation of *this* step could have
-    filled is left unfilled, exactly as a step-1 seed arrives. The best geometry obtained
-    is different: it was parsed from this step's own output and its values are this
-    step's.
+    thermochemistry included — and a backfill that kept them would hand this step a
+    number it never computed: the previous level of theory's energy, ranked by this
+    step's filter against this step's energies and printed in ``steps.csv`` under this
+    step. The docs describe the backfill as "the input it was submitted with", and a
+    submitted input is a geometry: the backfill is built as a step-1 seed is, from the
+    input's id, atoms and ``parent_id`` alone, and every other field takes the default
+    :class:`~chemrefine.state.Structure` declares for it, a field added later included.
+    The best geometry obtained is different: it was parsed from this step's own output
+    and its values are this step's.
+
+    Dropping every field this call does not name is the point. :func:`retry_unconverged`
+    can pass its structures whole because a retry runs again and its parse builds every
+    result afresh; nothing recomputes a backfill. A field declared without a default is a
+    type error here until this call names it.
     """
     if failure.best is not None:
         return failure.best
     submitted = prev_by_id.get(failure.sid)
     if submitted is None:
         return None
-    return replace(
-        submitted,
-        energy_hartree=None,
-        forces_ev_per_a=None,
-        converged=None,
-        terminated_normally=None,
-        gibbs_hartree=None,
-        enthalpy_hartree=None,
-        energy_zpe_hartree=None,
-        imaginary_freqs=None,
-        frequencies=None,
-        normal_modes=None,
-        resolved_from=None,
-    )
+    return Structure(id=submitted.id, atoms=submitted.atoms, parent_id=submitted.parent_id)
 
 
-def _in_parent_order(structures: list[Structure], parents: PipelineState) -> list[Structure]:
+def _in_parent_order(
+    structures: Iterable[Structure], parents: PipelineState
+) -> tuple[Structure, ...]:
     """``structures`` in the order of the parents they came from — the order a cache holds.
 
     The next step's key is composed from the row keys *in order*
-    (:meth:`chemrefine.cache.StepKey.of`), so the order a step stores its survivors in is
-    part of every downstream fingerprint. :meth:`_ResultLedger.emit` answers in manifest
-    order for a batch, but the recovery paths — :func:`retry_unconverged` under ``resume``
-    or ``rerun-errors``, :func:`chemrefine.nms.reattempt_nms` — merge what they re-ran
-    *after* the ledger, and a batch's own retried fan-out frame lands after its siblings
-    within its origin. Sorted here, at the one point every path ends, the order is a
-    function of the parent order alone: whether a structure converged first time, was
-    retried mid-queue or was retried by a later command cannot move it, and a
-    ``rebuild-cache`` (manifest order) cannot re-key a tail that nothing changed.
+    (:meth:`chemrefine.cache.StepKey.of`), so the order of what a step stores — survivors
+    and ``best`` backfills alike — is part of every downstream fingerprint.
+    :meth:`_ResultLedger.emit` answers in manifest order for a batch, but the recovery paths
+    — :func:`retry_unconverged` under ``resume`` or ``rerun-errors``,
+    :func:`chemrefine.nms.reattempt_nms` — merge what they re-ran *after* the ledger, and a
+    batch's own retried fan-out frame lands after its siblings within its origin. Sorted
+    here, at the one point every path ends, the order is a function of the parent order
+    alone: whether a structure converged first time, was retried mid-queue or was retried by
+    a later command cannot move it, and a ``rebuild-cache`` (manifest order) cannot re-key a
+    tail that nothing changed.
 
     A structure's origin is the parent it was computed for. A 1:1 result keeps the input's
     id, a fan-out frame is ``{input}-{i}`` with ``parent_id`` the input
@@ -886,11 +1007,10 @@ def _in_parent_order(structures: list[Structure], parents: PipelineState) -> lis
         frame = sid[len(origin) + 1 :] if sid.startswith(f"{origin}-") else ""
         return (index.get(origin, len(index)), int(frame) if frame.isdecimal() else -1)
 
-    return sorted(structures, key=rank)
+    return tuple(sorted(structures, key=rank))
 
 
 def finalize(
-    engine: CalculationEngine,
     ctx: StepContext,
     step_cfg: StepConfig,
     key: cache.StepKey,
@@ -899,21 +1019,62 @@ def finalize(
 ) -> StepResults:
     """Resolve a step's failures and persist the result — the one way a step ends.
 
-    Every path that finishes a step does the same things in the same order: put the
-    survivors in their parents' order (:func:`_in_parent_order`), apply ``on_failure``
-    (:func:`apply_failure_policy`), then write the cache (:func:`chemrefine.cache.save`).
-    Four callers need it — the full run, ``rebuild-cache``, the failed-job resubmit, and the
-    NMS re-attempt — and how they *reach* this point differs (some retry unconverged
-    structures first, some run NMS, some filter afterwards and some return the raw
-    results), which is why only the tail is shared and only the tail is extracted.
+    Every path that finishes a step does the same things in the same order: put this run's
+    failures on the ``failed_jobs.json`` ledger, apply ``on_failure``
+    (:func:`apply_failure_policy`), put everything it keeps — survivors and ``best``
+    backfills alike — in their parents' order (:func:`_in_parent_order`), write the cache
+    (:func:`chemrefine.cache.save`), then take off the ledger what this run repaired.
+    Every route that ends a step calls it — the full run, a continued one, an artifact
+    step, ``rebuild-cache``, the failed-job resubmit and the NMS re-attempt — and how they
+    *reach* this point differs (some retry unconverged structures first, some run NMS,
+    some filter afterwards and some return the raw results), which is why only the tail is
+    shared and only the tail is extracted.
 
     One function rather than a convention, because a site that applies the policy and skips
     the write — or writes under a key of its own derivation — produces no crash, just a
     silent re-run or a silent reuse much later. The key is a value
     (:class:`chemrefine.cache.StepKey`), so this takes the one its caller already built.
+
+    **The ledger and the cache are two documents, and the order of their writes is the
+    rule.** A cache whose key matches is served whole, and only a ledger entry makes a
+    later ``resume`` read a structure's output again. So the ledger is written on both
+    sides of the save. Before it, the ledger is only added to: this run's failures join
+    what an earlier run left, so a failure is on record before the cache that leaves it
+    out, whatever the policy (it is visible under ``skip`` and ``best`` too). After it,
+    the ledger is this run's verdict alone, which takes off what this run repaired.
+    Beside a cache whose key matches, a structure the step was given is therefore in that
+    cache or on the ledger wherever a run stops.
+
+    A write the filesystem refuses between the two, or a kill, leaves a ledger that names
+    too much and never one that names too little. What too much costs depends on the
+    policy. Under ``stop`` the next ``resume`` re-attempts what the ledger names and ends
+    here again, which settles it: a plain step reads the outputs once more and runs
+    nothing, and an NMS step runs a round of displaced children for a parent it does not
+    find at its target, which under ``random`` is every parent. Under ``skip`` and
+    ``best`` the ledger is a record and nothing re-attempts it, so an entry for a
+    structure the cache holds stays until the step is rebuilt or run again.
+
+    A ledger already there that cannot be read — another version's, a corrupt one — cannot
+    be added to. It is left as it is until the cache is saved and is replaced then: as it
+    is, it stops every run that would serve the cache beside it
+    (:func:`chemrefine.cache.load_failure_records` raises), and replaced before the save
+    it would be the ledger that names too little.
     """
-    successes = _in_parent_order(successes, ctx.prev_state)
-    results = apply_failure_policy(successes, failures, ctx, step_cfg)
+    records = [FailureRecord.of(f) for f in failures]
+    ledgered: list[FailureRecord] | None = None
+    if records:
+        try:
+            earlier = cache.load_failure_records(ctx.step_dir)
+        except CacheError:
+            pass  # not a ledger this can add to: it stays as it is until the cache is saved
+        else:
+            # Added to, never replaced. A clean step has nothing to add and writes nothing
+            # here: what an earlier run ledgered stays as it is until the cache is saved.
+            failed = {record.structure_id for record in records}
+            ledgered = [*(r for r in earlier if r.structure_id not in failed), *records]
+            cache.save_failure_records(ctx.step_dir, ledgered)
+    kept = apply_failure_policy(successes, failures, ctx, step_cfg)
+    results = StepResults(structures=_in_parent_order(kept, ctx.prev_state))
     cache.save(
         step_cfg=step_cfg,
         key=key,
@@ -921,4 +1082,8 @@ def finalize(
         step_dir=ctx.step_dir,
         chemrefine_version=__version__,
     )
+    if not records:
+        cache.clear_failed_jobs(ctx.step_dir)
+    elif ledgered != records:
+        cache.save_failure_records(ctx.step_dir, records)
     return results

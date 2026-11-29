@@ -6,10 +6,15 @@ exactly like a passing test. This file asserts the readers against every real OR
 already in the repo, streamed straight out of the ``tests/data/e2e/recordings``
 archives (nothing is extracted to disk).
 
-Every recorded run is a *successful* one — they were captured from passing live runs — so
-the corpus-wide expectation is simple and strong: every output must read as terminated and
-converged, and every frequency job must yield a well-shaped normal-mode tensor. A reader
-that starts finding failures here is wrong about real ORCA, whatever the unit tests say.
+Every recorded run passed its live test, and the ones that failed failed on purpose — and
+ORCA says so in its own words, which no reader here uses: an abort names the module and
+source line it died in (:data:`ORCA_ABORT_RE`), and an optimisation cut short says it
+"did not converge but reached the maximum number of optimization cycles"
+(:data:`CYCLE_LIMIT_RE`). So the corpus-wide expectation stays simple, strong and
+independent of the parser: an output reads as terminated exactly when ORCA printed no abort,
+a terminated one reads as unconverged exactly when ORCA says it ran out of cycles, and every
+frequency job yields a well-shaped normal-mode tensor. A reader that disagrees with ORCA
+here is wrong about real ORCA, whatever the unit tests say.
 
 Marked ``slow``, not ``integration``: it reads every ``.out`` out of the compressed archives,
 which is a second or so, but it invokes no ORCA, no SLURM and no external service. That
@@ -21,6 +26,7 @@ gate. ``slow`` still runs by default.
 
 from __future__ import annotations
 
+import re
 import tarfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -65,25 +71,71 @@ def _recorded_outputs() -> Iterator[tuple[str, str]]:
 def test_the_corpus_is_actually_there():
     """Guards against this file silently passing because it found nothing to check.
 
-    Sized against the *distinct* runs in the archives, not the tar member count. The floor is
-    deliberately below the current corpus: it catches an archive that stops being read, not
-    every change to what is recorded.
+    Sized against the *distinct* runs in the archives, not the tar member count. Each floor
+    here and below sits a few under the current corpus: losing any of the recordings that
+    carry most of it trips the floor, and an output more or less in a re-recorded case does
+    not.
     """
-    assert sum(1 for _ in _recorded_outputs()) >= 17
+    assert sum(1 for _ in _recorded_outputs()) >= 39
 
 
-def test_every_recorded_run_reads_as_successful():
-    """No false failures across the corpus.
+ORCA_ABORT_RE = re.compile(
+    r"\[file orca_[a-z_]+/[^\]]*, line \d+\]|Error \(ORCA|ORCA finished by error termination"
+)
+"""ORCA's own words for a run it aborted — the source line it died at, its error banner.
 
-    This is the assertion that catches a bare ``NOT CONVERGED`` matching ORCA's
-    ``LOCALIZATION HAS NOT CONVERGED``, or any other over-broad negative.
+Read by no reader here. A run that died silently, killed with no word, prints neither this
+nor the normal-termination banner; such an output must never be recorded, since nothing in
+it says what happened."""
+
+CYCLE_LIMIT_RE = re.compile(
+    r"did\s+not\s+converge\s+but\s+reached\s+the\s+maximum\s+number\s+of\s+"
+    r"optimization\s+cycles"
+)
+"""ORCA's own notice for an optimisation that hit its cycle limit — read by no reader here.
+
+Whitespace-tolerant because ORCA wraps it differently by run type: an ``Opt Freq`` breaks the
+line before "number", an ExtOpt run after it."""
+
+
+def test_every_recorded_run_terminated_exactly_when_orca_printed_no_abort():
+    """A reader's termination verdict agrees with ORCA's own words, both ways.
+
+    A run the recording aborted on purpose reads as not terminated, and nothing else does —
+    the half that catches an over-broad negative reading a finished run as dead.
     """
-    bad = [
+    wrong = [
         label
         for label, text in _recorded_outputs()
-        if not (status.parse_terminated_normally(text) and status.parse_converged(text))
+        if status.parse_terminated_normally(text) is bool(ORCA_ABORT_RE.search(text))
     ]
-    assert bad == []
+    assert wrong == []
+    assert any(ORCA_ABORT_RE.search(text) for _label, text in _recorded_outputs()), (
+        "no aborted run in the corpus — has the recording set changed?"
+    )
+
+
+def test_every_terminated_run_converged_exactly_when_orca_did_not_run_out_of_cycles():
+    """No false failures across the corpus, and the cycle-limited runs read as failures.
+
+    This is the assertion that catches a bare ``NOT CONVERGED`` matching ORCA's
+    ``LOCALIZATION HAS NOT CONVERGED``, or any other over-broad negative — and, over the
+    optimisations recorded running out of cycles, a negative that stopped matching.
+    """
+    terminated = [
+        (label, text)
+        for label, text in _recorded_outputs()
+        if status.parse_terminated_normally(text)
+    ]
+    wrong = [
+        label
+        for label, text in terminated
+        if status.parse_converged(text) is bool(CYCLE_LIMIT_RE.search(text))
+    ]
+    assert wrong == []
+    assert any(CYCLE_LIMIT_RE.search(text) for _label, text in terminated), (
+        "no cycle-exhausted optimisation in the corpus — has the recording set changed?"
+    )
 
 
 def test_pending_optimisation_lines_are_never_the_last_verdict_in_a_finished_run():
@@ -101,7 +153,12 @@ def test_pending_optimisation_lines_are_never_the_last_verdict_in_a_finished_run
         if "The optimization has not yet converged" in text
     ]
     assert pending, "no optimisation outputs in the corpus — has the recording set changed?"
-    assert all(status.parse_converged(text) for label, text in _recorded_outputs())
+    finished = [
+        text
+        for _label, text in _recorded_outputs()
+        if status.parse_terminated_normally(text) and not CYCLE_LIMIT_RE.search(text)
+    ]
+    assert all(status.parse_converged(text) for text in finished)
 
 
 def test_every_frequency_output_yields_a_well_shaped_normal_mode_tensor():
@@ -117,7 +174,7 @@ def test_every_frequency_output_yields_a_well_shaped_normal_mode_tensor():
         assert tensor.shape[:2] == (n_atoms, 3), label
         assert tensor.shape[2] >= 1, label
         checked += 1
-    assert checked >= 7, f"only {checked} frequency outputs found — corpus shrank?"
+    assert checked >= 19, f"only {checked} frequency outputs found — corpus shrank?"
 
 
 def test_every_recorded_gradient_reads_one_finite_row_per_atom():
@@ -142,4 +199,4 @@ def test_every_recorded_gradient_reads_one_finite_row_per_atom():
         assert forces.shape == (n_atoms, 3), label
         assert np.isfinite(forces).all(), label
         checked += 1
-    assert checked >= 11, f"only {checked} gradient outputs found — corpus shrank?"
+    assert checked >= 30, f"only {checked} gradient outputs found — corpus shrank?"

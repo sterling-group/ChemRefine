@@ -42,6 +42,33 @@ def _circuit(path, *, flip=False):
         qpy.dump(circuit, stream)
 
 
+def test_replaced_circuit_cannot_be_certified_by_a_finished_experiment(tmp_path, monkeypatch):
+    """A circuit replaced while a measurement runs cannot supply that result's digest."""
+    source = tmp_path / "state.qpy"
+    output = tmp_path / "artifact.json"
+    _circuit(source)
+    options = {
+        "experiment": {
+            "name": "pauli_measurement",
+            "options": {"circuit_path": str(source), "observable": {"I": 1.0}},
+        },
+    }
+    build = EXPERIMENTS.build
+
+    def replace_after_measurement(*args, **kwargs):
+        result = build(*args, **kwargs)
+        replacement = tmp_path / "changed.qpy"
+        _circuit(replacement, flip=True)
+        replacement.replace(source)
+        return result
+
+    monkeypatch.setattr(EXPERIMENTS, "build", replace_after_measurement)
+    with pytest.raises(ConfigError, match="scientific input changed") as error:
+        run_experiment(options, output)
+    assert str(source) in str(error.value)
+    assert not output.exists()
+
+
 def test_changed_qpy_input_invalidates_artifact_cache(tmp_path):
     """Editing circuit bytes at one filename cannot reuse an old measurement report."""
     source = tmp_path / "state.qpy"

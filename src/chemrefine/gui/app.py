@@ -12,71 +12,112 @@ Security posture: this is a local tool. :mod:`chemrefine.gui.serve` binds 127.0.
 only and mints a per-session token; every ``/api/*`` request must carry it in
 ``X-ChemRefine-Token`` (compared with :func:`secrets.compare_digest`). The static
 assets are public — they contain no secrets — and the token travels once in the launch
-URL's fragment-free query string, which the frontend keeps in memory.
+URL's fragment-free query string, which the page moves into the tab's ``sessionStorage``
+before its first request.
 
 Flask is imported at module scope, the way :mod:`chemrefine.mcp_server` imports its SDK
 and for the same reason: the CLI imports *this* module inside ``except ImportError`` to
 turn a missing ``chemrefine[gui]`` into an install hint. An import deferred into
-:func:`create_app` makes that guard unreachable, so ``chemrefine gui`` without the extra
-raised a traceback past a handler written to prevent exactly that. Nothing here is
-imported by a Flask-free caller — :data:`chemrefine.gui.STATIC_DIR` is where the docs
-build gets the asset path.
+:func:`create_app` makes that guard unreachable, and ``chemrefine gui`` without the
+extra would raise a traceback past the handler written for it. Nothing here is imported
+by a Flask-free caller — :data:`chemrefine.gui.STATIC_DIR` is where the docs build gets
+the asset path.
 """
 
 from __future__ import annotations
 
 import importlib
+import inspect
 import secrets
 import threading
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, TypeVar
 
 import yaml
 from flask import Flask, jsonify, request, send_from_directory
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+)
+from pydantic_core import PydanticCustomError
 from werkzeug.exceptions import HTTPException
 
 from chemrefine import agent_tools, introspect, io
-from chemrefine.cache import atomic_write
 from chemrefine.errors import ChemRefineError, ConfigError
 from chemrefine.gui import STATIC_DIR
+from chemrefine.io import expand_user_path
 
 
-def _wire_int(value: Any, key: str) -> int:
-    """One whole number off the wire — a JSON int or a decimal string — or the 400.
+def _refusal(error: ChemRefineError) -> dict[str, Any]:
+    """A ChemRefineError in the GUI's documented shape: its message and its exit code."""
+    return {"error": str(error), "exit_code": error.exit_code}
 
-    The two frontends spell the same field differently: the form pane ships JSON
-    numbers, the free-text boxes ship strings, and both are legitimate — a guard that
-    took only one of them would break the other pane. A string gets one optional
-    leading minus and then ``isdecimal`` (``--5`` is not a number, and the
-    ``lstrip("-")`` trimming that admitted it is how a comment promising 400 sat on a
-    line that raised 500). Everything else — ``7a``, ``3.5``, ``null``, a JSON
-    boolean — raises :class:`ConfigError`, which :func:`surface` turns into the
-    documented ``{error, exit_code}`` 400 like every other unusable input to this app.
-    Absence is the caller's business, decided before the call the way ``_step_key``'s
-    callers decide it (``payload.get(key, default)``, or the ``not in (None, "")``
-    sentinel for a field whose callee wants ``None``).
+
+@dataclass(frozen=True)
+class _Suspended:
+    """A chat run paused on the human's verdicts: its messages, and the cards they answer."""
+
+    messages: list[Any]
+    cards: list[dict[str, Any]]
+
+
+@dataclass
+class _Chat:
+    """The one conversation the chat panel holds: its messages, and a run paused on verdicts.
+
+    ``history`` is PydanticAI's own message list; ``pending`` the run waiting for the
+    human's allow/deny cards, if one is.
     """
-    # The bool test precedes the int test it would otherwise vanish under: bool is an
-    # int subclass, and a JSON `true` silently meaning 1 is not a contract anyone wrote.
-    if isinstance(value, int) and not isinstance(value, bool):
-        return value
-    text = str(value)
-    digits = text.removeprefix("-")
-    if isinstance(value, str) and digits and digits.isdecimal():
-        return int(text)
-    raise ConfigError(f"{key} {value!r} is not a whole number")
+
+    history: list[Any] | None = None
+    pending: _Suspended | None = None
+
+    def answer(self, **reply: Any) -> dict[str, Any]:
+        """``reply`` with the cards still answerable, which every chat reply carries.
+
+        A refusal, a failure and a run's own answer alike, so the page offers cards again
+        only while a suspended run is there for them to answer.
+        """
+        return {**reply, "pending": self.pending.cards if self.pending is not None else None}
+
+    def ended(
+        self,
+        messages: list[Any],
+        started: Sequence[Any] | None,
+        *,
+        cards: list[dict[str, Any]] | None = None,
+        **reply: Any,
+    ) -> dict[str, Any]:
+        """Hold where a run ended, and answer with ``reply`` and the config it saved.
+
+        Every run that started ends here — answered, paused on ``cards``, or failed
+        part-way. A run paused anew is held for its verdicts; any other is the conversation
+        the next message continues (the paused run it continued was taken when it started).
+        Every answer carries the config the run saved (:func:`_config_written_by`): an
+        approved save and a fresh batch of cards arrive in the same turn, and a run that
+        failed may have saved before it did.
+        """
+        if cards is None:
+            self.history = messages
+        else:
+            self.pending = _Suspended(messages, cards)
+        return self.answer(**reply, wrote_config=_config_written_by(messages, started))
 
 
 def _body() -> dict[str, Any]:
     """The request's JSON object, or the 400 for a body that is not one.
 
     ``force=True`` parses a bare list, a string or ``null`` as readily as an object, and a
-    handler that then reads ``.get`` off it raises ``AttributeError`` out of the handler —
-    a logged-traceback 500 for what is the client's mistake. The shape check used to live
-    inside :func:`_field`, which closed it only for the endpoints whose *first* read went
-    through that helper; the four whose first read was a ``.get`` (``/api/run``,
-    ``/api/agent/check``, ``/api/agent/chat``, ``/api/structure-file``) crashed on ``[]``.
-    The one place every POST handler starts is where the shape is decided, before any read.
+    handler reading fields off one would raise ``AttributeError`` — a logged-traceback 500
+    for the client's mistake. Every POST handler starts here, so the shape is decided
+    before any field is read.
     """
     payload = request.get_json(force=True)
     if not isinstance(payload, dict):
@@ -84,89 +125,273 @@ def _body() -> dict[str, Any]:
     return payload
 
 
-_KIND_NAMES: dict[type, str] = {str: "string", dict: "JSON object", bool: "boolean"}
+def _count(value: Any) -> Any:
+    """One whole number off the wire — a JSON int or a decimal string — or the complaint.
+
+    The two frontends spell the same field differently: the form pane ships JSON numbers,
+    the free-text boxes and query strings ship text, and both are legitimate. Text is one
+    optional leading minus and decimal digits (``--5`` is not a number); anything else —
+    ``7a``, ``3.5``, ``null``, a JSON boolean — is refused. A field validator, so the
+    refusal is the model's own complaint, worded by :func:`_wire_refusal` like every other.
+    """
+    # The bool test precedes the int test it would otherwise vanish under: bool is an int
+    # subclass, and a JSON `true` meaning 1 is not a contract anyone wrote.
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.removeprefix("-").isdecimal():
+        try:
+            return int(value)
+        except ValueError:
+            # Past `sys.get_int_max_str_digits()`, `int` refuses the conversion itself.
+            raise PydanticCustomError(
+                "count", "{digits} digits is too long for a count", {"digits": len(value)}
+            ) from None
+    raise PydanticCustomError("count", "{value} is not a whole number", {"value": repr(value)})
+
+
+def _count_or_unset(value: Any) -> Any:
+    """:func:`_count`, with absent, ``null`` and ``""`` all meaning "unset" (``None``)."""
+    return None if value is None or value == "" else _count(value)
+
+
+_Count = Annotated[int, BeforeValidator(_count)]
+"""A count off the wire: a JSON int or decimal text."""
+
+_CountOrUnset = Annotated[int | None, BeforeValidator(_count_or_unset)]
+"""A count whose callee reads ``None`` as "resolve it yourself" or "none asked for"."""
+
+
+class _Request(BaseModel):
+    """One endpoint's input — a JSON body or a query string — declared field by field.
+
+    Strict, because the wire's types are the contract: ``"false"`` is not ``False`` and
+    ``1`` is not a string, and a field declared here cannot be read any other way. Keys
+    beyond the model are ignored: the page sends its session's ``config_path`` wherever it
+    chats.
+
+    A field the request may leave out defaults to what the tool behind the endpoint
+    declares (:func:`_tool_default`), or to ``None``, the wire's "absent", which the
+    callee resolves itself.
+    """
+
+    model_config = ConfigDict(strict=True, frozen=True)
+
+
+def _tool_default(tool: Callable[..., Any], name: str) -> Any:
+    """``tool``'s own default for its parameter ``name``, read off its signature.
+
+    The MCP server and the chat agent derive each tool's schema from the same signature,
+    so an endpoint and an agent asking one tool cannot be given two defaults. A parameter
+    the tool requires is refused at import, where the request model is declared.
+    """
+    default = inspect.signature(tool).parameters[name].default
+    if default is inspect.Parameter.empty:
+        raise TypeError(f"{tool.__name__}() gives {name!r} no default")
+    return default
+
+
+RequestT = TypeVar("RequestT", bound=_Request)
+
+_WIRE_TYPES: dict[str, str] = {
+    "string_type": "string",
+    "bool_type": "boolean",
+    "dict_type": "JSON object",
+}
 """How a refusal names the shape a field must have — the wire's words, not Python's."""
 
 
-def _typed(value: Any, key: str, kind: type) -> Any:
-    """``value`` if it is a ``kind``, else the 400 naming the field and the shape it needs.
+def _wire_refusal(error: ValidationError) -> ConfigError:
+    """A request model's first complaint as the 400 that names the field and what it needs.
 
-    The type contract used to hold for the counts (:func:`_wire_int`) and the step
-    selectors and for nothing else: a JSON number, list or object in a *string* field went
-    straight into ``yaml.safe_load``, ``Path()`` or ``.encode`` and raised the stdlib's
-    ``TypeError``/``AttributeError`` out of the handler — a logged-traceback 500 for the
-    client's mistake, at fifteen sites. ``kind=object`` accepts every JSON value, for the
-    fields whose shape is judged downstream (a step selector, the raw config mapping).
+    ``'approvals.call-1' must be a boolean, not str`` / ``request is missing 'path'`` —
+    one sentence a person or an agent can act on, where pydantic's own report is a block
+    written for a developer. A complaint with no wire word (a count's) keeps its message.
     """
-    if not isinstance(value, kind):
-        expected = _KIND_NAMES.get(kind, kind.__name__)
-        raise ConfigError(f"{key!r} must be a {expected}, not {type(value).__name__}")
-    return value
+    first = error.errors()[0]
+    field = ".".join(str(part) for part in first["loc"])
+    if first["type"] == "missing":
+        return ConfigError(f"request is missing {field!r}")
+    expected = _WIRE_TYPES.get(first["type"])
+    if expected is None:
+        return ConfigError(f"{field!r}: {first['msg']}")
+    return ConfigError(f"{field!r} must be a {expected}, not {type(first['input']).__name__}")
 
 
-def _field(payload: dict[str, Any], key: str, kind: type = str) -> Any:
-    """One field a JSON body must carry, of the shape it must have, or the 400 that names it.
+def _read(model: type[RequestT], payload: dict[str, Any]) -> RequestT:
+    """``payload`` as ``model`` declares it, or the :class:`ConfigError` that names the field.
 
-    The page's own JavaScript sends every key its endpoint reads, so a body without one
-    is a hand-made request — and it used to be a ``KeyError`` that :func:`surface`
-    re-raised as a logged-traceback 500, pinned by a test as "a genuine bug must stay a
-    loud bug". The newer endpoints on this app took the other side for the same class of
-    input: ``/api/structure-file`` answers ``{}`` with a 400 that says what to send, and
-    :func:`_wire_int` refuses a malformed count the same way. One rule now: a missing
-    field, or one of the wrong JSON type (:func:`_typed`), is the client's mistake,
-    refused as a :class:`ConfigError` in the documented ``{error, exit_code}`` shape. The
-    body is already an object — :func:`_body` refused every other shape before the
-    handler read anything.
+    Takes the payload rather than reading the request, so an endpoint that answers a bad
+    field as something other than a 400 (``/api/agent/check``'s finding) can still refuse
+    a body that is not an object at all, as every POST here does.
     """
-    if key not in payload:
-        raise ConfigError(f"request body is missing {key!r}")
-    return _typed(payload[key], key, kind)
+    try:
+        return model.model_validate(payload)
+    except ValidationError as e:
+        raise _wire_refusal(e) from e
 
 
-def _arg(key: str) -> str:
-    """One query argument a GET must carry, or the 400 that names it.
-
-    :func:`_field`'s rule for the other half of the API. A query argument is always a
-    string, so presence is the whole contract. Read bare, an absent one is Werkzeug's
-    ``BadRequestKeyError`` — an :class:`HTTPException` that :func:`surface` passes through
-    as an HTML page, which the page's fetch cannot read for a reason.
-    """
-    if key not in request.args:
-        raise ConfigError(f"request is missing the {key!r} query argument")
-    return request.args[key]
+def _query(model: type[RequestT]) -> RequestT:
+    """The GET's query string as ``model`` declares it — :func:`_read` for the other half."""
+    return _read(model, request.args.to_dict())
 
 
-def _optional(payload: dict[str, Any], key: str, kind: type = str) -> Any:
-    """A field a body may omit — ``None`` when absent or null, else typed like :func:`_field`.
+class _ValidateRequest(_Request):
+    """``/api/validate``: the editor's text, and the directory its relative paths mean."""
 
-    Absence stays absent, because every callee here reads ``None`` as "unset" (a base
-    directory to resolve against, a provider preset's own URL); what must not pass is a
-    present value of the wrong shape, which is the same 500 :func:`_field` closes.
-    """
-    value = payload.get(key)
-    return None if value is None else _typed(value, key, kind)
+    yaml_text: str
+    base_dir: str | None = None
 
 
-def create_app(*, token: str | None, config_path: Path | None = None) -> Flask:
+class _YamlRequest(_Request):
+    """``/api/yaml``: the form's raw mapping — its shape is the emitter's to judge."""
+
+    config: Any
+
+
+class _ParseRequest(_Request):
+    """``/api/parse``: YAML text, for the form."""
+
+    yaml_text: str
+
+
+class _SaveRequest(_Request):
+    """``/api/save``: where the editor's text goes, and the text."""
+
+    path: str
+    yaml_text: str
+
+
+class _ConfigRequest(_Request):
+    """A request about one saved config — ``/api/summary``, and the base of the rest."""
+
+    config_path: str
+
+
+class _ScaffoldRequest(_ConfigRequest):
+    """``/api/scaffold``: ``overwrite`` replaces every existing template with a starter."""
+
+    overwrite: bool = _tool_default(agent_tools.scaffold_templates, "overwrite")
+
+
+class _TemplateWriteRequest(_ConfigRequest):
+    """``POST /api/template``: one step's template text; the step is the config's to find."""
+
+    step: Any
+    text: str
+
+
+class _StructureFileRequest(_Request):
+    """``/api/structure-file``: a ``path`` on this machine, or a dropped file's name and text."""
+
+    path: str | None = None
+    name: str | None = None
+    text: str | None = None
+
+
+class _StatusRequest(_ConfigRequest):
+    """``/api/status``: how much of the driver log to tail."""
+
+    log_tail_lines: _Count = _tool_default(agent_tools.run_status, "log_tail_lines")
+
+
+class _FailuresRequest(_ConfigRequest):
+    """``/api/failures``: the ledger, optionally of one step (a selector the config judges)."""
+
+    step: Any = None
+
+
+class _ResultsRequest(_FailuresRequest):
+    """``/api/results``: one page of ``steps.csv``."""
+
+    limit: _Count = _tool_default(agent_tools.get_results, "limit")
+    offset: _Count = _tool_default(agent_tools.get_results, "offset")
+
+
+class _RunRequest(_ConfigRequest):
+    """``/api/run``: the action, its step target, and the two budgets a child's argv carries."""
+
+    action: str = _tool_default(agent_tools.start_run, "action")
+    target: Any = None
+    max_cores: _CountOrUnset = None
+    max_gpus: _CountOrUnset = None
+
+
+class _ProviderSettings(_Request):
+    """The chat panel's settings — every one may be blank, falling back as the CLI's does."""
+
+    provider: str | None = None
+    model: str | None = None
+    base_url: str | None = None
+    api_key: str | None = None
+
+
+class _ChatRequest(_ProviderSettings):
+    """``/api/agent/chat``: a reset, the verdicts that resume a paused run, or a message."""
+
+    reset: bool = False
+    approvals: dict[str, bool] | None = None
+    message: str | None = Field(default=None, validate_default=True)
+    config_path: str | None = None
+
+    @field_validator("message")
+    @classmethod
+    def _says_something(cls, message: str | None, info: ValidationInfo) -> str | None:
+        """A turn carries a message unless it resets or answers cards."""
+        if message is None and not info.data.get("reset") and not info.data.get("approvals"):
+            raise PydanticCustomError("missing", "Field required")
+        return message
+
+
+class _PathQuery(_Request):
+    """``GET /api/load``: the config file to open."""
+
+    path: str
+
+
+class _BrowseQuery(_Request):
+    """``GET /api/browse``: the directory to list; absent means the user's home."""
+
+    path: str | None = None
+
+
+class _TemplateQuery(_ConfigRequest):
+    """``GET /api/template``: one step's template, by number or name."""
+
+    step: str
+
+
+class _StepQuery(_ConfigRequest):
+    """``GET /api/structure-list``: one step's structures; no step means the input seeds."""
+
+    step: str | None = None
+
+
+class _StructureQuery(_StepQuery):
+    """``GET /api/structure``: one structure, optionally with a normal mode's displacements."""
+
+    structure_id: str | None = None
+    mode_index: _CountOrUnset = None
+
+
+def create_app(*, token: str, config_path: Path | None = None) -> Flask:
     """Build the GUI app.
 
-    ``token`` is the per-session secret every ``/api/*`` call must present
-    (``None`` disables the check — a unit-test affordance; :func:`.serve.launch`
-    always passes one). ``config_path`` preloads an existing config into the builder.
+    ``token`` is the per-session secret every ``/api/*`` call must present — required and
+    non-empty, so no app is built with the gate open. ``config_path`` preloads an existing
+    config into the builder.
     """
+    if not token:
+        raise ValueError("the GUI needs a session token; an empty one opens every endpoint")
     app = Flask("chemrefine-gui", static_folder=str(STATIC_DIR), static_url_path="/static")
     app.config["PROPAGATE_EXCEPTIONS"] = True
 
     def _authorized() -> bool:
-        """Whether this request carries the session token (or the check is off)."""
-        if token is None:
-            return True
+        """Whether this request carries the session token."""
         presented = request.headers.get("X-ChemRefine-Token", "")
         # Compared as bytes: Werkzeug decodes headers as latin-1, and `compare_digest`
         # raises TypeError on a str holding a non-ASCII character — so a header with any
-        # byte above 0x7F turned a plain 401 into a 500 and a logged traceback. Encoding
-        # both sides answers every input in constant time instead of the one class of
-        # wrong token we happened to think of.
+        # byte above 0x7F would turn a plain 401 into a 500 and a logged traceback.
+        # Encoding both sides answers every input in constant time, whatever its bytes.
         return secrets.compare_digest(presented.encode(), token.encode())
 
     @app.get("/")
@@ -188,13 +413,13 @@ def create_app(*, token: str | None, config_path: Path | None = None) -> Flask:
         The exit-code taxonomy is the GUI's error contract exactly as it is the CLI's
         and the MCP server's — one vocabulary for one failure. Routine HTTP errors
         (a 404 for a URL nobody serves, e.g. a browser probing /favicon.ico) pass
-        through as themselves — re-raising them turned every stray request into a
+        through as themselves — re-raising them would turn every stray request into a
         logged traceback.
         """
         if isinstance(error, HTTPException):
             return error
         if isinstance(error, ChemRefineError):
-            return jsonify({"error": str(error), "exit_code": error.exit_code}), 400
+            return jsonify(_refusal(error)), 400
         raise error
 
     @app.get("/api/bootstrap")
@@ -210,7 +435,7 @@ def create_app(*, token: str | None, config_path: Path | None = None) -> Flask:
 
         initial = (
             _config_payload(config_path)
-            if config_path is not None and config_path.is_file()
+            if config_path is not None and io.file_there(config_path)
             else None
         )
         return jsonify(
@@ -225,36 +450,24 @@ def create_app(*, token: str | None, config_path: Path | None = None) -> Flask:
     def load() -> Any:
         """Read a config back off disk, so the builder can adopt what something else wrote.
 
-        The missing half of ``/api/save``. ``/api/bootstrap`` was the only reader and it
-        fires once, for the launch path — so when the agent saved a config, the editor
-        beside it went on showing the previous text and the user had to reload the page to
-        see what had happened.
+        The other half of ``/api/save``. ``/api/bootstrap`` fires once, for the launch
+        path, so this is how the editor adopts a config the agent saves while the page is
+        open.
 
-        A directory or an unreadable file is a plain 400 like every other bad input here.
-        A binary file picked by mistake is the same 400: :func:`chemrefine.io.read_utf8`
-        refuses it as a :class:`ConfigError` (``UnicodeDecodeError`` is a ``ValueError``,
-        not an ``OSError``, and would otherwise reach :func:`surface` as a 500 with a
-        traceback). A ``~name`` the host cannot resolve is
-        :func:`chemrefine.agent_tools.expand_user_path`'s refusal, which :func:`surface`
-        answers with the same 400 — every path a user types here goes through it.
+        A missing path, a directory, an unreadable file and a binary one picked by mistake
+        are all :func:`chemrefine.io.read_utf8`'s :class:`ConfigError`, which :func:`surface`
+        answers with the plain 400 every other bad input here gets. So is a ``~name`` the
+        host cannot resolve: :func:`chemrefine.io.expand_user_path` refuses it,
+        and every path a user types here goes through it.
         """
-        path = agent_tools.expand_user_path(_arg("path"))
-        if not path.is_file():
-            return jsonify({"error": f"not a file: {path}"}), 400
-        try:
-            return jsonify(_config_payload(path))
-        except (OSError, ConfigError) as e:
-            return jsonify({"error": f"cannot read {path}: {e}"}), 400
+        path = expand_user_path(_query(_PathQuery).path)
+        return jsonify(_config_payload(path))
 
     @app.post("/api/validate")
     def validate() -> Any:
         """The structured validation report for the current editor text."""
-        payload = _body()
-        return jsonify(
-            agent_tools.validate_config(
-                _field(payload, "yaml_text"), _optional(payload, "base_dir")
-            )
-        )
+        body = _read(_ValidateRequest, _body())
+        return jsonify(agent_tools.validate_config(body.yaml_text, body.base_dir))
 
     @app.post("/api/yaml")
     def to_yaml() -> Any:
@@ -265,18 +478,16 @@ def create_app(*, token: str | None, config_path: Path | None = None) -> Flask:
         reads like every shipped example regardless of the order the user clicked
         things together in.
         """
-        payload = _body()
-        text = yaml.safe_dump(
-            _canonical_order(_field(payload, "config", object)), sort_keys=False, allow_unicode=True
-        )
+        body = _read(_YamlRequest, _body())
+        text = yaml.safe_dump(_canonical_order(body.config), sort_keys=False, allow_unicode=True)
         return jsonify({"yaml_text": text})
 
     @app.post("/api/parse")
     def parse() -> Any:
         """YAML text → the raw mapping the form edits (or the reason it cannot)."""
-        payload = _body()
+        body = _read(_ParseRequest, _body())
         try:
-            raw = yaml.safe_load(_field(payload, "yaml_text"))
+            raw = yaml.safe_load(body.yaml_text)
         except yaml.YAMLError as e:
             return jsonify({"error": f"malformed YAML: {e}"}), 400
         if not isinstance(raw, dict):
@@ -286,19 +497,19 @@ def create_app(*, token: str | None, config_path: Path | None = None) -> Flask:
     @app.get("/api/browse")
     def browse() -> Any:
         """One directory level for the path pickers (local machine, local user)."""
-        requested = request.args.get("path") or str(Path.home())
-        path = agent_tools.expand_user_path(requested).resolve()
-        if not path.is_dir():
-            return jsonify({"error": f"not a directory: {path}"}), 400
+        requested = _query(_BrowseQuery).path or str(Path.home())
+        path = expand_user_path(requested).resolve()
         try:
             entries = sorted(
                 (
-                    {"name": child.name, "path": str(child), "dir": child.is_dir()}
-                    for child in path.iterdir()
+                    {"name": child.name, "path": str(child), "dir": is_dir}
+                    for child, is_dir in io.entries(path)
                     if not child.name.startswith(".")
                 ),
                 key=lambda e: (not e["dir"], str(e["name"]).lower()),
             )
+        except (FileNotFoundError, NotADirectoryError):
+            return jsonify({"error": f"not a directory: {path}"}), 400
         except OSError as e:
             # A picker walks wherever the filesystem leads — another user's mode-700
             # directory, /lost+found — and an unreadable stop is an ordinary answer for
@@ -311,52 +522,40 @@ def create_app(*, token: str | None, config_path: Path | None = None) -> Flask:
         """Write the editor's YAML to disk — the artifact the whole GUI exists to make.
 
         Deliberately unvalidated — Save is for drafts too, and the Validate button is
-        its own action — but atomic like :func:`chemrefine.agent_tools.save_config`'s
-        write: a kill mid-save must not truncate the config a run is pointed at. An
-        unwritable destination is a plain 400, like every other bad input here.
+        its own action — but whole or not at all, like
+        :func:`chemrefine.agent_tools.save_config`'s write: a kill mid-save must not
+        truncate the config a run is pointed at. A destination the filesystem refuses is
+        :class:`~chemrefine.errors.WriteRefusedError`, which :func:`surface` answers in the
+        documented shape, as it answers the agent's save.
         """
-        payload = _body()
-        destination = agent_tools.expand_user_path(_field(payload, "path"))
-        try:
-            atomic_write(destination, _field(payload, "yaml_text").encode("utf-8"))
-        except OSError as e:
-            return jsonify({"error": f"cannot write {destination}: {e}"}), 400
+        body = _read(_SaveRequest, _body())
+        destination = expand_user_path(body.path)
+        io.write_user_file(destination, body.yaml_text)
         return jsonify({"path": str(destination)})
 
     @app.post("/api/scaffold")
     def scaffold() -> Any:
         """Fill the saved config's template gaps with starters (kept/written report).
 
-        ``overwrite`` is the one boolean on the wire and is typed like every other field
-        — a JSON ``true``/``false``, never Python truthiness. Coerced with ``bool()``, the
-        string ``"false"`` is true, and true here replaces every existing template with a
-        starter: the one request on this app that can destroy a user's edits must refuse
-        a value it cannot read rather than guess.
+        ``overwrite`` is typed like every other field — a JSON ``true``/``false``, never
+        Python truthiness. Coerced with ``bool()``, the string ``"false"`` is true, and true
+        here replaces every existing template with a starter: the one request on this app
+        that can destroy a user's edits must refuse a value it cannot read rather than guess.
         """
-        payload = _body()
-        return jsonify(
-            agent_tools.scaffold_templates(
-                _field(payload, "config_path"),
-                overwrite=_typed(payload.get("overwrite", False), "overwrite", bool),
-            )
-        )
+        body = _read(_ScaffoldRequest, _body())
+        return jsonify(agent_tools.scaffold_templates(body.config_path, overwrite=body.overwrite))
 
     @app.get("/api/template")
     def read_template() -> Any:
         """One step's template text for the inline editor."""
-        return jsonify(agent_tools.read_template(_arg("config_path"), _step_key(_arg("step"))))
+        query = _query(_TemplateQuery)
+        return jsonify(agent_tools.read_template(query.config_path, query.step))
 
     @app.post("/api/template")
     def write_template() -> Any:
         """Save the inline editor's template text."""
-        payload = _body()
-        return jsonify(
-            agent_tools.write_template(
-                _field(payload, "config_path"),
-                _step_key(_field(payload, "step", object)),
-                _field(payload, "text"),
-            )
-        )
+        body = _read(_TemplateWriteRequest, _body())
+        return jsonify(agent_tools.write_template(body.config_path, body.step, body.text))
 
     @app.get("/api/structure")
     def structure() -> Any:
@@ -370,14 +569,13 @@ def create_app(*, token: str | None, config_path: Path | None = None) -> Flask:
         ``mode_index`` asks for the structure *with* a normal mode's displacement columns,
         which is what the viewer animates.
         """
-        step = request.args.get("step")
-        mode = request.args.get("mode_index")
+        query = _query(_StructureQuery)
         return jsonify(
             agent_tools.get_structure(
-                _arg("config_path"),
-                _step_key(step) if step not in (None, "") else None,
-                structure_id=request.args.get("structure_id"),
-                mode_index=_wire_int(mode, "mode_index") if mode not in (None, "") else None,
+                query.config_path,
+                query.step or None,
+                structure_id=query.structure_id,
+                mode_index=query.mode_index,
             )
         )
 
@@ -389,13 +587,8 @@ def create_app(*, token: str | None, config_path: Path | None = None) -> Flask:
         above. Offering only what exists is what stops the pane asking for a mode number the
         step never computed — the request that could only ever fail.
         """
-        step = request.args.get("step")
-        return jsonify(
-            agent_tools.list_structures(
-                _arg("config_path"),
-                _step_key(step) if step not in (None, "") else None,
-            )
-        )
+        query = _query(_StepQuery)
+        return jsonify(agent_tools.list_structures(query.config_path, query.step or None))
 
     @app.post("/api/structure-file")
     def structure_file() -> Any:
@@ -411,60 +604,44 @@ def create_app(*, token: str | None, config_path: Path | None = None) -> Flask:
         and conflating "show me this molecule" with "open this project" is how one of them
         ends up doing the other by accident.
         """
-        payload = _body()
-        path = _optional(payload, "path")
-        if path:
-            return jsonify(agent_tools.read_structure_file(path))
-        if "text" not in payload:
-            return jsonify({"error": "send either a path, or a name and text"}), 400
-        return jsonify(
-            agent_tools.read_structure_text(
-                _optional(payload, "name") or "structure", _field(payload, "text")
-            )
-        )
+        body = _read(_StructureFileRequest, _body())
+        if body.path:
+            return jsonify(agent_tools.read_structure_file(body.path))
+        if body.text is None:
+            raise ConfigError("send either a path, or a name and text")
+        return jsonify(agent_tools.read_structure_text(body.name or "structure", body.text))
 
     @app.post("/api/summary")
     def summary() -> Any:
         """The dry-run-style execution summary for a saved config."""
-        payload = _body()
-        return jsonify(agent_tools.summarize_config(_field(payload, "config_path")))
+        body = _read(_ConfigRequest, _body())
+        return jsonify(agent_tools.summarize_config(body.config_path))
 
     @app.post("/api/status")
     def status() -> Any:
         """Where the tree stands — lock holder, per-step progress, log tail."""
-        payload = _body()
-        return jsonify(
-            agent_tools.run_status(
-                _field(payload, "config_path"),
-                log_tail_lines=_wire_int(payload.get("log_tail_lines", 40), "log_tail_lines"),
-            )
-        )
+        body = _read(_StatusRequest, _body())
+        return jsonify(agent_tools.run_status(body.config_path, log_tail_lines=body.log_tail_lines))
 
     @app.post("/api/results")
     def results() -> Any:
         """A paginated slice of steps.csv for the dashboard's results table."""
-        payload = _body()
+        body = _read(_ResultsRequest, _body())
         return jsonify(
             agent_tools.get_results(
-                _field(payload, "config_path"),
-                step=payload.get("step"),
-                limit=_wire_int(payload.get("limit", 20), "limit"),
-                offset=_wire_int(payload.get("offset", 0), "offset"),
+                body.config_path, step=body.step, limit=body.limit, offset=body.offset
             )
         )
 
     @app.post("/api/failures")
     def failures() -> Any:
         """The failure ledger plus the suggested recovery action."""
-        payload = _body()
-        return jsonify(
-            agent_tools.get_failures(_field(payload, "config_path"), step=payload.get("step"))
-        )
+        body = _read(_FailuresRequest, _body())
+        return jsonify(agent_tools.get_failures(body.config_path, step=body.step))
 
-    # One user, one browser, one conversation: the chat state lives on the app instance
-    # (history = PydanticAI's own message list; pending = the suspended run awaiting the
-    # human's allow/deny verdicts).
-    chat_state: dict[str, Any] = {"history": None, "pending": None}
+    # One user, one browser, one conversation: the chat state lives on the app instance.
+    chat = _Chat()
+
     # One conversation, but four waitress threads — and a turn is a read-modify-write
     # around a model call that takes seconds to a minute. Two overlapping POSTs would
     # both run from the same history and the last writer would win: a turn's messages
@@ -542,16 +719,17 @@ def create_app(*, token: str | None, config_path: Path | None = None) -> Flask:
 
         payload = _body()
         try:
-            # The four reads sit inside the try for the reason the resolve does: a
+            # The settings are read inside the try for the reason the resolve is: a
             # provider, model, URL or key of the wrong JSON type is a verdict about the
             # panel's settings, answered as a finding like every other unusable value
             # here. A key that cannot be a header is `resolve`'s refusal too — judged on
             # the resolved key, so a blank box means what it means at every entry point.
+            settings = _read(_ProviderSettings, payload)
             resolved = providers.ProviderConfig.resolve(
-                _optional(payload, "provider") or "custom",
-                model=_optional(payload, "model"),
-                base_url=_optional(payload, "base_url"),
-                api_key=_optional(payload, "api_key"),
+                settings.provider or "custom",
+                model=settings.model,
+                base_url=settings.base_url,
+                api_key=settings.api_key,
             )
         except ChemRefineError as e:
             return jsonify({"ok": False, "findings": [str(e)]})
@@ -562,7 +740,7 @@ def create_app(*, token: str | None, config_path: Path | None = None) -> Flask:
     def agent_chat() -> Any:
         """One agent turn at a time: contend on the lock, then run it.
 
-        A turn is a read-modify-write of ``chat_state`` around the model call, so
+        A turn is a read-modify-write of ``chat`` around the model call, so
         overlapping requests must not interleave — see ``chat_lock`` above for what a
         lost race costs. The contended answer is a 409 in the same ``{error: …}`` shape
         as every other refusal here, so the panel flashes it like any other.
@@ -581,82 +759,104 @@ def create_app(*, token: str | None, config_path: Path | None = None) -> Flask:
         turn takes seconds to a minute inside this worker thread); the reply is either
         text or a list of approval requests the frontend renders as allow/deny cards.
         Provider errors — an unreachable Ollama, a bad key — come back as a 502 with the
-        message, not a traceback: at the network boundary the failure is the answer.
+        message, not a traceback: at the network boundary the failure is the answer. A tool
+        that crashes is this server's failure, a 500 named for the tool, with its traceback
+        in the log rather than the reply.
         """
         from pydantic_ai import DeferredToolRequests, DeferredToolResults
 
-        from chemrefine.agent.harness import build_web_agent
+        from chemrefine.agent.harness import (
+            TurnFailed,
+            answerable,
+            build_web_agent,
+            endpoint_failure_text,
+            run_turn,
+        )
         from chemrefine.agent.providers import ProviderConfig
 
-        payload = _body()
-        if payload.get("reset"):
-            chat_state["history"] = None
-            chat_state["pending"] = None
-            return jsonify({"reply": None, "pending": None, "reset": True})
-        resolved = ProviderConfig.resolve(
-            _optional(payload, "provider") or "custom",
-            model=_optional(payload, "model"),
-            base_url=_optional(payload, "base_url"),
-            api_key=_optional(payload, "api_key"),
-        )
+        try:
+            # Everything decidable before a model is built: a reset, and every refusal —
+            # answered with what is still pending, since nothing here takes the paused run.
+            body = _read(_ChatRequest, _body())
+            if body.reset:
+                chat.history = None
+                chat.pending = None
+                return jsonify(chat.answer(reply=None, reset=True))
+            # The conversation this turn continues, which is the suspended run's whenever
+            # one is waiting: its verdicts resume it, and a message sent past it (from a
+            # second tab, a reloaded page) closes its calls as never run — continuing from
+            # the history before it dropped the message that raised them. A config save is
+            # this turn's when that history had not seen it.
+            started = chat.history
+            verdicts: DeferredToolResults | None = None
+            if body.approvals:
+                if chat.pending is None:
+                    raise ConfigError("no suspended run to resume")
+                # Exactly the calls waiting, checked here: the run would refuse any other set
+                # only after the cards were taken, leaving nothing for them to resume.
+                waiting = [card["id"] for card in chat.pending.cards]
+                if set(body.approvals) != set(waiting):
+                    raise ConfigError(f"the verdicts must answer exactly the calls {waiting}")
+                started = chat.pending.messages
+                verdicts = DeferredToolResults(approvals=dict(body.approvals))
+            elif chat.pending is not None:
+                started = answerable(chat.pending.messages)
+            resolved = ProviderConfig.resolve(
+                body.provider or "custom",
+                model=body.model,
+                base_url=body.base_url,
+                api_key=body.api_key,
+            )
+        except ChemRefineError as e:
+            return jsonify(chat.answer(**_refusal(e))), 400
         try:
             # Inside the try, not above it: `Agent("gpt-5-mini")` raises `UserError` at
             # construction for a name PydanticAI cannot place, and that is neither an
-            # HTTPException nor a ChemRefineError — so `surface` re-raised it as a 500 with
-            # a traceback, for a typo in the model box. It belongs with the other
+            # HTTPException nor a ChemRefineError — so `surface` would re-raise it as a 500
+            # with a traceback, for a typo in the model box. It belongs with the other
             # outside-world failures, as the panel's 502.
             # The GUI's *current* file wins over the launch argument: the user may have
             # saved somewhere else since, and telling the agent about a path the editor
-            # left behind is how "work on the file I just saved" reached the wrong one.
+            # left behind would send "work on the file I just saved" to the wrong one.
             # `or`, not `is None`, so an empty string from a page with nothing saved yet
             # falls back rather than becoming a config_path of "".
             agent = build_web_agent(
                 resolved.build_model(),
-                config_path=payload.get("config_path")
+                config_path=body.config_path
                 or (str(config_path) if config_path is not None else None),
             )
-            if payload.get("approvals"):
-                pending = chat_state["pending"]
-                if pending is None:
-                    return jsonify({"error": "no suspended run to resume"}), 400
-                result = agent.run_sync(
-                    message_history=pending,
-                    deferred_tool_results=DeferredToolResults(
-                        approvals={
-                            k: _typed(v, f"approvals.{k}", bool)
-                            for k, v in _field(payload, "approvals", dict).items()
-                        }
-                    ),
-                )
+            # Taken, not read, once a run starts: verdicts run the approved calls before the
+            # model is asked anything, and a message has closed the calls it went past —
+            # either way a failure leaves no run for the cards to answer, and answering them
+            # again would run those calls twice.
+            chat.pending = None
+            if verdicts is not None:
+                result = run_turn(agent, message_history=started, deferred_tool_results=verdicts)
             else:
-                result = agent.run_sync(
-                    _field(payload, "message"), message_history=chat_state["history"]
-                )
-        except ChemRefineError:
-            # A tool's own failure keeps its documented {error, exit_code} shape.
-            raise
-        except Exception as e:  # the model endpoint is the outside world
-            return jsonify({"error": f"model endpoint failed: {e}"}), 502
-        # Computed once, before the branch, and reported on both: an approved write and a
-        # fresh batch of approval cards arrive in the *same* turn, so a signal attached
-        # only to the text branch would be silently dropped exactly when the agent is
-        # working steadily.
-        wrote_config = _config_written_by(result)
-        if isinstance(result.output, DeferredToolRequests):
-            chat_state["pending"] = result.all_messages()
-            return jsonify(
-                {
-                    "reply": None,
-                    "wrote_config": wrote_config,
-                    "pending": [
-                        {"id": call.tool_call_id, "tool": call.tool_name, "args": call.args}
-                        for call in result.output.approvals
-                    ],
-                }
+                result = run_turn(agent, body.message, message_history=started)
+        except ChemRefineError as e:
+            # The harness refusing its own settings while the agent is built (an unusable
+            # CHEMREFINE_LLM_TIMEOUT), in the documented shape — with what is still pending,
+            # so the page offers only cards that can be answered. A tool's refusal never
+            # lands here: it is the tool's answer to the model.
+            return jsonify(chat.answer(**_refusal(e))), 400
+        except TurnFailed as e:
+            # The run failed part-way, and what it did first is the conversation now: the
+            # message, and every approved call that ran with its result. A tool's crash is
+            # this server's own failure (logged with its traceback by the harness), the
+            # endpoint's the outside world's.
+            return jsonify(chat.ended(e.messages, started, error=str(e))), (
+                500 if e.crashed else 502
             )
-        chat_state["history"] = result.all_messages()
-        chat_state["pending"] = None
-        return jsonify({"reply": result.output, "pending": None, "wrote_config": wrote_config})
+        except Exception as e:  # the model endpoint is the outside world
+            return jsonify(chat.answer(error=endpoint_failure_text(e))), 502
+        if isinstance(result.output, DeferredToolRequests):
+            cards = [
+                {"id": call.tool_call_id, "tool": call.tool_name, "args": call.args}
+                for call in result.output.approvals
+            ]
+            return jsonify(chat.ended(result.all_messages(), started, cards=cards, reply=None))
+        return jsonify(chat.ended(result.all_messages(), started, reply=result.output))
 
     @app.post("/api/run")
     def run() -> Any:
@@ -666,28 +866,20 @@ def create_app(*, token: str | None, config_path: Path | None = None) -> Flask:
         ``{error, exit_code: 10}`` shape; the browser confirmed the action already,
         and the child outlives this server exactly as it outlives an agent session.
 
-        The two budgets are wire numbers and go through :func:`_wire_int` like the
-        rest of them.
+        The two budgets are wire numbers (:data:`_CountOrUnset`) like the rest of them, and
+        the two that reach a *child process*: ``start_run`` renders them onto its argv,
+        where one Typer cannot read is exit 2 into a log nobody is watching — after this
+        call has already returned a pid and a log path. Unset stays unset, because the
+        callee reads ``None`` as "resolve it yourself".
         """
-        payload = _body()
-        # These are the two numbers that reach a *child process*: `start_run` renders
-        # them onto its argv, where one Typer cannot read is exit 2 into a log nobody is
-        # watching — after this call has already returned a pid and a log path. That is
-        # the failure `start_run`'s own docstring promises to refuse here rather than
-        # there, and the guard the rest of this app's numbers already have.
-        #
-        # The `not in (None, "")` sentinel rather than `payload.get(key, default)`: the
-        # callee's "unset" is `None` (auto-resolve), so absence has to stay absent — the
-        # same shape `/api/structure` uses for `mode_index`.
-        cores = payload.get("max_cores")
-        gpus = payload.get("max_gpus")
+        body = _read(_RunRequest, _body())
         return jsonify(
             agent_tools.start_run(
-                _field(payload, "config_path"),
-                action=payload.get("action", "run"),
-                target=payload.get("target"),
-                max_cores=_wire_int(cores, "max_cores") if cores not in (None, "") else None,
-                max_gpus=_wire_int(gpus, "max_gpus") if gpus not in (None, "") else None,
+                body.config_path,
+                action=body.action,
+                target=body.target,
+                max_cores=body.max_cores,
+                max_gpus=body.max_gpus,
             )
         )
 
@@ -695,46 +887,44 @@ def create_app(*, token: str | None, config_path: Path | None = None) -> Flask:
 
 
 def _config_payload(path: Path) -> dict[str, str]:
-    """One config file as the page wants it — the shape ``bootstrap`` has always sent."""
+    """One config file as the page wants it — the shape ``bootstrap`` sends."""
     return {"path": str(path), "yaml_text": io.read_utf8(path, what="config")}
 
 
-def _config_written_by(result: Any) -> str | None:
+def _config_written_by(messages: Sequence[Any], started: Sequence[Any] | None) -> str | None:
     """The path an agent turn saved a config to, or ``None`` if it saved none.
 
-    Read off the turn's own messages rather than guessed at from the reply text. Four
-    conditions, and each excludes a real case: the part must be a tool *return* (a request
-    is not a write), from ``save_config`` (the other mutating tools touch templates, seeds
-    and runs, never the YAML), with ``outcome`` success (a denied call still leaves a part
-    behind), and carrying ``written: True`` — because ``save_config`` reports
-    ``written: False`` *without raising* when validation refuses the draft, which is the
-    case that would otherwise have the editor adopt a file that was never saved.
+    Read off the turn's own messages rather than guessed at from the reply text:
+    ``messages`` is the conversation the turn ended with — returned, or carried by its
+    failure — and ``started`` the one it continued. Five conditions, and each excludes a
+    real case: the part must be a tool *return* (a request is not a write), one this turn
+    added (an earlier turn's save is not this one's), from ``save_config`` (the other
+    mutating tools touch templates, seeds and runs, never the YAML), with ``outcome``
+    success (a denied call still leaves a part behind), and carrying ``written: True`` —
+    because ``save_config`` reports ``written: False`` *without raising* when validation
+    refuses the draft, which is the case that would otherwise have the editor adopt a file
+    that was never saved.
+
+    The turn's own returns are the ones after as many as ``started`` holds: a run keeps the
+    history it takes in, in order, ahead of what it adds. Counted by return, not located by
+    message or by call — the run merges adjacent messages as it takes a history in, so a
+    message's position moves, and a provider may reuse a call id in a later response, so
+    an id seen before can still be this turn's save.
     """
     from pydantic_ai.messages import ToolReturnPart
 
-    for message in result.new_messages():
-        for part in getattr(message, "parts", []):
-            if (
-                isinstance(part, ToolReturnPart)
-                and part.tool_name == "save_config"
-                and part.outcome == "success"
-                and isinstance(part.content, dict)
-                and part.content.get("written") is True
-            ):
-                return str(part.content.get("path"))
+    def returns(history: Sequence[Any]) -> list[Any]:
+        return [p for message in history for p in message.parts if isinstance(p, ToolReturnPart)]
+
+    for part in returns(messages)[len(returns(started or ())) :]:
+        if (
+            part.tool_name == "save_config"
+            and part.outcome == "success"
+            and isinstance(part.content, dict)
+            and part.content.get("written") is True
+        ):
+            return str(part.content.get("path"))
     return None
-
-
-def _step_key(value: str | int) -> int | str:
-    """A step selector from the wire: digits mean the step number, anything else a name.
-
-    ``isdecimal``, not ``isdigit``, and for the reason ``StepConfig.matches`` uses it:
-    ``isdigit`` accepts the Unicode ``No`` category that ``int`` rejects, so ``step=²``
-    raised a bare ``ValueError`` here — a 500 with a traceback out of the handler, where
-    every other bad selector is the documented ``{error, exit_code}`` 400.
-    """
-    text = str(value)
-    return int(text) if text.isdecimal() else text
 
 
 def _canonical_order(raw: Any) -> Any:

@@ -1,13 +1,13 @@
-"""MkDocs hook: the engine and backend tables, generated from the registry.
+"""MkDocs hook: the engine, backend and extras tables, generated from the code.
 
-Every roster the docs used to type by hand already exists in the code — the engines in
+The rosters these tables show already exist in the code — the engines in
 :data:`chemrefine.engines.api.ENGINES` with their capabilities detected by ``isinstance``,
 the backends in each provisionable engine's ``backend_extras()``, the MLIP task names in
-:mod:`chemrefine.engines.mlip.registry`, the pip extras in ``pyproject.toml``. Typing them
-a second time in prose is what let ``qchem`` go missing from seven pages and exit code
-``10`` from the CLI list. So the pages carry a directive and this hook fills it in at
-build time: a registered engine is described the moment it registers, and no roster can
-disagree with the registry because there is only one.
+:mod:`chemrefine.engines.mlip.registry`, the pip extras in ``pyproject.toml``. A roster
+typed a second time in prose drifts from the registry with the next engine. So the pages
+carry a directive and this hook fills it in at build time: a registered engine is
+described the moment it registers, and no roster can disagree with the registry because
+there is only one.
 
 Facts only. What a knob *means* — that Q-Chem takes its parallelism on the command line
 where ORCA takes it in ``%pal`` — is not in the models (they declare no field
@@ -61,7 +61,8 @@ def _table(header: tuple[str, ...], rows: list[tuple[str, ...]]) -> str:
 
 
 def _engines_table() -> str:
-    """Every registered engine: its template, `operation:` vocabulary, NMS, backends."""
+    """Every registered engine: its template, `operation:` vocabulary, NMS, executables,
+    backends."""
     from chemrefine.introspect import describe_engines
 
     rows: list[tuple[str, ...]] = []
@@ -76,10 +77,28 @@ def _engines_table() -> str:
                 # engine that does not declare one treats `operation:` as a free label.
                 _code_list(d.operations, "any — treated as a label"),
                 "yes" if "nms" in d.capabilities else "—",
+                _code_list(d.executable_keys, "—"),
                 _code_list(d.backend_extras, "none needed"),
             )
         )
-    return _table(("Engine", "Step template", "`operation:`", "NMS", "Backend env"), rows)
+    return _table(
+        ("Engine", "Step template", "`operation:`", "NMS", "`executables:`", "Backend env"), rows
+    )
+
+
+def _releases(tasks: list[str]) -> str:
+    """The ``model_name`` releases a backend's tasks declare, or that it declares none."""
+    from chemrefine.engines.mlip.registry import backend_spec
+
+    if not tasks:
+        return "—"
+    library = backend_spec(tasks[0]).library
+    cells = [
+        f"`{task}`: " + _code_list(library.releases[task], "none")
+        for task in tasks
+        if task in library.releases
+    ]
+    return "; ".join(cells) or "not declared"
 
 
 def _backends_table() -> str:
@@ -89,6 +108,7 @@ def _backends_table() -> str:
         backend_spec,
         registered_backends,
         registered_trainers,
+        trainer_for,
     )
     from chemrefine.introspect import describe_engines
 
@@ -114,19 +134,32 @@ def _backends_table() -> str:
             if extra in d.backend_extras
             and (d.name != "mlip-train" or any(t in trainable for t in tasks))
         ]
+        # What an `mlip-train` step with no `model_name` starts from: the trainer's declared
+        # release, or from scratch when it declares none.
+        starts = sorted({trainer_for(t).default_foundation for t in tasks if t in trainable})
         rows.append(
             (
                 f"`{extra}`",
                 _code_list(users, "—"),
                 _code_list(tasks, "—"),
+                _releases(tasks),
+                ", ".join(f"`{_cell(s)}`" if s else "scratch" for s in starts) or "—",
                 _code_list(_third_party(extra), "—"),
             )
         )
-    return _table(("Backend", "Engines", "`task_name`(s)", "Installs"), rows)
+    header = (
+        "Backend",
+        "Engines",
+        "`task_name`(s)",
+        "`model_name` releases",
+        "Trains from, unset",
+        "Installs",
+    )
+    return _table(header, rows)
 
 
 def _extras_table() -> str:
-    """Every pip extra in ``pyproject.toml`` — the half the install page never listed."""
+    """Every pip extra in ``pyproject.toml``: what each installs and which extras it pulls in."""
     optional = _optional_dependencies()
     rows: list[tuple[str, ...]] = []
     for extra in sorted(optional):

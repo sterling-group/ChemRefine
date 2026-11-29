@@ -13,9 +13,11 @@ hand-rolled lookalikes.
 from __future__ import annotations
 
 import ast
+import errno
 import inspect
 import json
 import os
+import re
 import socket
 import subprocess
 import textwrap
@@ -25,9 +27,16 @@ from typing import Any, ClassVar
 import pytest
 import yaml
 
-from chemrefine import agent_tools, cache, io, pipeline
+from chemrefine import agent_tools, cache, ids, io, pipeline
 from chemrefine.cache import save_failure_records
-from chemrefine.errors import ConfigError, JobSubmissionError, RunLockError
+from chemrefine.errors import (
+    ConfigError,
+    JobSubmissionError,
+    OutputTreeError,
+    RunLockError,
+    WriteRefusedError,
+)
+from chemrefine.quantities import DEFAULT_TEMPERATURE_K
 from chemrefine.state import FailureKind, FailureRecord
 
 
@@ -53,6 +62,39 @@ def test_every_mutating_tool_name_names_a_tool():
     """
     phantom = agent_tools.MUTATING_TOOLS - {tool.__name__ for tool in agent_tools.TOOLS}
     assert not phantom, f"MUTATING_TOOLS entries naming no tool: {sorted(phantom)}"
+
+
+def test_answering_hands_a_refusal_to_the_channel_and_marks_a_crash_with_its_tool():
+    """The one failure contract, framework-free: which errors are answers, and how they read.
+
+    A ``ChemRefineError`` leaves through the harness's channel by class and message, its
+    original kept as the cause; anything else is a crash and leaves as ``ToolCrashed``,
+    named for its tool, with the original as its cause — never through the channel. The
+    wrapper is invisible to schema derivation — same name, docstring and signature.
+    """
+
+    class Channel(Exception):
+        """Stands in for ``ToolError`` / ``ToolFailed``: takes the message, nothing else."""
+
+    def refuses(step: int) -> str:
+        """Refuse every step."""
+        raise RunLockError(f"a driver already holds step {step}")
+
+    def crashes() -> str:
+        """Fail the way a bug does."""
+        raise KeyError("internal")
+
+    answered = agent_tools.answering(refuses, Channel)
+    with pytest.raises(Channel, match=r"^RunLockError: a driver already holds step 3$") as info:
+        answered(step=3)
+    assert isinstance(info.value.__cause__, RunLockError)
+    with pytest.raises(
+        agent_tools.ToolCrashed, match=r"^tool crashes crashed: KeyError: 'internal'$"
+    ) as crash:
+        agent_tools.answering(crashes, Channel)()
+    assert isinstance(crash.value.__cause__, KeyError)
+    assert answered.__name__ == "refuses" and answered.__doc__ == "Refuse every step."
+    assert inspect.signature(answered) == inspect.signature(refuses)
 
 
 # ---------------------------------------------------------------------------
@@ -131,32 +173,33 @@ def test_save_config_passes_warnings_through_without_blocking(tmp_path: Path):
     assert destination.exists()
 
 
-def _fortress(tmp_path: Path) -> Path:
-    """An unwritable directory, or a skip where the wall cannot be built (root)."""
+def _fortress(tmp_path: Path, wall: str = "fortress") -> Path:
+    """An unwritable directory at ``wall``, or a skip where the wall cannot be built (root)."""
     if os.geteuid() == 0:
         pytest.skip("root writes everywhere; the permission wall cannot be built")
-    fortress = tmp_path / "fortress"
-    fortress.mkdir()
+    fortress = tmp_path / wall
+    fortress.mkdir(parents=True)
     fortress.chmod(0o555)
     return fortress
 
 
-def test_save_config_answers_an_unwritable_destination_with_the_contract(tmp_path: Path):
-    """A disk refusal is the module's ConfigError, not a raw OSError.
+def test_save_config_names_a_destination_the_filesystem_refuses(tmp_path: Path):
+    """A destination that refuses a config that validated is a write refusal, never a config's.
 
-    The module promises every failure carries the documented exit code; a raw ``OSError``
-    reached the GUI's handler, which re-raises anything outside the taxonomy — a 500 with
-    a logged traceback for what is an ordinary bad destination (a read-only tree, ENOSPC
-    on scratch). ``/api/save`` already answers this with a 400 "like every other bad input
-    here"; these are its siblings, held to the same rule.
+    The text was judged runnable a line earlier, so nothing in it is to change: the answer
+    names the file and the filesystem's reason under the class and code of a refused write,
+    where ``ConfigError`` would tell an agent to rewrite a YAML that was right.
     """
     fortress = _fortress(tmp_path)
     text = yaml.safe_dump({"steps": [{"step": 1, "engine": "fake"}]})
     try:
-        with pytest.raises(ConfigError, match="cannot write"):
+        with pytest.raises(WriteRefusedError) as refusal:
             agent_tools.save_config(str(fortress / "input.yaml"), text)
     finally:
         fortress.chmod(0o755)
+    assert type(refusal.value) is WriteRefusedError
+    assert str(refusal.value) == f"cannot write {fortress / 'input.yaml'}: Permission denied"
+    assert refusal.value.exit_code == 11
 
 
 def test_a_home_the_host_cannot_resolve_is_the_contracts_refusal():
@@ -243,6 +286,22 @@ def test_build_structures_writes_under_the_expanded_out_dir(
     assert not (Path.cwd() / "~").exists()
 
 
+def test_a_folder_called_tilde_keeps_its_name_through_the_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """``./~/seeds`` is a directory named ``~``, and every path a tool reports names it still.
+
+    Kept relative, it printed as ``~/seeds`` — text that every reader next door takes for
+    the user's home — so the files written and the files read back came apart.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    built = agent_tools.build_structures("./~/seeds", xyz_text="2\n\nH 0 0 0\nH 0.74 0 0\n")
+    written = tmp_path / "~" / "seeds" / "structure_0.xyz"
+    assert built["written"] == [str(written)]
+    assert agent_tools.read_structure_file(built["written"][0])["path"] == str(written)
+
+
 def test_validate_config_resolves_against_the_expanded_base_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -266,9 +325,9 @@ def test_a_template_write_that_fails_leaves_the_edited_template_intact(
 
     Written in place, a kill or a full disk between the truncate and the write left a
     zero-length ``step1.inp`` where the user's edited one had been, and the next run
-    rendered the stub. The config writer beside it already went through
-    ``cache.atomic_write``; this pins the template writer to the same rule by failing the
-    write at its last step and finding the previous text still there.
+    rendered the stub. The config writer beside it goes through ``io.atomic_write``; this
+    pins the template writer to the same rule by failing the write at its last step and
+    finding the previous text still there.
     """
     path = _write_config(tmp_path, {"step": 1, "engine": "orca"})
     agent_tools.write_template(str(path), 1, "! Mine\n")
@@ -279,14 +338,14 @@ def test_a_template_write_that_fails_leaves_the_edited_template_intact(
         raise OSError("No space left on device")
 
     monkeypatch.setattr(os, "fsync", refuse)
-    with pytest.raises(ConfigError, match="cannot write template"):
+    with pytest.raises(WriteRefusedError, match="No space left on device"):
         agent_tools.write_template(str(path), 1, "! Lost\n")
     assert Path(template["path"]).read_text(encoding="utf-8") == "! Mine\n"
     assert not list(Path(template["path"]).parent.glob(".tmp_*"))
 
 
-def test_write_template_answers_an_unwritable_destination_with_the_contract(tmp_path: Path):
-    """The same rule for the inline template editor's write."""
+def test_write_template_names_a_destination_the_filesystem_refuses(tmp_path: Path):
+    """The same rule for the inline template editor's write: the file, then the reason."""
     fortress = _fortress(tmp_path)
     path = tmp_path / "input.yaml"
     path.write_text(
@@ -294,10 +353,60 @@ def test_write_template_answers_an_unwritable_destination_with_the_contract(tmp_
         encoding="utf-8",
     )
     try:
-        with pytest.raises(ConfigError, match="cannot write template"):
+        with pytest.raises(WriteRefusedError) as refusal:
             agent_tools.write_template(str(path), 1, "! MyKeywords\n")
     finally:
         fortress.chmod(0o755)
+    assert type(refusal.value) is WriteRefusedError
+    assert str(refusal.value) == f"cannot write {fortress / 'step1.inp'}: Permission denied"
+
+
+def test_a_dropped_file_the_temp_directory_refuses_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The scratch copy of a dropped file is a write, and a refused one names where.
+
+    The read stages the text under the process's temp directory. One that is full, or not
+    this account's to write, refuses the copy: the answer names that directory under the
+    write refusal's class, where a bare ``OSError`` would be the builder's 500.
+    """
+    import tempfile
+
+    fortress = _fortress(tmp_path)
+    monkeypatch.setattr(tempfile, "tempdir", str(fortress))
+    try:
+        with pytest.raises(WriteRefusedError) as refusal:
+            agent_tools.read_structure_text("h2.xyz", "2\n\nH 0 0 0\nH 0.74 0 0\n")
+    finally:
+        fortress.chmod(0o755)
+    assert re.fullmatch(
+        rf"cannot write {re.escape(str(fortress))}: {re.escape(str(fortress))}/\S+: "
+        "Permission denied",
+        str(refusal.value),
+    ), str(refusal.value)
+    assert list(fortress.iterdir()) == []
+
+
+def test_a_dropped_file_no_temp_directory_takes_is_named(monkeypatch: pytest.MonkeyPatch):
+    """With no directory that takes a temporary file, the refusal names the copy.
+
+    The standard library answers that with an ``OSError`` of its own before any directory is
+    chosen, so there is no directory to name: the refusal is of the dropped file's copy, with
+    the library's sentence as the reason.
+    """
+    import errno
+    import tempfile
+
+    def nowhere() -> str:
+        raise FileNotFoundError(errno.ENOENT, "No usable temporary directory found in ['/tmp']")
+
+    monkeypatch.setattr(tempfile, "gettempdir", nowhere)
+    with pytest.raises(WriteRefusedError) as refusal:
+        agent_tools.read_structure_text("../h2.xyz", "2\n\nH 0 0 0\nH 0.74 0 0\n")
+    assert type(refusal.value) is WriteRefusedError
+    assert str(refusal.value) == (
+        "cannot write h2.xyz: No usable temporary directory found in ['/tmp']"
+    )
 
 
 def test_read_template_answers_an_unreadable_file_with_the_contract(tmp_path: Path):
@@ -350,6 +459,64 @@ def test_start_run_leaves_no_log_when_the_child_cannot_be_started(
     with pytest.raises(JobSubmissionError, match="could not start `chemrefine run`"):
         agent_tools.start_run(str(path))
     assert not list((tmp_path / "outputs" / "agent_runs").glob("*.log"))
+
+
+@pytest.mark.parametrize(
+    ("wall", "names_directory"),
+    [("outputs", True), ("outputs/agent_runs", False)],
+    ids=["directory", "log"],
+)
+def test_start_run_names_a_log_the_output_tree_will_not_take(
+    tmp_path: Path, recorded_popen, wall: str, names_directory: bool
+):
+    """A log the output tree refuses is the tree's refusal, and nothing is launched into it.
+
+    The log and its directory are files of the run's tree like any other, so a directory
+    this account cannot write answers as it answers a run: ``OutputTreeError`` naming the
+    log, and the directory when that is what was refused — no crash out of the ``mkdir``,
+    and no refused spawn out of the ``open``.
+    """
+    path = _write_config(tmp_path)
+    logs = ids.agent_runs_dir((tmp_path / "outputs").resolve())
+    fortress = _fortress(tmp_path, wall)
+    try:
+        with pytest.raises(OutputTreeError) as refusal:
+            agent_tools.start_run(str(path))
+    finally:
+        fortress.chmod(0o755)
+    reason = f"{logs}: Permission denied" if names_directory else "Permission denied"
+    named = rf"cannot write {re.escape(str(logs))}/\S+-run\.log: {re.escape(reason)}"
+    assert re.fullmatch(named, str(refusal.value)), str(refusal.value)
+    assert isinstance(refusal.value.__cause__, PermissionError)
+    assert recorded_popen.calls == []
+
+
+def test_start_run_keeps_the_spawn_refusal_when_its_log_will_not_go(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    """Removing the empty log is cleanup, and a refused cleanup never replaces the refusal.
+
+    The spawn the OS refused is what the caller has to hear about. A log the tree will not
+    let go of is logged beside it, by name, and stays where it was.
+    """
+    path = _write_config(tmp_path)
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise OSError(errno.EAGAIN, os.strerror(errno.EAGAIN))
+
+    def read_only(self: Path, missing_ok: bool = False) -> None:
+        raise OSError(errno.EROFS, os.strerror(errno.EROFS), str(self))
+
+    monkeypatch.setattr(subprocess, "Popen", refuse)
+    monkeypatch.setattr(Path, "unlink", read_only)
+    with pytest.raises(JobSubmissionError, match="could not start `chemrefine run`") as refusal:
+        agent_tools.start_run(str(path))
+    assert isinstance(refusal.value.__cause__, BlockingIOError)
+    [log] = ids.agent_runs_dir((tmp_path / "outputs").resolve()).glob("*.log")
+    assert (
+        f"could not clean up during BlockingIOError: cannot write {log}: Read-only file system"
+        in caplog.text
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -460,15 +627,21 @@ def test_start_run_renders_a_numeric_target_as_the_text_the_child_reads(
     assert all(isinstance(word, str) for word in call["argv"]), call["argv"]
 
 
-def test_start_run_ends_option_parsing_before_the_positionals(tmp_path: Path, recorded_popen):
+def test_start_run_ends_option_parsing_before_the_positionals(
+    tmp_path: Path, recorded_popen, monkeypatch: pytest.MonkeyPatch
+):
     """``--`` stands between the flags and the positionals on the child's argv.
 
     Belt and braces under the config model's leading-hyphen name refusal: whatever a
     positional looks like, the child's parser can never read it as an option — the
     failure mode was exit 2 into an unwatched log, after a pid was already returned.
+
+    The positional is the file the agent named, resolved: the child is no shell, so a
+    ``~/…`` handed on as typed names nothing it can open.
     """
+    monkeypatch.setenv("HOME", str(tmp_path))
     path = _write_config(tmp_path)
-    agent_tools.start_run(str(path))
+    agent_tools.start_run(f"~/{path.name}")
     [call] = recorded_popen.calls
     assert call["argv"][-2:] == ["--", str(path.resolve())]
 
@@ -506,7 +679,7 @@ def test_an_out_of_range_budget_is_refused_here_not_in_the_child(
     A ``0`` used to reach the child's argv, where the CLI flag exited 2 into a log nobody
     was watching yet, and ``run_status`` served that usage error as the newest log —
     after this call had already answered with a pid. The floor is the model's own
-    (``Config.with_overrides``), the one the child applies too, so the refusal here
+    (``Config.with_budgets``), the one the child applies too, so the refusal here
     carries the model's wording rather than a copy of it.
     """
     path = _write_config(tmp_path)
@@ -544,6 +717,14 @@ def test_start_run_refuses_a_live_lock_but_ignores_a_dead_one(tmp_path: Path, re
         encoding="utf-8",
     )
     with pytest.raises(RunLockError, match=str(os.getpid())):
+        agent_tools.start_run(str(path))
+    assert recorded_popen.calls == []
+
+    lock.write_text(
+        json.dumps({"pid": -7, "host": socket.gethostname(), "started": "then"}), encoding="utf-8"
+    )
+    # A holder no probe can answer for is refused like a live one, with the way out.
+    with pytest.raises(RunLockError, match="cannot be probed from here — delete the lock file"):
         agent_tools.start_run(str(path))
     assert recorded_popen.calls == []
 
@@ -605,10 +786,20 @@ def _reported_tree(tmp_path: Path) -> Path:
     )
     outputs = tmp_path / "outputs"
     io.save_step_csv(
-        energies_hartree=[-1.0, -0.9], structure_ids=["0", "1"], step_number=1, output_dir=outputs
+        energies_hartree=[-1.0, -0.9],
+        structure_ids=["0", "1"],
+        step_number=1,
+        path=ids.steps_report_path(outputs),
+        temperature_k=DEFAULT_TEMPERATURE_K,
+        energy_type="electronic",
     )
     io.save_step_csv(
-        energies_hartree=[-1.1], structure_ids=["0"], step_number=2, output_dir=outputs
+        energies_hartree=[-1.1],
+        structure_ids=["0"],
+        step_number=2,
+        path=ids.steps_report_path(outputs),
+        temperature_k=DEFAULT_TEMPERATURE_K,
+        energy_type="electronic",
     )
     step1 = outputs / "step1_screen"
     save_failure_records(
@@ -701,13 +892,13 @@ def test_a_tail_request_is_granted_up_to_the_ceiling_and_the_answer_says_so(tmp_
     """
     path = _reported_tree(tmp_path)
     log = next((tmp_path / "outputs" / "agent_runs").glob("*.log"))
-    total = agent_tools._MAX_TAIL_LINES + 5
+    total = 2000 + 5
     log.write_text("".join(f"line {i:06d}\n" for i in range(total)), encoding="utf-8")
 
     status = agent_tools.run_status(str(path), log_tail_lines=10**9)
-    assert len(status["log_tail"]) == agent_tools._MAX_TAIL_LINES
+    assert len(status["log_tail"]) == 2000
     assert status["log_tail"][-1] == f"line {total - 1:06d}"
-    assert status["log_tail_lines"] == agent_tools._MAX_TAIL_LINES
+    assert status["log_tail_lines"] == 2000
     assert agent_tools.run_status(str(path), log_tail_lines=2)["log_tail_lines"] == 2
 
 
@@ -745,7 +936,10 @@ def test_the_tail_is_read_from_the_end_not_by_reading_the_whole_log(tmp_path: Pa
         status = agent_tools.run_status(str(path), log_tail_lines=3)
 
     assert status["log_tail"] == ["line 059997", "line 059998", "line 059999"]
-    assert read < log.stat().st_size // 4  # a whole-file read is what this rules out
+    # Both bounds: below, the counted handle is the door the tail came through — a read
+    # through any other (the builtin `open`, `os.read`) counts nothing, and nothing is not
+    # cheap; above, a whole-file read is what this rules out.
+    assert 0 < read < log.stat().st_size // 4
 
 
 def test_a_multibyte_character_split_across_a_chunk_boundary_survives(
@@ -828,7 +1022,7 @@ def test_a_huge_limit_is_capped_and_says_so(tmp_path: Path):
     """
     path = _reported_tree(tmp_path)
     page = agent_tools.get_results(str(path), limit=10**9)
-    assert page["limit"] == agent_tools._MAX_ROWS
+    assert page["limit"] == 200
     assert page["total"] == 3  # three rows here, so the cap does not bite the result
     assert len(page["rows"]) == 3
     # A limit under the ceiling is passed through untouched.
@@ -850,6 +1044,9 @@ def test_get_failures_carries_the_taxonomy_and_the_next_move(tmp_path: Path):
     # `ChemRefineError.__subclasses__()`, which is direct-only, so a payload advertising
     # the whole taxonomy quietly shipped without the class a died-mid-run parse raises.
     assert everything["exit_codes"]["OutputTerminationError"] == 6
+    # Its own code, not the 1 a halted step exits with: what a wrapper tells a full disk by.
+    assert everything["exit_codes"]["OutputTreeError"] == 11
+    assert everything["exit_codes"]["WriteRefusedError"] == 11
     assert everything["suggested_action"] == "rerun-errors"
 
     clean = agent_tools.get_failures(str(path), step=2)

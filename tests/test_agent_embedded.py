@@ -12,13 +12,25 @@ not happen.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import logging
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, Self
 
 import pytest
 import yaml
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
+from pydantic_ai import DeferredToolRequests
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
 
@@ -32,9 +44,30 @@ from chemrefine.errors import ConfigError
 # ---------------------------------------------------------------------------
 
 
+def test_every_chat_variable_the_package_names_is_one_the_isolation_clears():
+    """``LLM_ENV`` is the list the suite clears, so a variable named beside it would leak.
+
+    Read off the source rather than listed: every string in the package that is a
+    ``CHEMREFINE_LLM_*`` name is one of the tuple's, and each of the tuple's is named there.
+    """
+    import ast
+    import re
+
+    import chemrefine
+    from chemrefine.agent.providers import LLM_ENV
+
+    named = {
+        node.value
+        for path in Path(chemrefine.__file__).parent.rglob("*.py")
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and re.fullmatch(r"CHEMREFINE_LLM_[A-Z_]+", node.value)
+    }
+    assert named == set(LLM_ENV)
+
+
 def test_provider_resolution_is_flags_env_preset(monkeypatch: pytest.MonkeyPatch):
-    for var in ("CHEMREFINE_LLM_MODEL", "CHEMREFINE_LLM_BASE_URL", "CHEMREFINE_LLM_API_KEY"):
-        monkeypatch.delenv(var, raising=False)
 
     ollama = ProviderConfig.resolve("ollama", model="qwen3")
     assert (ollama.base_url, ollama.api_key) == ("http://localhost:11434/v1", "ollama")
@@ -80,7 +113,6 @@ def test_a_key_that_cannot_be_a_header_is_refused_at_resolution(
     "invalid characters", while the chat endpoint beside it read the same blank as "use the
     environment". A fault in the environment's key is refused the same way, by name.
     """
-    monkeypatch.delenv("CHEMREFINE_LLM_API_KEY", raising=False)
     with pytest.raises(ConfigError, match="cannot be sent as an Authorization header"):
         ProviderConfig.resolve("ollama", model="qwen3", api_key=key)
     if "\x00" in key:
@@ -90,7 +122,7 @@ def test_a_key_that_cannot_be_a_header_is_refused_at_resolution(
         ProviderConfig.resolve("ollama", model="qwen3")
 
 
-def test_a_supplied_key_reaches_openai_and_hijacks_nothing_else(monkeypatch: pytest.MonkeyPatch):
+def test_a_supplied_key_reaches_openai_and_hijacks_nothing_else():
     """The one branch where a key changes which model object gets built.
 
     ``_PRESETS["openai"]`` carries no base URL, so ``build_model`` returned the bare name
@@ -103,8 +135,6 @@ def test_a_supplied_key_reaches_openai_and_hijacks_nothing_else(monkeypatch: pyt
     resolve the provider, credentials included), and hijack a native provider for anyone
     who merely has ``CHEMREFINE_LLM_API_KEY`` set.
     """
-    for var in ("CHEMREFINE_LLM_MODEL", "CHEMREFINE_LLM_BASE_URL", "CHEMREFINE_LLM_API_KEY"):
-        monkeypatch.delenv(var, raising=False)
 
     keyed = ProviderConfig.resolve("openai", model="gpt-5-mini", api_key="sk-panel")
     assert keyed.keyed_openai is True
@@ -124,31 +154,25 @@ def test_a_supplied_key_reaches_openai_and_hijacks_nothing_else(monkeypatch: pyt
         assert (config.probe_url is not None) == (not isinstance(config.build_model(), str))
 
 
-def test_provider_refusals_name_the_fix(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.delenv("CHEMREFINE_LLM_MODEL", raising=False)
+def test_provider_refusals_name_the_fix():
     with pytest.raises(ConfigError, match="unknown provider"):
         ProviderConfig.resolve("skynet")
     with pytest.raises(ConfigError, match="CHEMREFINE_LLM_MODEL"):
         ProviderConfig.resolve("custom")
 
 
-def test_resolve_refuses_a_non_http_base_url(monkeypatch: pytest.MonkeyPatch):
+def test_resolve_refuses_a_non_http_base_url():
     """The one resolver every caller shares refuses odd schemes before a key rides them.
 
     The GUI's chat endpoint feeds a request-supplied base URL into resolve, where it is
     paired with ``CHEMREFINE_LLM_API_KEY`` — the refusal has to live here, not only in
     the ``--check`` preflight.
     """
-    monkeypatch.delenv("CHEMREFINE_LLM_BASE_URL", raising=False)
     with pytest.raises(ConfigError, match="not HTTP"):
         ProviderConfig.resolve("custom", model="m", base_url="ftp://somewhere/v1")
 
 
-def test_build_model_pins_an_endpoint_or_passes_the_string_through(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    monkeypatch.delenv("CHEMREFINE_LLM_BASE_URL", raising=False)
-    monkeypatch.delenv("CHEMREFINE_LLM_API_KEY", raising=False)
+def test_build_model_pins_an_endpoint_or_passes_the_string_through():
     from pydantic_ai.models.openai import OpenAIChatModel
 
     pinned = ProviderConfig.resolve("ollama", model="qwen3").build_model()
@@ -223,7 +247,6 @@ def test_the_turn_timeout_defaults_and_can_be_overridden(monkeypatch: pytest.Mon
         chat_timeout_seconds,
     )
 
-    monkeypatch.delenv(CHAT_TIMEOUT_ENV, raising=False)
     assert chat_timeout_seconds() == DEFAULT_CHAT_TIMEOUT_SECONDS
     assert DEFAULT_CHAT_TIMEOUT_SECONDS > 600  # the client default this exists to clear
 
@@ -306,6 +329,27 @@ def test_check_reports_other_http_statuses_plainly():
         report = check(_cfg(base))
     assert report.ok is False
     assert "HTTP 500" in report.findings[0]
+
+
+@pytest.mark.parametrize("status", [401, 500])
+def test_check_closes_the_error_response(monkeypatch: pytest.MonkeyPatch, status: int):
+    """A status the check reports is a response it received, and it closes it.
+
+    An ``HTTPError`` holds the body the endpoint sent; left open, the collector reaches it
+    in whichever test runs next, and on 3.14 that is a ``ResourceWarning`` there.
+    """
+    from urllib.error import HTTPError
+
+    from chemrefine.agent.providers import check
+
+    answer = HTTPError("http://127.0.0.1:1/v1/models", status, "refused", {}, None)
+
+    def respond(*args: Any, **kwargs: Any) -> None:
+        raise answer
+
+    monkeypatch.setattr("urllib.request.urlopen", respond)
+    assert check(_cfg("http://127.0.0.1:1/v1")).ok is False
+    assert answer.closed
 
 
 def test_check_reports_an_unreachable_endpoint(monkeypatch: pytest.MonkeyPatch):
@@ -420,6 +464,38 @@ def test_cli_check_exits_by_verdict(monkeypatch: pytest.MonkeyPatch):
     assert "broken" in bad.stdout
 
 
+def test_a_model_the_terminal_cannot_place_reads_as_the_gui_reports_it():
+    """``Agent("not-a-real-model")`` raises at construction: worded once, exit 1, no traceback.
+
+    The panel answered it as the endpoint's failure while the terminal chat let PydanticAI's
+    ``UserError`` out as a traceback, for the same typo in the same setting.
+    """
+    from typer.testing import CliRunner
+
+    from chemrefine.cli import app
+
+    failed = CliRunner().invoke(app, ["agent", "--model", "not-a-real-model"])
+    assert failed.exit_code == 1
+    assert failed.stderr.startswith("model endpoint failed: Unknown model")
+    assert isinstance(failed.exception, SystemExit)  # an exit it chose, not a crash
+
+
+def test_a_setting_the_terminal_harness_refuses_keeps_its_exit_code(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    """The harness refusing its own settings is a refusal, not the endpoint's failure."""
+    from typer.testing import CliRunner
+
+    from chemrefine.agent.providers import CHAT_TIMEOUT_ENV
+    from chemrefine.cli import app
+
+    monkeypatch.setenv(CHAT_TIMEOUT_ENV, "soon")
+    refused = CliRunner().invoke(app, ["agent", "--model", "test"])
+    assert refused.exit_code == ConfigError.exit_code
+    assert "model endpoint failed" not in refused.stderr
+    assert any(CHAT_TIMEOUT_ENV in record.getMessage() for record in caplog.records)
+
+
 # ---------------------------------------------------------------------------
 # Harness: registration + instructions
 # ---------------------------------------------------------------------------
@@ -438,8 +514,43 @@ def test_every_shared_tool_is_registered_verbatim():
         return ModelResponse(parts=[TextPart("ok")])
 
     agent = harness.build_agent(FunctionModel(spy), confirm=_allow)
-    agent.run_sync("hello")
+    harness.run_turn(agent, "hello")
     assert seen["tools"] == sorted(t.__name__ for t in agent_tools.TOOLS)
+
+
+def test_a_turn_runs_on_a_loop_it_owns_and_closes():
+    """No turn leaves an event loop behind on the thread that ran it.
+
+    ``Agent.run_sync`` ran on whatever loop the thread held and, finding none, created one
+    and left it installed — open, and owned by nobody: the implicit-loop behaviour Python
+    deprecated. ``run_turn`` gives every turn a loop of its own and closes it on the way
+    out, and enters the agent on that loop — which is what opens and closes the provider's
+    HTTP client there, so no client outlives the loop its connections belong to.
+    """
+    events: list[tuple[str, asyncio.AbstractEventLoop]] = []
+
+    class Entered(FunctionModel):
+        async def __aenter__(self) -> Self:
+            events.append(("enter", asyncio.get_running_loop()))
+            return await super().__aenter__()
+
+        async def __aexit__(self, *exc: Any) -> bool | None:
+            events.append(("exit", asyncio.get_running_loop()))
+            return await super().__aexit__(*exc)
+
+    async def spy(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        events.append(("request", asyncio.get_running_loop()))
+        return ModelResponse(parts=[TextPart("ok")])
+
+    agent = harness.build_agent(Entered(spy), confirm=_allow)
+    harness.run_turn(agent, "one")
+    harness.run_turn(agent, "two")
+    first, second = events[0][1], events[3][1]
+    assert events == [(e, first) for e in ("enter", "request", "exit")] + [
+        (e, second) for e in ("enter", "request", "exit")
+    ]
+    assert first.is_closed() and second.is_closed()
+    assert first is not second
 
 
 def test_instructions_carry_the_guide_and_the_session_config():
@@ -447,8 +558,9 @@ def test_instructions_carry_the_guide_and_the_session_config():
     assert "operating guide" in text
     assert "/tmp/proj/input.yaml" in text
     assert "confirmation" in text
+    # No config, no session sentence at all — not one naming ``None``.
     bare = harness.instructions(None, gate=harness.TERMINAL_GATE)
-    assert "input.yaml" not in bare.replace("input.yaml`", "")
+    assert bare == f"{agent_tools.guide_text()}\n\n{harness.TERMINAL_GATE}"
 
 
 def _prompt_seen_by(build: Any) -> str:
@@ -464,7 +576,7 @@ def _prompt_seen_by(build: Any) -> str:
         seen["text"] = info.instructions or ""
         return ModelResponse(parts=[TextPart("ok")])
 
-    build(FunctionModel(spy)).run_sync("hello")
+    harness.run_turn(build(FunctionModel(spy)), "hello")
     return seen["text"]
 
 
@@ -498,8 +610,73 @@ def test_each_harness_is_told_the_gate_it_actually_enforces():
 def test_a_real_tool_answers_through_the_model_loop():
     """End to end offline: the model calls get_schema and the answer is the schema."""
     agent = harness.build_agent(TestModel(call_tools=["get_schema"]), confirm=_allow)
-    result = agent.run_sync("what does a config look like?")
+    result = harness.run_turn(agent, "what does a config look like?")
     assert "chemrefine_version" in result.output
+
+
+# ---------------------------------------------------------------------------
+# The failure contract: a refusal is the model's to read, a crash is not
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda model: harness.build_agent(model, confirm=_allow),
+        lambda model: harness.build_web_agent(model),
+    ],
+    ids=["terminal", "web"],
+)
+def test_a_tool_refusal_reaches_the_model_and_the_turn_goes_on(build: Any, refusal_reader: Any):
+    """What the MCP server already did, both embedded harnesses now do.
+
+    A tool's ``ChemRefineError`` propagated out of the run, so the turn died on a routine
+    refusal and the model never read the sentence that says what to change. It arrives
+    as the tool's failed result, by class and message, and the model continues from it.
+    """
+    model = refusal_reader("summarize_config", {"config_path": "/absent.yaml"})
+    result = harness.run_turn(build(model), "summarize")
+    assert result.output.startswith("ConfigError: ")
+    assert "/absent.yaml" in result.output
+
+
+def test_an_allowed_mutation_that_refuses_is_read_by_the_model(refusal_reader: Any):
+    """The confirmation gate and the failure contract compose: asked once, answered once."""
+    asked: list[str] = []
+
+    def allow(tool: str, _args: str) -> bool:
+        asked.append(tool)
+        return True
+
+    model = refusal_reader("start_run", {"config_path": "/absent.yaml", "action": "x"})
+    result = harness.run_turn(harness.build_agent(model, confirm=allow), "run it")
+    assert asked == ["start_run"]
+    assert result.output.startswith("ConfigError: unknown action")
+
+
+def test_a_tool_that_keeps_refusing_leaves_the_turn_to_the_model():
+    """A refusal is a failed result, not a retry request, so there is no budget to exhaust.
+
+    Each refusal reaches the model as that tool's failed result and costs one request of
+    the run; whether to call again is the model's decision, bounded by the run's request
+    limit — and, for a gated tool, by the human's yes on every call.
+    """
+
+    def persistent(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        failed = [
+            part
+            for message in messages
+            for part in message.parts
+            if isinstance(part, ToolReturnPart) and part.outcome == "failed"
+        ]
+        if len(failed) < 4:
+            return ModelResponse(
+                parts=[ToolCallPart("summarize_config", {"config_path": "/absent.yaml"})]
+            )
+        return ModelResponse(parts=[TextPart(f"stopped after {len(failed)} refusals")])
+
+    agent = harness.build_agent(FunctionModel(persistent), confirm=_allow)
+    assert harness.run_turn(agent, "summarize").output == "stopped after 4 refusals"
 
 
 # ---------------------------------------------------------------------------
@@ -535,7 +712,7 @@ def test_an_allowed_mutation_runs_and_names_itself_to_the_human(tmp_path: Path):
         return True
 
     agent = harness.build_agent(_scripted_scaffold(config), confirm=confirm)
-    result = agent.run_sync("scaffold my templates")
+    result = harness.run_turn(agent, "scaffold my templates")
     assert result.output == "finished"
     [(tool, rendered)] = asked
     assert tool == "scaffold_templates"
@@ -546,7 +723,7 @@ def test_an_allowed_mutation_runs_and_names_itself_to_the_human(tmp_path: Path):
 def test_a_declined_mutation_does_not_happen_and_the_loop_survives(tmp_path: Path):
     config = _orca_config(tmp_path)
     agent = harness.build_agent(_scripted_scaffold(config), confirm=lambda _tool, _args: False)
-    result = agent.run_sync("scaffold my templates")
+    result = harness.run_turn(agent, "scaffold my templates")
     assert result.output == "finished"  # the refusal was an answer, not a crash
     assert not (tmp_path / "templates").exists()
     denials = [
@@ -566,8 +743,240 @@ def test_read_only_tools_are_never_gated():
         return True
 
     agent = harness.build_agent(TestModel(call_tools=["get_schema"]), confirm=confirm)
-    agent.run_sync("schema please")
+    harness.run_turn(agent, "schema please")
     assert asked == []
+
+
+# ---------------------------------------------------------------------------
+# A failed turn
+# ---------------------------------------------------------------------------
+
+
+def _returns_and_prompts(
+    messages: list[ModelMessage],
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """What a request carried: each tool result as ``(tool, outcome)``, and each user message."""
+    parts = [part for message in messages for part in message.parts]
+    returns: list[tuple[str, str]] = [
+        (p.tool_name, p.outcome) for p in parts if isinstance(p, ToolReturnPart)
+    ]
+    prompts = [str(p.content) for p in parts if isinstance(p, UserPromptPart)]
+    return returns, prompts
+
+
+def _seen_by_the_next_turn(
+    history: list[ModelMessage],
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """Run one more turn on ``history`` and report what its request carried."""
+    seen: list[list[ModelMessage]] = []
+
+    def spy(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(list(messages))
+        return ModelResponse(parts=[TextPart("ok")])
+
+    agent = harness.build_agent(FunctionModel(spy), confirm=_allow)
+    harness.run_turn(agent, "what happened?", message_history=history)
+    return _returns_and_prompts(seen[0])
+
+
+def test_a_failed_turn_carries_what_ran_into_the_next(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    """The endpoint died after an allowed call ran; the next turn is told it ran.
+
+    Kept only on success, the history lost the whole turn — the message, and the scaffold
+    that had already written the templates — and the next turn's model, told nothing of
+    either, was free to propose the same change again. A dropped connection is the outside
+    world's, not a bug: it is reported, never logged with a traceback.
+    """
+    config = _orca_config(tmp_path)
+
+    def dies_after_the_call(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if len(messages) == 1:
+            return ModelResponse(
+                parts=[ToolCallPart("scaffold_templates", {"config_path": str(config)})]
+            )
+        raise ConnectionError("the endpoint went away")
+
+    agent = harness.build_agent(FunctionModel(dies_after_the_call), confirm=_allow)
+    with (
+        caplog.at_level(logging.ERROR, logger="chemrefine.agent.harness"),
+        pytest.raises(
+            harness.TurnFailed, match=r"^model endpoint failed: the endpoint went away$"
+        ) as failed,
+    ):
+        harness.run_turn(agent, "scaffold my templates")
+    assert isinstance(failed.value.__cause__, ConnectionError)
+    assert not failed.value.crashed
+    assert not caplog.records
+    assert (tmp_path / "templates" / "step1.inp").is_file()
+    assert _seen_by_the_next_turn(failed.value.messages) == (
+        [("scaffold_templates", "success")],
+        ["scaffold my templates", "what happened?"],
+    )
+
+
+def test_a_tool_that_crashes_is_reported_as_its_crash_and_logged(
+    tmp_path: Path, crashing_tool: Any, caplog: pytest.LogCaptureFixture
+):
+    """A crash is the tool's, not the endpoint's: named for the tool, its traceback logged.
+
+    Worded as "model endpoint failed", a tool's own bug sent the user to check their LLM
+    endpoint, and with the traceback in neither chat's reply there was nothing to report.
+    """
+    crashing_tool("scaffold_templates")
+    agent = harness.build_agent(_scripted_scaffold(_orca_config(tmp_path)), confirm=_allow)
+    with (
+        caplog.at_level(logging.ERROR, logger="chemrefine.agent.harness"),
+        pytest.raises(harness.TurnFailed) as failed,
+    ):
+        harness.run_turn(agent, "scaffold my templates")
+    assert str(failed.value) == (
+        "tool scaffold_templates crashed: RuntimeError: scaffold_templates crashed"
+    )
+    assert failed.value.crashed
+    [record] = caplog.records
+    assert record.exc_info is not None
+    assert isinstance(record.exc_info[1], agent_tools.ToolCrashed)
+    assert isinstance(record.exc_info[1].__cause__, RuntimeError)
+
+
+def test_a_read_only_tool_that_crashes_beside_another_call_is_its_crash(
+    tmp_path: Path, crashing_tool: Any
+):
+    """Read-only calls of one response run side by side; the crash keeps its tool's name.
+
+    The run re-raises what the crashing call raised rather than a group of failures, so
+    the mark survives the parallel path as it does the sequential one.
+    """
+    config = str(_orca_config(tmp_path))
+    crashing_tool("summarize_config")
+
+    def both_at_once(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(
+            parts=[
+                ToolCallPart("validate_config_path", {"config_path": config}),
+                ToolCallPart("summarize_config", {"config_path": config}),
+            ]
+        )
+
+    agent = harness.build_agent(FunctionModel(both_at_once), confirm=_allow)
+    with pytest.raises(harness.TurnFailed) as failed:
+        harness.run_turn(agent, "look at my config")
+    assert str(failed.value) == (
+        "tool summarize_config crashed: RuntimeError: summarize_config crashed"
+    )
+    assert failed.value.crashed
+
+
+def test_a_turn_that_fails_inside_a_call_still_takes_a_new_prompt(
+    tmp_path: Path, crashing_tool: Any
+):
+    """A call the failed run never answered is closed, not left to refuse every later turn.
+
+    PydanticAI refuses a new prompt after a history whose calls have no result ("unprocessed
+    tool calls"), and not every release closes the call a crash left open — so every later
+    turn of the chat failed the same way. The call is recorded as interrupted instead.
+    """
+    crashing_tool("scaffold_templates")
+    agent = harness.build_agent(_scripted_scaffold(_orca_config(tmp_path)), confirm=_allow)
+    with pytest.raises(harness.TurnFailed, match="scaffold_templates crashed") as failed:
+        harness.run_turn(agent, "scaffold my templates")
+    assert _seen_by_the_next_turn(failed.value.messages) == (
+        [("scaffold_templates", "interrupted")],
+        ["scaffold my templates", "what happened?"],
+    )
+
+
+def test_an_allowed_change_that_ran_beside_a_crashing_call_is_kept(
+    tmp_path: Path, crashing_tool: Any, slow_config_writes: None
+):
+    """A change that went through is in the record, whatever the call beside it did.
+
+    PydanticAI runs a response's calls side by side and, when one crashes, cancels the rest
+    and discards their results — but a tool in a worker thread still finishes. The save
+    wrote its file and the record called it interrupted, so the next turn was told a change
+    that happened never had. The write is slowed so that, run beside the crash, it would
+    still be running when the crash landed.
+    """
+    config = tmp_path / "input.yaml"
+    runnable = yaml.safe_dump({"steps": [{"step": 1, "engine": "orca", "operation": "sp"}]})
+    crashing_tool("scaffold_templates")
+
+    def both(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(
+            parts=[
+                ToolCallPart("save_config", {"path": str(config), "yaml_text": runnable}),
+                ToolCallPart("scaffold_templates", {"config_path": str(config)}),
+            ]
+        )
+
+    agent = harness.build_agent(FunctionModel(both), confirm=_allow)
+    with pytest.raises(harness.TurnFailed, match="scaffold_templates crashed") as failed:
+        harness.run_turn(agent, "save and scaffold")
+    assert config.is_file()
+    returns, _prompts = _seen_by_the_next_turn(failed.value.messages)
+    assert returns == [("save_config", "success"), ("scaffold_templates", "interrupted")]
+
+
+def _asks_to_scaffold(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    return ModelResponse(
+        parts=[ToolCallPart("scaffold_templates", {"config_path": "/p/input.yaml"})]
+    )
+
+
+def _suspended_on_a_scaffold() -> list[ModelMessage]:
+    """A builder run's history, paused on one call that still waits for its verdict."""
+    agent = harness.build_web_agent(FunctionModel(_asks_to_scaffold))
+    suspended = harness.run_turn(agent, "scaffold it")
+    assert isinstance(suspended.output, DeferredToolRequests)
+    return suspended.all_messages()
+
+
+def _closed(failed: harness.TurnFailed, history: list[ModelMessage]) -> None:
+    """``failed`` handed back ``history`` itself, its open calls closed as interrupted."""
+    *kept, closed = failed.messages
+    assert kept == history
+    assert isinstance(closed, ModelRequest)
+    assert (closed.state, closed.parts) == ("interrupted", [])
+    assert _seen_by_the_next_turn(failed.messages) == (
+        [("scaffold_templates", "interrupted")],
+        ["scaffold it", "what happened?"],
+    )
+
+
+def test_a_turn_that_fails_before_its_run_keeps_the_history_it_was_given():
+    """A run that recorded nothing leaves the conversation as it was, not empty.
+
+    A run that fails before it takes its history in — here the model's client failing to
+    open — records nothing, and storing that would wipe the chat. The history it was given
+    ends in calls still waiting on a verdict (a suspended builder run), and those are
+    closed as well, so the next turn can follow.
+    """
+    history = _suspended_on_a_scaffold()
+
+    class Unopenable(FunctionModel):
+        async def __aenter__(self) -> Self:
+            raise ConnectionError("the client could not open")
+
+    agent = harness.build_agent(Unopenable(_asks_to_scaffold), confirm=_allow)
+    with pytest.raises(harness.TurnFailed, match="could not open") as failed:
+        harness.run_turn(agent, "and now?", message_history=history)
+    _closed(failed.value, history)
+
+
+def test_a_run_refused_for_calls_left_open_hands_them_back_closed():
+    """The run took the history in and refused the prompt; what it recorded is closed.
+
+    A new message after calls nobody answered is refused ("unprocessed tool calls") once
+    the run has recorded the history, and no release marks those calls interrupted for
+    that — so the record, stored as it was, refused every later turn the same way.
+    """
+    history = _suspended_on_a_scaffold()
+    agent = harness.build_agent(FunctionModel(_asks_to_scaffold), confirm=_allow)
+    with pytest.raises(harness.TurnFailed, match="unprocessed tool calls") as failed:
+        harness.run_turn(agent, "and now?", message_history=history)
+    _closed(failed.value, history)
 
 
 # ---------------------------------------------------------------------------
@@ -591,6 +1000,37 @@ def test_chat_confirm_names_the_tool_and_defaults_to_no(monkeypatch: pytest.Monk
     [(message, default)] = asked
     assert "start_run" in message
     assert default is False  # the safe answer is the default answer
+
+
+def test_an_aborted_allow_prompt_is_a_no_not_a_failed_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """Ctrl-D or Ctrl-C at the allow prompt declines the call, and the turn goes on.
+
+    ``typer.confirm`` raises ``Abort`` for both. Raised through the tool, it failed the whole
+    turn, reported as "model endpoint failed: " with nothing after the colon.
+    """
+    import typer
+
+    from chemrefine.agent import chat
+
+    config = _orca_config(tmp_path)
+
+    def aborted(*args: Any, **kwargs: Any) -> bool:
+        raise typer.Abort
+
+    monkeypatch.setenv("CHEMREFINE_LLM_MODEL", "test-model")
+    monkeypatch.setattr(ProviderConfig, "build_model", lambda self: _scripted_scaffold(config))
+    monkeypatch.setattr(typer, "confirm", aborted)
+    prompts = iter(["scaffold my templates", "exit"])
+    monkeypatch.setattr(typer, "prompt", lambda *a, **k: next(prompts))
+    echoed: list[str] = []
+    monkeypatch.setattr(typer, "echo", lambda m, **k: echoed.append(str(m)))
+
+    chat.main(provider="custom")
+    assert "finished" in echoed  # the model read the denial and answered
+    assert not any("model endpoint failed" in line for line in echoed)
+    assert not (tmp_path / "templates").exists()
 
 
 def test_chat_repl_threads_history_until_exit(monkeypatch: pytest.MonkeyPatch):
@@ -653,8 +1093,10 @@ def test_chat_repl_survives_a_dead_endpoint(monkeypatch: pytest.MonkeyPatch):
     from chemrefine.agent import chat
 
     turns = iter([ConnectionError("connection refused"), "recovered"])
+    seen: list[list[ModelMessage]] = []
 
     def flaky(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(list(messages))
         turn = next(turns)
         if isinstance(turn, Exception):
             raise turn
@@ -670,26 +1112,115 @@ def test_chat_repl_survives_a_dead_endpoint(monkeypatch: pytest.MonkeyPatch):
     chat.main(provider="custom")
     failed = next(i for i, line in enumerate(echoed) if "model endpoint failed" in line)
     assert any("recovered" in line for line in echoed[failed + 1 :])
+    # The message whose turn failed stays on the screen, and so in the conversation.
+    assert _returns_and_prompts(seen[-1]) == ([], ["hello", "again"])
 
 
-def test_chat_repl_keeps_a_tool_errors_documented_shape(monkeypatch: pytest.MonkeyPatch):
-    """A ``ChemRefineError`` out of a turn prints its name and message, and the loop lives."""
+def test_chat_repl_remembers_what_a_failed_turn_did(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """The REPL continues from the failed turn's record, not from the turn before it."""
     import typer
 
     from chemrefine.agent import chat
 
-    def broken(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        raise ConfigError("no step matches 'x'")
+    config = _orca_config(tmp_path)
+    seen: list[list[ModelMessage]] = []
+
+    def script(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(list(messages))
+        if len(seen) == 1:
+            return ModelResponse(
+                parts=[ToolCallPart("scaffold_templates", {"config_path": str(config)})]
+            )
+        if len(seen) == 2:
+            raise ConnectionError("the endpoint went away")
+        return ModelResponse(parts=[TextPart("the templates are written")])
 
     monkeypatch.setenv("CHEMREFINE_LLM_MODEL", "test-model")
-    monkeypatch.setattr(ProviderConfig, "build_model", lambda self: FunctionModel(broken))
+    monkeypatch.setattr(ProviderConfig, "build_model", lambda self: FunctionModel(script))
+    monkeypatch.setattr(typer, "confirm", lambda *a, **k: True)
+    prompts = iter(["scaffold my templates", "what happened?", "exit"])
+    monkeypatch.setattr(typer, "prompt", lambda *a, **k: next(prompts))
+    echoed: list[str] = []
+    monkeypatch.setattr(typer, "echo", lambda m, **k: echoed.append(str(m)))
+
+    chat.main(provider="custom")
+    assert "model endpoint failed: the endpoint went away" in echoed
+    assert (tmp_path / "templates" / "step1.inp").is_file()
+    assert _returns_and_prompts(seen[2]) == (
+        [("scaffold_templates", "success")],
+        ["scaffold my templates", "what happened?"],
+    )
+
+
+def test_chat_repl_prints_a_failed_turn_on_stderr_and_goes_on_from_its_record(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The loop's own half of a failed turn, with ``run_turn`` itself the stand-in.
+
+    The two tests above prove that a dead endpoint arrives here as a
+    :class:`~chemrefine.agent.harness.TurnFailed`. This one holds what the loop then does
+    and nothing else: the failure's text goes to stderr, the next turn starts from the
+    failed one's ``messages``, and the reply that follows is printed like any other.
+
+    No event loop runs here, which keeps these lines measurable on every interpreter. On
+    Python 3.11 a failed run can reach a line tracer as one ``return`` event more than
+    ``call`` events (an async generator of PydanticAI's is the frame), and a tracer that
+    keeps a stack of frames then files the lines of every frame still open under its
+    caller.
+    """
+    import typer
+
+    from chemrefine.agent import chat
+
+    record: list[ModelMessage] = [ModelRequest(parts=[UserPromptPart("hello")])]
+    turns = iter(
+        [
+            harness.TurnFailed(ConnectionError("connection refused"), record),
+            SimpleNamespace(output="recovered", all_messages=lambda: record),
+        ]
+    )
+    handed: list[list[ModelMessage] | None] = []
+
+    def turn(agent: Any, prompt: str, *, message_history: list[ModelMessage] | None) -> Any:
+        handed.append(message_history)
+        outcome = next(turns)
+        if isinstance(outcome, harness.TurnFailed):
+            raise outcome
+        return outcome
+
+    monkeypatch.setenv("CHEMREFINE_LLM_MODEL", "test-model")
+    monkeypatch.setattr(ProviderConfig, "build_model", lambda self: TestModel())
+    monkeypatch.setattr(chat, "run_turn", turn)
+    prompts = iter(["hello", "again", "exit"])
+    monkeypatch.setattr(typer, "prompt", lambda *a, **k: next(prompts))
+    echoed: list[tuple[str, bool]] = []
+    monkeypatch.setattr(typer, "echo", lambda m, **k: echoed.append((str(m), k.get("err", False))))
+
+    chat.main(provider="custom")
+    assert echoed[1:] == [("model endpoint failed: connection refused", True), ("recovered", False)]
+    assert handed == [None, record]
+
+
+def test_chat_repl_prints_what_the_model_made_of_a_refusal(
+    monkeypatch: pytest.MonkeyPatch, refusal_reader: Any
+):
+    """The REPL shows the model's answer to a refusal — the turn is not a traceback."""
+    import typer
+
+    from chemrefine.agent import chat
+
+    model = refusal_reader("summarize_config", {"config_path": "/absent.yaml"})
+    monkeypatch.setenv("CHEMREFINE_LLM_MODEL", "test-model")
+    monkeypatch.setattr(ProviderConfig, "build_model", lambda self: model)
     prompts = iter(["hello", "exit"])
     monkeypatch.setattr(typer, "prompt", lambda *a, **k: next(prompts))
     echoed: list[str] = []
     monkeypatch.setattr(typer, "echo", lambda m, **k: echoed.append(str(m)))
 
     chat.main(provider="custom")
-    assert any("ConfigError: no step matches" in line for line in echoed)
+    assert any(line.startswith("ConfigError: ") and "/absent.yaml" in line for line in echoed)
 
 
 def test_cli_agent_hands_off_and_maps_config_errors(
@@ -724,6 +1255,26 @@ def test_cli_agent_hands_off_and_maps_config_errors(
     assert failed.exit_code == 2
 
 
+def test_cli_agent_hands_the_session_the_absolute_config_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """A relative argument is named absolutely before the agent holds it as text."""
+    from typer.testing import CliRunner
+
+    from chemrefine.agent import chat
+    from chemrefine.cli import app
+
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(chat, "main", lambda **kwargs: calls.append(kwargs))
+    monkeypatch.chdir(tmp_path)
+    config = tmp_path / "~" / "input.yaml"
+    config.parent.mkdir()
+    config.write_text("steps: []\n", encoding="utf-8")
+    result = CliRunner().invoke(app, ["agent", "./~/input.yaml", "--model", "openai:gpt-5-mini"])
+    assert result.exit_code == 0
+    assert calls[0]["config_path"] == str(config)
+
+
 def test_cli_agent_names_the_missing_extra(without_extra, caplog):
     """Without PydanticAI the command names the extra and exits 1 — not a traceback.
 
@@ -735,15 +1286,13 @@ def test_cli_agent_names_the_missing_extra(without_extra, caplog):
 
     from chemrefine.cli import app
 
-    without_extra("pydantic_ai", purge=("chemrefine.agent.chat", "chemrefine.agent.harness"))
+    without_extra("pydantic_ai", purge=("chemrefine.agent",))
     result = CliRunner().invoke(app, ["agent", "--model", "openai:gpt-5-mini"])
     assert result.exit_code == 1
     assert "chemrefine[agent]" in caplog.text
 
 
-def test_agent_check_works_before_the_extra_is_installed(
-    without_extra, monkeypatch: pytest.MonkeyPatch
-):
+def test_agent_check_works_before_the_extra_is_installed(without_extra):
     """``--check`` is a preflight, so it must run in the environment it diagnoses.
 
     ``providers`` states that it imports no SDK at runtime, and ``cli.py`` depends on that
@@ -757,9 +1306,7 @@ def test_agent_check_works_before_the_extra_is_installed(
 
     from chemrefine.cli import app
 
-    for name in ("CHEMREFINE_LLM_MODEL", "CHEMREFINE_LLM_BASE_URL", "CHEMREFINE_LLM_API_KEY"):
-        monkeypatch.delenv(name, raising=False)
-    without_extra("pydantic_ai", purge=("chemrefine.agent.chat", "chemrefine.agent.harness"))
+    without_extra("pydantic_ai", purge=("chemrefine.agent",))
     result = CliRunner().invoke(app, ["agent", "--check", "--model", "openai:gpt-5-mini"])
     assert result.exit_code == 0
     assert "not probed" in result.stdout

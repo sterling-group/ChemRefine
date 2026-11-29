@@ -44,7 +44,7 @@ def test_pyscf_extopt_engine_is_nms_capable():
 def _pyscf_ctx(tmp_path: Path, **option_overrides) -> StepContext:
     template_dir = tmp_path / "templates"
     template_dir.mkdir(parents=True, exist_ok=True)
-    (template_dir / "step1.inp").write_text("! HF def2-SVP\n", encoding="utf-8")
+    (template_dir / "step1.inp").write_text("! ExtOpt Opt\n", encoding="utf-8")
     (template_dir / "cpu.slurm.header").write_text(
         "#!/bin/bash\n#SBATCH --partition=normal\n", encoding="utf-8"
     )
@@ -62,6 +62,7 @@ def _pyscf_ctx(tmp_path: Path, **option_overrides) -> StepContext:
         step_dir=tmp_path / "outputs" / "step1",
         template_dir=template_dir,
         template=template_dir / "step1.inp",
+        operation=step_cfg.operation,
         scratch_dir=tmp_path / "scratch",
         prev_state=PipelineState(structures=(seed,)),
         charge=0,
@@ -171,36 +172,35 @@ def test_pyscf_extopt_output_dirs_copies_relative_tensor_folder(tmp_path: Path):
     assert engine.output_dirs(_pyscf_ctx(tmp_path, save_tensors=False)) == ()
 
 
-def test_save_tensors_on_an_open_shell_step_is_refused_before_submission(tmp_path: Path):
-    """``save_tensors`` + multiplicity > 1 fails at prepare, naming the knob and the spin.
-
-    The tensor transform is restricted-only. Left to run, the SCF and the gradient both
-    *succeed* and the dump then dies inside the server — a 500 whose actionable half lands
-    in the server log, while the ledger says only "backend calculation failed". At prepare
-    the effective multiplicity is in hand and nothing has been spent.
-    """
-    import dataclasses
-
+def test_a_tensor_folder_under_home_persists_where_it_points(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """``~/…`` is the user's home, read as a shell reads it: an absolute folder, kept in place."""
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
     engine = get_engine("pyscf-extopt")
-    ctx = dataclasses.replace(_pyscf_ctx(tmp_path, save_tensors=True), multiplicity=3)
-    with pytest.raises(ConfigError, match=r"closed-shell.*multiplicity is 3"):
-        engine.prepare(ctx)
+    ctx = _pyscf_ctx(tmp_path, save_tensors=True, tensor_folder="~/tensors")
+    assert engine.options_cls.from_raw(ctx.step_cfg.options).tensor_folder == str(home / "tensors")
+    assert engine.output_dirs(ctx) == ()
 
 
 def test_save_tensors_on_a_closed_shell_step_prepares_normally(tmp_path: Path):
     """The guard refuses only the open-shell combination — the supported case is untouched."""
     engine = get_engine("pyscf-extopt")
-    inputs = engine.prepare(_pyscf_ctx(tmp_path, save_tensors=True))
-    assert len(inputs.files) == 1
+    ctx = _pyscf_ctx(tmp_path, save_tensors=True)
+    engine.check_step(ctx.step_cfg, charge=0, multiplicity=1)
+    assert len(engine.prepare(ctx).files) == 1
 
 
-def test_the_open_shell_refusal_also_fires_at_the_runs_preflight_walk():
-    """The same refusal, at t=0 — before any upstream step is paid for.
+def test_save_tensors_on_an_open_shell_step_is_refused_when_the_run_starts():
+    """``save_tensors`` + multiplicity > 1 is refused, naming the knob and the spin.
 
-    The prepare-time test above holds the recovery paths; this one holds the
-    ``PreflightChecking`` route ``pipeline.run`` walks before anything submits. The
-    step's own ``multiplicity: 3`` override is applied over the config default passed
-    to the walk, so the hook judges the species the step would actually run.
+    The tensor transform is restricted-only. Left to run, the SCF and the gradient both
+    *succeed* and the dump then dies inside the server — a 500 whose actionable half lands
+    in the server log, while the ledger says only "backend calculation failed". The walk
+    ``pipeline.run`` makes before anything submits refuses it instead, before any upstream
+    step is paid for. The step's own ``multiplicity: 3`` override is applied over the config
+    default passed to the walk, so the hook judges the species the step would actually run.
     """
     from chemrefine.engines.api import preflight_steps
 
@@ -320,12 +320,12 @@ def test_pyscf_extopt_calculator_from_args_round_trips():
             "--gpu",
         ]
     )
-    calc = PyscfExtOptCalculator.from_args(args)
-    assert calc.method == "hf"
-    assert calc.xc == "b3lyp"
-    assert calc.basis == "cc-pvdz"
-    assert calc.df is True
-    assert calc.gpu is True
+    options = PyscfExtOptCalculator.from_args(args).options
+    assert options.method == "hf"
+    assert options.xc == "b3lyp"
+    assert options.basis == "cc-pvdz"
+    assert options.df is True
+    assert options.gpu is True
 
 
 # Direct engine body coverage lives in ``tests/test_engines_pyscf.py``.
@@ -389,3 +389,25 @@ def test_the_gradient_timeout_reaches_the_pyscf_wrapper(tmp_path: Path):
     engine.prepare(ctx)
     assert "--timeout 1800 " in engine._wrapper_path(ctx).read_text(encoding="utf-8")
     assert engine.options_cls.from_raw(ctx.step_cfg.options).gradient_timeout_seconds == 1800
+
+
+def test_a_template_that_does_not_name_extopt_is_refused_before_anything_is_written(
+    tmp_path: Path,
+):
+    """Without ``ExtOpt`` ORCA computes the step itself and the server serves nothing. The
+    walk refuses it when the run starts, and ``prepare`` again, on its own read, before it
+    writes a file."""
+    from chemrefine.config import Config
+    from chemrefine.step import preflight_batches
+
+    ctx = _pyscf_ctx(tmp_path)
+    assert ctx.template is not None
+    ctx.template.write_text("! B3LYP def2-SVP Opt\n", encoding="utf-8")
+    cfg = Config(
+        template_dir=ctx.template_dir, output_dir=tmp_path / "outputs", steps=[ctx.step_cfg]
+    )
+    with pytest.raises(ConfigError, match="does not name `ExtOpt`"):
+        preflight_batches(cfg, cfg.steps, local=True)
+    with pytest.raises(ConfigError, match="the pyscf server served nothing"):
+        get_engine("pyscf-extopt").prepare(ctx)
+    assert not ctx.step_dir.exists()

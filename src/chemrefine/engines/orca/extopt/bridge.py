@@ -21,7 +21,7 @@ from http.client import HTTPException
 from pathlib import Path
 from typing import Any, cast
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 from chemrefine.engines._backend_server import sidecar
 from chemrefine.engines._backend_server.base import (
@@ -30,9 +30,15 @@ from chemrefine.engines._backend_server.base import (
     CalculationData,
 )
 from chemrefine.engines._backend_server.registry import known_backends, load_calculator
-from chemrefine.engines._options import ExtOptOptions
 from chemrefine.engines.orca.extopt import protocol
-from chemrefine.errors import JobFailureError
+from chemrefine.engines.orca.extopt.engine import ExtOptOptions
+from chemrefine.errors import (
+    ENDPOINT_UNREACHABLE,
+    ChemRefineError,
+    JobFailureError,
+    fetch,
+    refusal_text,
+)
 
 DEFAULT_TIMEOUT: float = float(ExtOptOptions.model_fields["gradient_timeout_seconds"].default)
 """Seconds before a single ``/calculate`` request times out.
@@ -73,7 +79,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--token-file",
         default=None,
-        help=f"sidecar auth-token file (default: $WORK_DIR/{SERVER_TOKEN_FILENAME})",
+        help=f"sidecar auth-token file (default: {SERVER_TOKEN_FILENAME} beside the URL file)",
     )
     parser.add_argument(
         "--timeout",
@@ -107,8 +113,8 @@ def submit_calculation(
     *,
     server_url: str,
     data: CalculationData,
+    token: str,
     tag: str | None = None,
-    token: str | None = None,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> tuple[float, list[list[float]]]:
     """Send one geometry to the ExtOpt server; return ``(energy, gradient)``.
@@ -122,8 +128,8 @@ def submit_calculation(
     straight from the socket while the server is still computing, or wrapped in a
     ``URLError`` when the connection itself timed out — and both are named as what they
     are: a gradient slower than the step's ``gradient_timeout_seconds``, or a hung
-    server. The bare form escaped every handler here and crashed the wrapper with a
-    traceback; the wrapped one read as an unreachable server.
+    server. Unnamed, the bare form would escape every handler here and crash the wrapper
+    with a traceback, and the wrapped one would read as an unreachable server.
     """
     payload = {
         "atom_types": list(data.symbols),
@@ -135,9 +141,7 @@ def submit_calculation(
         "settings": data.settings,
         "tag": tag,
     }
-    headers = {"Content-Type": "application/json"}
-    if token is not None:
-        headers["Authorization"] = f"Bearer {token}"
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
     request = Request(
         f"http://{server_url}/calculate",
         data=json.dumps(payload).encode("utf-8"),
@@ -145,9 +149,8 @@ def submit_calculation(
         method="POST",
     )
     try:
-        # server wrote to its own sidecar; no user-supplied scheme can reach it.
-        with urlopen(request, timeout=timeout) as response:  # noqa: S310
-            body = response.read()
+        # The server wrote its own sidecar; no user-supplied scheme can reach it.
+        body = fetch(request, timeout=timeout)
     except HTTPError as e:
         raise JobFailureError(f"ExtOpt server returned HTTP {e.code}: {e.reason}") from e
     except URLError as e:
@@ -158,10 +161,14 @@ def submit_calculation(
         raise JobFailureError(_timed_out(server_url, timeout)) from e
     except HTTPException as e:
         # A server that answers and then breaks the protocol mid-body (IncompleteRead on a
-        # dying worker) — neither an HTTPError nor a URLError, so it crashed the wrapper
-        # with a traceback in the runlog instead of the classified failure ORCA's step
-        # records like every other server fault.
+        # dying worker) — neither an HTTPError nor a URLError, so without this clause it
+        # would crash the wrapper with a traceback in the runlog instead of the classified
+        # failure ORCA's step records like every other server fault.
         raise JobFailureError(f"ExtOpt server sent a broken response: {e!r}") from e
+    except ENDPOINT_UNREACHABLE as e:
+        # Every other way the endpoint gives no usable answer — a socket reset after the
+        # server took the request — is the same classified failure, not a traceback.
+        raise JobFailureError(f"ExtOpt server connection to {server_url} failed: {e!r}") from e
     try:
         parsed = json.loads(body)
     except json.JSONDecodeError as e:
@@ -199,7 +206,7 @@ def _tag_for(inputfile: str) -> str:
 
     ORCA reuses the same ``<job>.extinp.tmp`` for every geometry step of one
     optimisation, so this tags all calls of one structure with that structure's
-    name. Backends that dump per-call artefacts (e.g. PySCF active-space tensors)
+    name. Backends that dump per-call artefacts (a tensor dump, say)
     then write one file per structure, holding the converged-geometry result
     (last write wins) instead of overwriting a single shared file across
     structures.
@@ -210,56 +217,76 @@ def _tag_for(inputfile: str) -> str:
     return Path(inputfile).stem
 
 
+def _url_file(args: argparse.Namespace) -> Path:
+    """The URL sidecar: ``--url-file``, else ``$WORK_DIR/server.url`` (the wrapper exports it)."""
+    import os
+
+    if args.url_file:
+        return Path(args.url_file)
+    return Path(os.environ.get("WORK_DIR", ".")) / SERVER_URL_FILENAME
+
+
 def resolve_server_url(args: argparse.Namespace) -> str:
-    """Determine the server URL from ``--bind`` (explicit) or ``--url-file``."""
+    """Determine the server URL from ``--bind`` (explicit) or the URL sidecar."""
     if args.bind:
         return cast(str, args.bind)
-    import os
-
-    default_dir = Path(os.environ.get("WORK_DIR", "."))
-    url_file = args.url_file or str(default_dir / SERVER_URL_FILENAME)
-    return sidecar.read_server_url(url_file)
+    return sidecar.read_server_url(_url_file(args))
 
 
-def resolve_server_token(args: argparse.Namespace) -> str | None:
-    """Return the per-run bearer token, or ``None`` when no token sidecar exists.
+def resolve_server_token(args: argparse.Namespace) -> str:
+    """Return the per-run bearer token the server wrote beside its URL sidecar.
 
-    Resolution mirrors :func:`resolve_server_url`: an explicit ``--token-file``
-    wins, else ``$WORK_DIR/server.token`` (the wrapper runs with ``WORK_DIR``
-    exported, so the ``--bind`` shortcut still finds the token). A missing
-    file degrades to ``None`` — the header is omitted and the server decides.
+    An explicit ``--token-file`` wins, else the token sidecar beside the URL sidecar
+    (:func:`~chemrefine.engines._backend_server.sidecar.token_file_for`) — where the server
+    writes it, and where the wrapper's ``--bind`` shortcut finds it through ``$WORK_DIR``.
+    The server refuses every request without it, so a missing file is refused here, by
+    name, rather than sent on as a request bound to be turned away.
     """
-    import os
-
-    default_dir = Path(os.environ.get("WORK_DIR", "."))
-    token_file = Path(args.token_file) if args.token_file else default_dir / SERVER_TOKEN_FILENAME
+    token_file = (
+        Path(args.token_file) if args.token_file else sidecar.token_file_for(_url_file(args))
+    )
     if not token_file.is_file():
-        return None
+        raise JobFailureError(
+            f"no ExtOpt server token at {token_file}: the server writes it beside its URL when "
+            f"it starts and refuses a request without it"
+        )
     return sidecar.read_server_token(token_file)
 
 
 def main() -> int:
-    """ORCA-invoked entry point: relay one ``.extinp.tmp`` → ``.engrad`` step."""
+    """ORCA-invoked entry point: relay one ``.extinp.tmp`` → ``.engrad`` step.
+
+    A failure ChemRefine classifies — no reply within the timeout, a server that cannot be
+    reached or refuses the request, a geometry it cannot read, a gradient file the
+    filesystem will not take — exits with its one-line refusal on stderr and its code, as
+    the CLI does. ORCA stops on the non-zero exit either way, and it passes the wrapper's
+    stderr to the job's ``.err``, which the step's ledgered reason quotes: raised, that
+    quote would end in traceback frames naming install paths rather than the reason.
+    Anything else is a defect and keeps its traceback.
+    """
     import sys
 
     args = parse_args(sys.argv[1:])
-    server_url = resolve_server_url(args)
-    data = protocol.read_extinp(args.inputfile, settings=settings_from_args(args))
-    energy, gradient = submit_calculation(
-        server_url=server_url,
-        data=data,
-        tag=args.tag or _tag_for(args.inputfile),
-        token=resolve_server_token(args),
-        timeout=args.timeout,
-    )
-    engrad_path = _engrad_path_for(args.inputfile)
-    protocol.write_engrad(
-        path=engrad_path,
-        n_atoms=len(data.symbols),
-        energy_hartree=energy,
-        gradients_hartree_per_bohr=gradient if data.dograd else None,
-        dograd=data.dograd,
-    )
+    try:
+        server_url = resolve_server_url(args)
+        data = protocol.read_extinp(args.inputfile, settings=settings_from_args(args))
+        energy, gradient = submit_calculation(
+            server_url=server_url,
+            data=data,
+            tag=args.tag or _tag_for(args.inputfile),
+            token=resolve_server_token(args),
+            timeout=args.timeout,
+        )
+        protocol.write_engrad(
+            path=_engrad_path_for(args.inputfile),
+            n_atoms=len(data.symbols),
+            energy_hartree=energy,
+            gradients_hartree_per_bohr=gradient if data.dograd else None,
+            dograd=data.dograd,
+        )
+    except ChemRefineError as e:
+        print(refusal_text(e), file=sys.stderr)
+        return e.exit_code
     return 0
 
 

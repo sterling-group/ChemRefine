@@ -41,10 +41,13 @@ another install), naming the `backends install` that brings it up to date.
 ## Available backends
 
 These are the names `chemrefine backends install` accepts — and the only ones it accepts.
-`[mlip]` and `[mlff]` are pip extras that alias `[mlip-fairchem]`; neither is a backend
-name.
+`[mlip]` is a pip extra that aliases `[mlip-fairchem]`; it is not a backend name.
 
 <!-- chemrefine:backends -->
+
+The `model_name` releases column lists, per `task_name`, the names its library takes for
+`model_name`; any other name under such a task is refused before the run starts. A library
+that declares none takes its own vocabulary.
 
 The backends don't pin a CUDA build of `torch`, so for GPU install the matching `torch`
 first (or let the extra resolve the default build). FAIRChem's default checkpoint is
@@ -52,19 +55,17 @@ first (or let the extra resolve the default build). FAIRChem's default checkpoin
 deliberately share one, because the GPU extra is a strict superset and two would duplicate
 a large libcint/libxc tree for nothing.
 
-For MLIP engines, `task_name` is the only key that selects a backend. To run a model you
-fine-tuned yourself, name the library that trained it and point `model_path` at the checkpoint —
-there is no `custom_<library>` task for any of them. (`custom_mace` still resolves, as a
-MACE alias kept for v1 configs.)
+For MLIP engines, `task_name` is the only key that selects a backend. To run a model you fine-tuned
+yourself, name the library that trained it and point `model_path` at the checkpoint —
+there is no `custom_<library>` task for any of them.
 
 ## Each backend gets the Python it supports
 
 A backend's dependency stack is isolated so it never has to match anyone else's, and the
 **interpreter is part of that stack**. Some backends have no wheels for the newest Pythons —
 today `mlip-orb` installs only on 3.12 (orb-models pins `dm-tree==0.1.8`, whose newest wheels
-are cp312) and `mlip-chgnet` only up to 3.12 (chgnet ships no cp313 wheel), while `mlip-mace`
-stops at 3.13 (its pinned torch line has no cp314 wheel). Without wheels, pip falls back to
-building from source, which for those packages means compiling C++ or torch itself.
+are cp312) and `mlip-chgnet` only up to 3.12 (chgnet ships no cp313 wheel). Without wheels,
+pip falls back to building from source, which for those packages means compiling C++.
 
 So `chemrefine backends install` builds each environment on the newest Python that backend's
 extra installs on, and says which one it picked:
@@ -338,9 +339,9 @@ authentication steps — they are defined upstream and may change.
 | Symptom | Likely cause |
 |---------|--------------|
 | `backend '…' is not available` at run start | The step's backend is neither importable nor provisioned — run `chemrefine backends install <extra>` (on a cluster: on a login node), or install `chemrefine[<extra>]` into the main environment. |
-| `No matching distribution found for chemrefine==…` during `backends install` | Upgrade ChemRefine — older versions could only provision backends from a published PyPI release; current ones reinstall from the same Git/source install as the orchestrator. |
-| A C++ wall (`dm-tree`, abseil, `enum class … : uint8_t`) or a torch source build during an install | An older ChemRefine, or a hand-made environment, on a Python that backend has no wheels for. `chemrefine backends install <extra>` now builds on a Python the backend supports — see [above](#each-backend-gets-the-python-it-supports). |
+| `No matching distribution found for chemrefine==…` during `backends install` | ChemRefine came from an index that pip does not reach from here (a TestPyPI dev build, or a mirror named only on the original install's command line), so the version it pins is not there. Install ChemRefine from PyPI, Git or a checkout — `backends install` reinstalls from the same source. |
+| A C++ wall (`dm-tree`, abseil, `enum class … : uint8_t`) or a torch source build during an install | A hand-made environment on a Python that backend has no wheels for. `chemrefine backends install <extra>` builds on a Python the backend supports — see [above](#each-backend-gets-the-python-it-supports). |
 | `installs on Python 3.12 … neither python3.12 nor uv is on PATH` | The env tool in use (a plain venv) cannot produce the interpreter that backend needs. Install one — `pip install uv` is enough, it downloads the rest — or pass `--python /path/to/python3.12`. |
-| `holds a different ChemRefine from the one running` at run start | The environment was provisioned by another install of ChemRefine — an upgrade since, another checkout, or a snapshot built before managed environments followed an editable install. Re-run `chemrefine backends install <extra>`; it installs into the environment that is there. |
+| `holds a different ChemRefine from the one running` at run start | The environment was provisioned by another install of ChemRefine — an upgrade since, or another checkout. Re-run `chemrefine backends install <extra>`; it installs into the environment that is there. |
 | `was built on Python 3.13, which chemrefine[…] does not install on` | The environment predates the backend's Python constraint and holds nothing. Remove the directory it names and re-run `chemrefine backends install <extra>`. |
 | `Server crashed during startup` (MLIP) | Check the per-job `server_${SLURM_JOB_ID}.log`; common causes are out-of-memory at model load or a missing Hugging Face token for FAIRChem. |

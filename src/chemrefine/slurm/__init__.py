@@ -9,9 +9,9 @@ to submit that script, and how to poll for completion. PAL-budget bookkeeping li
 Two halves, along the line that matters — whether a function talks to anything outside
 this process:
 
-* :mod:`~chemrefine.slurm.script` turns values into text and returns it. Pure, so its
-  tests need no cluster and no patching, and so the shell-safety invariant can enumerate
-  every value that reaches generated bash from its signatures.
+* :mod:`~chemrefine.slurm.script` turns values into a script's text and writes it. It
+  runs nothing, so its tests need no cluster and no patching, and so the shell-safety
+  invariant can enumerate every value that reaches generated bash from its signatures.
 * :mod:`~chemrefine.slurm.dispatch` runs those scripts — ``sbatch``, ``squeue``, and the
   local-process fallback that lets the same pipeline run on a laptop. Everything that
   shells out is here, which is why the tests patch ``subprocess.run``.
@@ -24,17 +24,19 @@ from __future__ import annotations
 
 from chemrefine.slurm.dispatch import (
     ACTIVE_JOBS_NAME,
+    CUDA_HEADER,
     JobLease,
     QueueState,
+    current_user,
     dispatch_locally,
     finished_jobs,
-    header_name_for_device,
     header_name_for_step,
-    is_finished,
+    lease_batch,
     lease_path,
     load_leases,
+    pid_namespace,
     poll_jobs,
-    record_lease,
+    record_leases,
     release_leases,
     resolve_gpu_budget,
     sbatch_available,
@@ -45,26 +47,32 @@ from chemrefine.slurm.dispatch import (
     wait_for_jobs,
 )
 from chemrefine.slurm.script import (
+    SlurmHeader,
     build_array_script,
     build_script,
+    read_header,
     write_array_manifests,
 )
 
 __all__ = [
     "ACTIVE_JOBS_NAME",
+    "CUDA_HEADER",
     "JobLease",
     "QueueState",
+    "SlurmHeader",
     "build_array_script",
     "build_script",
+    "current_user",
     "dispatch_locally",
     "finished_jobs",
-    "header_name_for_device",
     "header_name_for_step",
-    "is_finished",
+    "lease_batch",
     "lease_path",
     "load_leases",
+    "pid_namespace",
     "poll_jobs",
-    "record_lease",
+    "read_header",
+    "record_leases",
     "release_leases",
     "resolve_gpu_budget",
     "sbatch_available",

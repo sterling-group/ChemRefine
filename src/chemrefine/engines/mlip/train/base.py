@@ -7,22 +7,24 @@ beside that library's calculator, sharing its one environment declaration. Which
 step selects is :mod:`chemrefine.engines.mlip.registry`.
 
 Generic and never written twice: the train/valid/test split (:func:`split_structures`), the
-placeholders every config may use (:func:`base_placeholders`), the rendering with its
-validation (:func:`render_config`), and the calculator-labelled extxyz writer
-(:func:`write_labelled_extxyz`) for the libraries that read labels off ``atoms.calc``.
+placeholders every config may use (:func:`base_placeholders`), the template's rules
+(:meth:`TrainerBase.require_placeholders`), the rendering (:func:`render_config`), and the
+calculator-labelled dataset writers — extxyz (:func:`write_labelled_extxyz`) and an ASE
+sqlite database (:func:`write_labelled_db`) — for the libraries that read labels off
+``atoms.calc``.
 Library-specific, and so a :class:`TrainerBase` hook:
 
 ===================  ==========================================================
-``write_split``      MACE wants extxyz with ``REF_*`` keys; FAIRChem wants an
-                     ASE db whose labels ride on a ``SinglePointCalculator``;
-                     SevenNet and the CHGNet driver read the shared
-                     calculator-labelled extxyz. There is no common file.
-``command``          ``mace_run_train`` vs ``fairchem -c`` vs ``sevenn train``,
-                     and each library's own multi-GPU idiom.
+``write_split``      the dataset in the library's own format; a library that
+                     reads labels off ``atoms.calc`` reuses
+                     :func:`write_labelled_extxyz` or
+                     :func:`write_labelled_db`. There is no common file.
+``command``          the library's own training entry point, and its own
+                     multi-GPU idiom.
 ``artifact``         where the trained model lands.
 ===================  ==========================================================
 
-A library whose training is a pure Python API — CHGNet has no CLI and no config format —
+A library whose training is a pure Python API — no CLI and no config format —
 subclasses :class:`ApiTrainerBase` instead: ``command`` and ``artifact`` derive from its
 declarations, and the one hook it adds, ``train_with_library(config)``, is what the shared
 :mod:`~chemrefine.engines.mlip.train.driver` reaches through the registry in the *backend*
@@ -44,9 +46,10 @@ for anything else. No schema-aware patcher can serve both. Substitution serves a
 including formats nobody has written a trainer for yet, and it leaves unknown ``$NAME``
 untouched so FAIRChem's own ``${…}`` interpolations survive it (:func:`render_config`).
 
-The price is that a template must *say* where its dataset goes, and the price is paid
-up front: each trainer declares ``required_placeholders`` and a template that references none
-of them fails in ``prepare``, before a job is submitted, naming the placeholder to add.
+The price is that a template must *say* where its dataset goes, and where the run starts,
+and the price is paid up front: each trainer declares ``required_placeholders`` and the
+``start_placeholders`` that can carry a start, and a template missing one fails in
+``prepare``, before the dataset is written, naming the placeholder to add.
 """
 
 from __future__ import annotations
@@ -55,16 +58,17 @@ import hashlib
 import logging
 import shlex
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from string import Template
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple
 
 import numpy as np
 
-from chemrefine import ids, io
+from chemrefine import ids
 from chemrefine.errors import ConfigError
+from chemrefine.io import tree_write, write_tree_file
 from chemrefine.quantities import HARTREE_TO_EV
 from chemrefine.state import Structure
 
@@ -164,11 +168,11 @@ class TrainingPlan:
     weights: Path | None
     """A local checkpoint to fine-tune from; ``None`` means no file was named.
 
-    Two typed fields rather than the folded ``start_from`` string they replace, mirroring
+    Two typed fields rather than one folded string, mirroring
     :class:`~chemrefine.engines.mlip.registry.CalculatorSpec` — the same subsystem's
     statement that a name and a path are different facts a consumer must not have to
-    guess apart. Folded, CHGNet's hook sent a release *name* through ``from_file`` (a
-    path-only door) while its own builder twenty lines up dispatches the two correctly."""
+    guess apart. Folded, a hook could send a release *name* through a path-only door
+    (CHGNet's ``from_file``) while its own builder dispatches the two correctly."""
 
     foundation: str | None
     """A released foundation model to start from, in the library's own spelling; ``None``
@@ -178,12 +182,20 @@ class TrainingPlan:
     def start_from(self) -> str | None:
         """The one-string display of what training starts from; ``None`` = from scratch.
 
-        For the consumers that genuinely want one string — ``$FOUNDATION_MODEL`` for the
-        CLI-trainer templates (MACE and SevenNet take either spelling in the same config
-        key), and the runlog/sidecar rows. Never for dispatch: a hook that needs to *act*
-        on the value reads the typed fields.
+        For the consumers that want one string — the shared ``$FOUNDATION_MODEL``, for a
+        config whose one key takes a checkpoint or a release alike, and the runlog and
+        sidecar rows. Never for dispatch: a hook that needs to *act* on the value reads the
+        typed fields. The rule is :func:`starting_point`'s.
         """
-        return str(self.weights) if self.weights is not None else (self.foundation or None)
+        return starting_point(dict(self.facts()))
+
+    @property
+    def start_fact(self) -> PlanFact | None:
+        """The :data:`PLAN_FACTS` entry this run starts from; ``None`` from scratch.
+
+        The fact :attr:`start_from` displays, by the same rule: the first start fact set.
+        """
+        return next((f for f in PLAN_FACTS if f.start and f.of(self) is not None), None)
 
     launcher: Path
     """The interpreter of the backend's environment, from ``_provision.launcher_for``."""
@@ -208,18 +220,74 @@ class TrainingPlan:
         """
         return self.charge == 0 and self.multiplicity == 1
 
+    def facts(self) -> dict[str, str]:
+        """This run's :data:`PLAN_FACTS` that are set, each as the text its flag carries."""
+        return {fact.key: str(value) for fact in PLAN_FACTS if (value := fact.of(self)) is not None}
+
+
+class PlanFact(NamedTuple):
+    """One fact the shared train driver's command line carries to the library's hook.
+
+    ``key`` is the config key the hooks read, and ``--key`` (dashed) the flag it rides;
+    ``option`` is the step option it comes from — what a refusal tells the user to set;
+    ``always`` marks a fact every run has, which the command therefore always carries;
+    ``of`` reads it off a :class:`TrainingPlan` (``None`` = not set); ``kind`` parses the
+    flag's text into the value the hooks receive; ``start`` marks a fact that says where
+    training starts, in the order :func:`starting_point` prefers them.
+    """
+
+    key: str
+    option: str
+    always: bool
+    of: Callable[[TrainingPlan], object]
+    kind: Callable[[str], Any] = str
+    start: bool = False
+
+    @property
+    def flag(self) -> str:
+        """The driver flag this fact rides: ``weights_path`` → ``--weights-path``."""
+        return "--" + self.key.replace("_", "-")
+
+
+PLAN_FACTS: tuple[PlanFact, ...] = (
+    PlanFact("device", "device", always=True, of=lambda plan: plan.device),
+    PlanFact("seed", "seed", always=True, of=lambda plan: plan.seed, kind=int),
+    PlanFact("weights_path", "model_path", always=False, of=lambda plan: plan.weights, start=True),
+    PlanFact("foundation", "model_name", always=False, of=lambda plan: plan.foundation, start=True),
+)
+"""The plan facts, declared once: what the step decides and the template must not.
+
+The plan's reading of them (:meth:`TrainingPlan.facts`), the command writer
+(:meth:`ApiTrainerBase.command`), the driver's parser and its overlay
+(:mod:`chemrefine.engines.mlip.train.driver`), the hook's key check
+(:meth:`ApiTrainerBase.run_training`) and the start-point display (:func:`starting_point`)
+all read this — a fact added here reaches every one of them."""
+
+
+def starting_point(facts: Mapping[str, object]) -> str | None:
+    """What a run starts from, as one string: its first start fact that is set; else scratch.
+
+    A local checkpoint before a released model, in :data:`PLAN_FACTS` order — the display
+    ``$FOUNDATION_MODEL``, the runlog and the sidecar show. ``None`` means training from
+    scratch.
+    """
+    return next(
+        (str(facts[fact.key]) for fact in PLAN_FACTS if fact.start and fact.key in facts), None
+    )
+
 
 class TrainerBase(ABC):
     """The trainer contract: declarations up top, hooks abstract, machinery concrete.
 
     A backend declares what the parent needs — a label for messages, whether its library
     demands a validation set (and why), whether its dataset carries charge and spin, the
-    placeholders its template must reference, what to copy home — and writes only the
-    three hooks that are genuinely a library fact: how one split is written
-    (:meth:`write_split`), what command trains (:meth:`command`), and where the product
-    lands (:meth:`artifact`). Everything a trainer would otherwise write for itself — the
-    validation refusal, the charge/spin warning, the split loop, the placeholder triple,
-    the launcher quoting — is concrete here, written once.
+    placeholders its template must reference and those that can carry a start, what to
+    copy home — and writes only the three hooks that are genuinely a library fact: how one
+    split is written (:meth:`write_split`), what command trains (:meth:`command`), and
+    where the product lands (:meth:`artifact`). Everything a trainer would otherwise write
+    for itself — the template rules, the validation refusal, the charge/spin warning, the
+    split loop, the placeholder triple, the launcher quoting — is concrete here, written
+    once.
 
     An ``ABC``, not a ``Protocol``: a registry — an explicit declaration channel —
     already exists here, so a missing abstract hook fails at instantiation naming the
@@ -247,23 +315,33 @@ class TrainerBase(ABC):
     charge_spin_aware: ClassVar[bool] = False
     """True when the dataset carries charge and spin; False warns on non-neutral data."""
 
-    periodic_only: ClassVar[bool] = False
-    """True when this library fits periodic structures only — every geometry must carry a
-    cell. The pipeline's own structures never do (a seed read from ``.xyz`` or built from
-    SMILES has none), so such a library refuses a molecular ensemble before anything is
-    written, naming the fact; left to the library it surfaced after the labelling steps
-    were paid for, as a singular-matrix error naming neither."""
+    default_foundation: ClassVar[str] = ""
+    """The release an unset ``model_name`` starts from, as a step would name it.
 
-    periodic_reason: ClassVar[str] = ""
-    """The why-clause of that refusal — the one library fact in it. No trailing period."""
+    Empty means from scratch: what a library's own training entry does when it is told
+    nothing. A library whose training always starts from a released model (its fine-tune
+    API loads one) declares that release here, so the plan names it, and the argv, the
+    runlog's ``started_from`` and the sidecar record what the run started from."""
 
     required_placeholders: ClassVar[frozenset[str]] = frozenset({"TRAIN_SET"})
     """Placeholders this backend's template must reference, or the step is misconfigured.
 
-    Checked before submission (:func:`render_config`). A config that never names the
-    dataset chemrefine just wrote is not a config that trains on it — most libraries
-    would either read some previous run's data or fail an hour later with a message
-    about a path the user never typed."""
+    Checked before the dataset is written (:meth:`require_placeholders`). A config that
+    never names the dataset chemrefine just wrote is not a config that trains on it — most
+    libraries would either read some previous run's data or fail an hour later with a
+    message about a path the user never typed."""
+
+    start_placeholders: ClassVar[Mapping[str, frozenset[str]]]
+    """By start fact, the placeholders that can carry it into this library's config.
+
+    Keyed by the :data:`PLAN_FACTS` keys that say where training starts (``weights_path``,
+    ``foundation``). A step that starts from one must reference at least one of its
+    placeholders (:meth:`require_placeholders`): a template naming its start literally
+    trains from that literal while the runlog and the sidecar name the step's. A start
+    fact left out reaches the library another way and is not the template's to carry —
+    :class:`ApiTrainerBase` declares none, because its start rides the driver's argv.
+    Declared by every trainer, so leaving a CLI trainer's start unchecked is a decision
+    written down rather than a default."""
 
     output_globs: ClassVar[tuple[str, ...]]
     """Loose files to copy back out of the job's scratch directory."""
@@ -285,6 +363,12 @@ class TrainerBase(ABC):
         A format that genuinely needs the backend (SevenNet's graph pre-build, AIMNet2's
         HDF5 packer) is expressed as an extra line in :meth:`command`, where the library
         is importable.
+
+        What it writes goes through :func:`chemrefine.io.write_tree_file`, or inside
+        :func:`chemrefine.io.tree_write` when ``ase`` or ``numpy`` does the writing, as
+        :func:`write_labelled_extxyz` and :func:`write_labelled_db` do, so a write the
+        output tree refuses stops the run as :class:`~chemrefine.errors.OutputTreeError`,
+        whichever library trains.
         """
 
     @abstractmethod
@@ -294,55 +378,98 @@ class TrainerBase(ABC):
         One command, no ``trap`` and no teardown: the job script owns the single exit
         handler that copies results back, and an engine that emits its own would replace
         it.
+
+        **Its exit status is the training's verdict.** The step adopts the model at
+        :meth:`artifact` only when the job's script exited 0, so the command exits 0 when
+        the model there is the finished one and non-zero otherwise. A library that writes
+        that file as it trains, or one whose entry point exits 0 on a signal having saved
+        its state, is safe as long as it does not do both: the first is stopped with a
+        non-zero status, the second leaves no model at the artifact's path.
+
+        The config is named by its basename, because the job script copies it into
+        ``$WORK_DIR`` and runs there — and **the basename is interpolated bare, not
+        quoted**. Under ``slurm_array: true`` the run block is rendered *once* against
+        sentinel paths whose names are bash variables, and the array script assigns them
+        per task; ``shlex.quote`` turns ``$INP_NAME`` into ``'$INP_NAME'``, which single
+        quotes protect from expansion, so every task would train against a file of that
+        literal name. It is safe to: the value is either that sentinel or
+        :data:`~chemrefine.ids.TRAINING_ID`, both minted in :mod:`chemrefine.ids`. A
+        launcher is a real filesystem path and stays quoted.
         """
 
     @abstractmethod
     def artifact(self, run_dir: Path, run_name: str) -> Path:
-        """The trained model — the file whose existence is this step's success test.
+        """The trained model — the file a finished job leaves, and half of this step's
+        success test: the other half is that job's own exit code (:meth:`command`).
+
+        It lies under ``run_dir``, directly or nested: the job copies that directory home,
+        and the step's record cites the model relative to it.
 
         Takes the run's directory and name rather than a whole :class:`TrainingPlan`,
-        because it must be answerable *without* one: ``rebuild-cache`` adopts a product
-        having submitted nothing, and ``chemrefine.step`` asks after a failure, when
-        there is no dataset to split and no launcher to resolve. Both of those are the
+        because it must be answerable *without* one: ``resume`` and ``rebuild-cache`` adopt
+        a product having submitted nothing, and ``chemrefine.step`` asks after a failure,
+        when there is no dataset to split and no launcher to resolve. Those are the
         moments the answer matters most.
         """
 
     # -- the machinery: written once, driven by the declarations -----------------------
 
-    def write_dataset(self, plan: TrainingPlan, split: DatasetSplit) -> DatasetFiles:
-        """Refuse, warn, and write each non-empty split through :meth:`write_split`.
+    def require_placeholders(self, plan: TrainingPlan, template: ids.StepTemplate) -> None:
+        """Refuse a template that cannot hand this library what the step decided.
 
-        The refusals fire only when a declaration says the library cannot take the data —
-        :attr:`needs_validation` without a validation split, :attr:`periodic_only` over a
-        structure with no cell — and say why in that library's own words
-        (:attr:`validation_reason`, :attr:`periodic_reason`). The warning fires for
-        non-neutral data only when
-        the dataset format carries no charge/spin channel — silence is the only wrong
-        answer, and it is not per-library prose any more. An empty split gets no file at
-        all: ase refuses a zero-byte extxyz, so naming one would turn "no test set" into
-        a crash.
+        Every :attr:`required_placeholders` name, and for a step that starts from a model
+        one of the :attr:`start_placeholders` that can carry its start. Asked before the
+        dataset is written, so a refused template leaves nothing on disk.
         """
-        if self.needs_validation and not split.valid:
+        identifiers = frozenset(Template(template.text).get_identifiers())
+        if missing := self.required_placeholders - identifiers:
+            wanted = ", ".join(f"${name}" for name in sorted(missing))
+            raise ConfigError(
+                f"MLIP training template {template.path} never references {wanted}: "
+                f"{self.label} reads each from the config this template becomes, so without "
+                f"it the run would use a value the step did not choose. Add each where your "
+                f"config sets that value."
+            )
+        fact = plan.start_fact
+        if fact is None:
+            return
+        carriers = self.start_placeholders.get(fact.key, frozenset())
+        if carriers and not carriers & identifiers:
+            raise ConfigError(
+                f"MLIP training template {template.path} never references "
+                f"{' or '.join(f'${name}' for name in sorted(carriers))}, through which "
+                f"{self.label} is handed the step's `{fact.option}`: it would train from "
+                f"whatever start the template names while the runlog and the sidecar name "
+                f"the step's."
+            )
+
+    def require_validation(self, has_validation: bool) -> None:
+        """Refuse a fit this library cannot run: one with no validation set, when it needs one.
+
+        Driven by the declaration (:attr:`needs_validation`), and worded in the library's own
+        terms (:attr:`validation_reason`). The run asks it before any step runs, of the step's
+        ``valid_fraction`` — :func:`split_structures` floors any non-zero fraction at one
+        structure, so only ``0`` leaves none — and :meth:`write_dataset` asks it again of the
+        split it writes.
+        """
+        if self.needs_validation and not has_validation:
             raise ConfigError(
                 f"{self.label} training needs a validation set — "
                 f"{self.validation_reason}. Raise `valid_fraction` above 0."
             )
-        if self.periodic_only:
-            unboxed = [
-                s.id
-                for _name, structures in split.items()
-                for s in structures
-                if not s.atoms.cell.rank
-            ]
-            if unboxed:
-                shown = ", ".join(unboxed[:5]) + (", …" if len(unboxed) > 5 else "")
-                raise ConfigError(
-                    f"{self.label} training needs a periodic cell on every structure — "
-                    f"{self.periodic_reason}. {len(unboxed)} structure(s) carry none "
-                    f"({shown}): a molecule seeded from .xyz or SMILES never does. Train a "
-                    f"library whose model is molecular on this data instead (see the "
-                    f"backends table)."
-                )
+
+    def write_dataset(self, plan: TrainingPlan, split: DatasetSplit) -> DatasetFiles:
+        """Refuse, warn, and write each non-empty split through :meth:`write_split`.
+
+        The refusal is :meth:`require_validation`, asked of the split itself. The warning
+        fires for non-neutral data only when the dataset format carries no charge/spin
+        channel — silence is the only wrong answer, and the declaration decides it, not
+        per-library prose. An empty split gets no file at all: ase refuses a zero-byte
+        extxyz, so naming one would turn "no test set" into a crash. A periodic-only
+        library's structures arrive already boxed
+        (:meth:`~chemrefine.engines.mlip.registry.MlipLibrary.boxed`, applied by the step).
+        """
+        self.require_validation(bool(split.valid))
         if not self.charge_spin_aware and not plan.is_neutral_singlet:
             logger.warning(
                 "%s has no charge/spin channel: charge %d, multiplicity %d will be "
@@ -351,7 +478,8 @@ class TrainerBase(ABC):
                 plan.charge,
                 plan.multiplicity,
             )
-        plan.run_dir.mkdir(parents=True, exist_ok=True)
+        with tree_write(plan.run_dir):
+            plan.run_dir.mkdir(parents=True, exist_ok=True)
         written: dict[str, Path | None] = {"train": None, "valid": None, "test": None}
         for name, structures in split.items():
             if not structures:
@@ -390,8 +518,8 @@ class TrainerBase(ABC):
 class ApiTrainerBase(TrainerBase):
     """A trainer driven through the shared train driver — for libraries with no CLI.
 
-    CHGNet and ORB train through a pure Python API: no console script, no native config
-    format. Their route is the shared :mod:`~chemrefine.engines.mlip.train.driver`,
+    A library that trains through a pure Python API — no console script, no native config
+    format — takes the route of the shared :mod:`~chemrefine.engines.mlip.train.driver`,
     running under the backend environment's interpreter (a managed env is a
     ``pip install "chemrefine[<extra>]"``, so chemrefine is importable there), which
     re-resolves the same class through the registry and calls :meth:`run_training`.
@@ -407,17 +535,17 @@ class ApiTrainerBase(TrainerBase):
     driver_task: ClassVar[str]
     """The word the driver re-resolves in the backend env — the library's task key."""
 
-    required_config_keys: ClassVar[tuple[str, ...]] = ("train_set", "run_name", "device", "seed")
-    """Config keys :meth:`run_training` refuses to proceed without (present and non-null).
+    start_placeholders: ClassVar[Mapping[str, frozenset[str]]] = {}
+    """No placeholder: the start rides the driver's argv (:meth:`command`), not the template."""
 
-    ``device`` and ``seed`` are here because the driver **guarantees** them: they are plan
-    facts, and plan facts ride the driver's own command line rather than the user's
-    template (:meth:`command`). Read from the template with a silent per-backend fallback,
-    each one was lost whenever the template did not happen to reference its placeholder —
-    a ``device: cuda`` step trained on CPU with the GPU booked, a declared foundation
-    model trained from scratch while the sidecar recorded it, a ``seed`` reached the
-    split but not torch. The orchestrator charges, keys the cache and logs by the
-    declared values; the hook must run by the same ones."""
+    required_config_keys: ClassVar[tuple[str, ...]] = ("train_set", "run_name")
+    """The template's keys :meth:`run_training` refuses to proceed without (non-null).
+
+    Only the template's own: the plan facts every run has (``device``, ``seed`` —
+    :data:`PLAN_FACTS`) are checked beside these, because the driver **guarantees** them
+    on its own command line rather than the user's template (:meth:`command`). The
+    orchestrator charges, keys the cache and logs by the declared values; the hook runs
+    by the same ones."""
 
     missing_config_hint: ClassVar[str]
     """One sentence naming the fix when a required key is missing — which placeholders
@@ -436,8 +564,8 @@ class ApiTrainerBase(TrainerBase):
 
         ``-m chemrefine.engines.mlip.train.driver <task> <config> --device … --seed …`` —
         the driver is chemrefine's, present in the managed env because the env is a
-        ``chemrefine[<extra>]`` install. The config rides by basename for the
-        array-sentinel reason MACE's command spells out. Single-process on any device:
+        ``chemrefine[<extra>]`` install. The config rides by basename, bare, for the
+        reason :meth:`TrainerBase.command` states. Single-process on any device:
         DDP is not a mode these libraries' APIs document.
 
         **The plan facts ride this argv, not the template.** chemrefine owns both ends of
@@ -445,25 +573,27 @@ class ApiTrainerBase(TrainerBase):
         seed and the foundation weights go straight across as authoritative values
         (:func:`~chemrefine.engines.mlip.train.driver.main` overlays them onto the
         rendered config and refuses a template value that disagrees). Routed through the
-        user's template as ``$DEVICE``-style placeholders, each fact was silently lost the
-        moment a template did not reference it, while the budget, the cache key and the
-        sidecar all asserted the declared value. A template channel is the CLI trainers'
+        user's template as ``$DEVICE``-style placeholders, each fact would be lost the
+        moment a template does not reference it, while the budget, the cache key and the
+        sidecar all assert the declared value. A template channel is the CLI trainers'
         necessity — their libraries read the config file themselves — not this route's.
 
-        ``shlex.quote`` on the two free-text values, the same protection every other
-        engine-emitted command applies to a value it did not mint (``orca_command``, the
-        ``console_script`` helper above): ``device`` is a validated Literal and ``seed``
-        an int, but a checkpoint path and a model name are the user's own text.
+        Every fact passes through ``shlex.quote``, the same protection every other emitted
+        command applies to a value it did not mint (the ``console_script`` helper
+        above): ``device`` is a validated Literal and ``seed`` an
+        int, which quote to themselves, but a checkpoint path and a model name are the
+        user's own text. Which facts, and under which flags, is :data:`PLAN_FACTS`.
         """
         python = self.quoted_launcher(plan)
+        facts = plan.facts()
         parts = [
             f"{python} -m chemrefine.engines.mlip.train.driver {self.driver_task} {config.name}",
-            f"--device {plan.device} --seed {plan.seed}",
+            *(
+                f"{fact.flag} {shlex.quote(facts[fact.key])}"
+                for fact in PLAN_FACTS
+                if fact.key in facts
+            ),
         ]
-        if plan.weights is not None:
-            parts.append(f"--weights-path {shlex.quote(str(plan.weights))}")
-        if plan.foundation:
-            parts.append(f"--foundation {shlex.quote(plan.foundation)}")
         return " ".join(parts)
 
     def artifact(self, run_dir: Path, run_name: str) -> Path:
@@ -477,7 +607,8 @@ class ApiTrainerBase(TrainerBase):
         test would refuse as missing — the same required-means-non-null semantics the
         script engines' output boundary holds.
         """
-        missing = [key for key in self.required_config_keys if config.get(key) is None]
+        always = [fact.key for fact in PLAN_FACTS if fact.always]
+        missing = [key for key in (*always, *self.required_config_keys) if config.get(key) is None]
         if missing:
             raise SystemExit(
                 f"{self.driver_task} training config is missing {missing} — "
@@ -532,7 +663,7 @@ def split_structures(
             raise ConfigError(
                 f"structure {struct.id} has no forces, so it cannot be trained on. "
                 f"An MLIP is fitted to energies and forces — check that the step feeding "
-                f"this one computes gradients (ORCA: `! EnGrad`, or an optimisation)."
+                f"this one computes gradients (a gradient or an optimisation job)."
             )
 
     n = len(structures)
@@ -601,35 +732,17 @@ def placeholders_for(
 
 
 def render_config(
-    template: Path | None,
-    placeholders: Mapping[str, str],
-    *,
-    required: frozenset[str],
-    dest: Path,
+    template: ids.StepTemplate, placeholders: Mapping[str, str], *, dest: Path
 ) -> Path:
     """Substitute ``placeholders`` into the trainer template; write it to ``dest``.
 
     ``safe_substitute`` rather than ``substitute``: a placeholder chemrefine does not supply
     must survive untouched, because FAIRChem's configs are full of OmegaConf ``${…}``
     interpolations that its own loader resolves later. Substituting strictly would fail on
-    every one of them.
-
-    A template that references none of ``required`` is refused **here**, before the step
-    submits anything, rather than an hour later inside a library complaining about a path the
-    user never wrote. The message names the placeholder to add.
+    every one of them. What the template must reference is the trainer's rule, asked before
+    this renders (:meth:`TrainerBase.require_placeholders`).
     """
-    source = ids.require_template(template, label="MLIP training")
-    text = io.read_utf8(source, what="MLIP training template")
-    missing = required - set(Template(text).get_identifiers())
-    if missing:
-        wanted = ", ".join(f"${name}" for name in sorted(missing))
-        raise ConfigError(
-            f"MLIP training template {source} never references {wanted}, so the rendered "
-            f"config would not point at the dataset chemrefine writes for it. Add it where "
-            f"your trainer expects the dataset — e.g. `train_file: $TRAIN_SET`."
-        )
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(Template(text).safe_substitute(placeholders), encoding="utf-8")
+    write_tree_file(dest, Template(template.text).safe_substitute(placeholders))
     return dest
 
 
@@ -638,9 +751,8 @@ def labelled_atoms(struct: Structure) -> Atoms:
 
     The *plain* labelled-extxyz form — ase's writer emits the standard ``energy=`` /
     ``free_energy=`` comment fields plus a ``forces`` column, and its reader reconstructs
-    the calculator — shared by the trainers whose libraries read labels off ``atoms.calc``
-    (SevenNet's loader, and the CHGNet driver's own conversion). MACE deliberately does
-    not use it: its dataset speaks ``REF_*`` info keys, written in its own module.
+    the calculator — shared by the trainers whose libraries read labels off ``atoms.calc``;
+    a library whose dataset speaks keys of its own writes them in its own module.
     ``free_energy`` is set alongside ``energy`` because SevenNet asks
     ``get_potential_energy(force_consistent=True)`` first.
 
@@ -670,8 +782,32 @@ def write_labelled_extxyz(path: Path, structures: Sequence[Structure]) -> Path:
     """Write ``structures`` as calculator-labelled extxyz frames at ``path``."""
     from ase.io import write as ase_write
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    ase_write(str(path), [labelled_atoms(s) for s in structures], format="extxyz")
+    frames = [labelled_atoms(s) for s in structures]
+    with tree_write(path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        ase_write(str(path), frames, format="extxyz")
+    return path
+
+
+def write_labelled_db(
+    path: Path, structures: Sequence[Structure], *, data: Mapping[str, object] | None = None
+) -> Path:
+    """Write ``structures`` to ``path`` as a fresh ASE sqlite database of labelled rows.
+
+    The database form of :func:`write_labelled_extxyz`, for the libraries whose dataset
+    loader opens an ASE database: each row's labels ride on the calculator
+    :func:`labelled_atoms` attaches, and ``data``, when given, rides in every row's ``data=``
+    mapping. Fresh each time (``append=False``): ``connect`` appends by default, and a rerun
+    would stack its rows on the last one's.
+    """
+    from ase.db import connect
+
+    rows = [labelled_atoms(s) for s in structures]
+    with tree_write(path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with connect(str(path), append=False) as db:
+            for row in rows:
+                db.write(row, data=dict(data or {}))
     return path
 
 

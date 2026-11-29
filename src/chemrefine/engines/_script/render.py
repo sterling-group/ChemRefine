@@ -1,7 +1,7 @@
 """Shared Python-script template renderer for engines that take a user template.
 
-Both `engines.pyscf.engine.PyscfEngine` and `engines.mlip.engine.MlipEngine`
-take a user-supplied ``step{N}.py`` template, substitute geometry
+Every script engine (:class:`~chemrefine.engines._script.ScriptEngine`) takes a
+user-supplied ``step{N}.py`` template, substitute geometry
 placeholders, and append a footer that harvests well-known variable
 names from the template's locals and writes a canonical JSON output.
 This module owns that renderer so adding a template-driven backend
@@ -39,10 +39,9 @@ from collections.abc import Sequence
 from pathlib import Path
 from string import Template
 
-from chemrefine import io
 from chemrefine.engines._options import EngineOptions
 from chemrefine.engines._script.contract import SCRIPT_OUTPUT, OutputField
-from chemrefine.errors import ConfigError
+from chemrefine.io import write_tree_file
 
 
 def json_placeholder(payload: object) -> str:
@@ -134,7 +133,7 @@ def _build_output_footer(output_basename: str, fields: Sequence[OutputField]) ->
 def build_input(
     *,
     xyz_path: Path,
-    template_path: Path,
+    template_text: str,
     output_path: Path,
     output_json_path: Path,
     charge: int,
@@ -142,7 +141,7 @@ def build_input(
     extra_vars: dict[str, object] | None = None,
     fields: Sequence[OutputField] = SCRIPT_OUTPUT,
 ) -> Path:
-    """Render ``template_path`` into ``output_path`` and return the rendered path.
+    """Render ``template_text`` into ``output_path`` and return the rendered path.
 
     ``$XYZ_PATH`` / ``$CHARGE`` / ``$MULTIPLICITY`` (plus the engine's ``extra_vars`` —
     every declared knob as ``$UPPERCASE`` and ``$OPTIONS_JSON``, see
@@ -156,24 +155,14 @@ def build_input(
     / scratch). ``fields`` defaults to the shared contract; an engine passes its own to let a
     template report more (see
     :attr:`~chemrefine.engines._script.engine.ScriptEngine.output_fields`).
-
-    Engines call this through
-    :class:`chemrefine.engines._script.engine.ScriptEngine`,
-    which already raises a backend-specific ``ConfigError`` for
-    a missing template; the same check is kept here as a defensive
-    guard for any direct caller.
     """
-    if not template_path.is_file():
-        raise ConfigError(f"template not found: {template_path}")
-    text = io.read_utf8(template_path, what="script template")
     substitutions: dict[str, object] = {
         "XYZ_PATH": str(xyz_path),
         "CHARGE": charge,
         "MULTIPLICITY": multiplicity,
     }
     substitutions.update({k: str(v) for k, v in (extra_vars or {}).items()})
-    rendered = Template(text).safe_substitute(substitutions)
+    rendered = Template(template_text).safe_substitute(substitutions)
     rendered = rendered.rstrip() + _build_output_footer(output_json_path.name, fields)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(rendered, encoding="utf-8")
+    write_tree_file(output_path, rendered)
     return output_path

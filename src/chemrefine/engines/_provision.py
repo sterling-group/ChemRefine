@@ -1,11 +1,12 @@
 """Managed per-backend environments + launcher resolution (a generic building block).
 
-One Python process can host only one MLIP dependency family (their torch/e3nn trees conflict),
-so ChemRefine keeps its core install light and runs each backend from an **isolated managed
-environment**, resolved **by name** — never a path in the YAML. This module is fully generic:
-what a step needs arrives as a :class:`~chemrefine.engines.api.BackendRequirement` from the
-engine's ``backend_requirement`` hook (capability by Protocol, like NMS), and everything here
-works off that DTO — no backend names, tasks, or tables.
+Python backends' dependency trees can conflict (torch and e3nn pins), so one process hosts one
+backend family: ChemRefine keeps its core install light and runs each backend from an
+**isolated managed environment**, resolved **by name** — never a path in the YAML. This module
+is fully generic: what a step needs arrives as a
+:class:`~chemrefine.engines.api.BackendRequirement` from the engine's ``backend_requirement``
+hook (capability by Protocol, like NMS), and everything here works off that DTO — no backend
+names, tasks, or tables.
 
 * :func:`preflight_backends` — validate every step **before any job submits**: a backend is
   runnable if an explicit ``backend_python`` override is set, a managed env exists (and, where
@@ -82,9 +83,8 @@ Anchored on ``3.`` so the bare ``:: 3`` classifier and the implementation ones
 def known_backend_extras() -> frozenset[str]:
     """Every backend extra the registered engines can require.
 
-    The union of each provisionable engine's ``backend_extras()`` — registration-driven
-    (the MLIP extras come from the backend specs, PySCF's from its engines), never a
-    hardcoded list. Drives ``chemrefine backends`` listing + name validation.
+    The union of each provisionable engine's ``backend_extras()`` — registration-driven,
+    never a hardcoded list. Drives ``chemrefine backends`` listing + name validation.
     """
     extras: set[str] = set()
     for name in ENGINES:
@@ -118,12 +118,12 @@ def chemrefine_home() -> Path:
 def backend_env_path(extra: str) -> Path:
     """The managed env directory for ``extra`` (``<chemrefine_home>/backends/<extra>``).
 
-    A ``-gpu`` extra shares the env of the extra it extends. ``[pyscf-gpu]`` *is* ``[pyscf]``
-    plus gpu4pyscf and cutensor — a superset, not a rival — so both belong in one directory,
-    and ``chemrefine backends install pyscf-gpu`` adds the accelerator packages to the env
-    ``… install pyscf`` already built. The one-env-per-extra rule everywhere else exists
-    because the MLIP stacks genuinely *conflict* (MACE pins ``e3nn==0.4.4``, FAIRChem needs
-    ``>=0.5``); where nothing conflicts it would only duplicate a large PySCF tree.
+    A ``-gpu`` extra shares the env of the extra it extends. It is its base extra plus
+    accelerator packages — a superset, not a rival — so both belong in one directory, and
+    ``chemrefine backends install <extra>-gpu`` adds the accelerator packages to the env
+    ``… install <extra>`` already built. The one-env-per-extra rule everywhere else exists
+    because some backend stacks genuinely *conflict* (incompatible pins of one shared
+    dependency); where nothing conflicts it would only duplicate a large tree.
 
     Keyed to the suffix rather than to a table, for the same reason
     :func:`chemrefine.config.reject_shell_unsafe` is keyed to a property: a second
@@ -189,8 +189,8 @@ def _importable_by(python: Path, import_name: str) -> bool:
     """Whether ``import_name`` can be found by *another* interpreter.
 
     The env's own answer, not this process's. Asking the path whether the directory exists
-    cannot tell a ``pyscf`` env from a ``pyscf-gpu`` one — they are the same directory —
-    so a GPU step would pass against a CPU-only env and PySCF would fall back to CPU
+    cannot tell a base env from its ``-gpu`` superset — they are the same directory —
+    so a GPU step would pass against a CPU-only env and the backend would fall back to CPU
     mid-run, which is the failure this exists to prevent: it is logged to the backend
     server's log and nowhere the user looks, so the run *succeeds* with the wrong hardware.
 
@@ -222,13 +222,14 @@ def require_backend(requirement: BackendRequirement, override: str | None = None
     A managed env is proved by its **name** — and, where its own dist can be read off disk,
     by holding the ChemRefine that is running (:func:`_require_matched`) — wherever the
     name determines its contents, and that is everywhere except the shared-env case:
-    ``[pyscf]`` and ``[pyscf-gpu]`` live in one directory (see :func:`backend_env_path`),
-    so ``backends/pyscf`` existing says nothing about whether gpu4pyscf is in it. Only
+    a base extra and its ``-gpu`` superset live in one directory (see
+    :func:`backend_env_path`), so the directory existing says nothing about whether the
+    accelerator packages are in it. Only
     there is the env asked, and asking costs one subprocess for one kind of step.
 
     Probing *everywhere* was the obvious alternative and is wrong: it would make a faked env
     — CI's `provisioned-backend` job, which symlinks a bare interpreter precisely to prove
-    the suite does not depend on real backends — need MACE and FAIRChem actually installed
+    the suite does not depend on real backends — need the real backend libraries installed
     before it could pass.
 
     The override is taken on trust: it is the documented escape hatch for an environment the
@@ -323,8 +324,8 @@ def _require_server_deps(requirement: BackendRequirement) -> None:
     import itself. ``require_backend`` accepting "the backend is importable in the current
     env" is what admits the single-env case — and in that case the gradient server runs
     under this same interpreter, so a `pip install -e .` without extras beside a
-    hand-installed backend passed preflight and died at server startup *inside the job*,
-    after every upstream step had already been paid for. The error names both fixes,
+    hand-installed backend would pass preflight and die at server startup *inside the job*,
+    after every upstream step has been paid for. The error names both fixes,
     like the backend one does.
     """
     missing = [name for name in ("flask", "waitress") if importlib.util.find_spec(name) is None]
@@ -375,12 +376,11 @@ def _candidate_pythons() -> tuple[str, ...]:
     one more thing to move when the matrix moves.
 
     Falls back to the running interpreter alone when the metadata says nothing (a tree run
-    without an installed dist): the honest answer there is "the Python I am", which is also
-    exactly the behaviour this module had before it could choose.
+    without an installed dist): the honest answer there is "the Python I am".
     """
     from packaging.specifiers import SpecifierSet
 
-    here = f"{sys.version_info.major}.{sys.version_info.minor}"
+    here = this_python()
     try:
         meta = importlib.metadata.metadata("ChemRefine")
     except importlib.metadata.PackageNotFoundError:
@@ -495,11 +495,10 @@ def resolve_base_python(
     """The Python a managed env for ``extra`` is built on, and how it is obtained.
 
     The orchestrator's own interpreter whenever ``chemrefine[<extra>]`` installs on it — the
-    common case, and what this module did unconditionally before it could choose. Otherwise
-    the newest Python the extra claims (:func:`_supported_pythons`), because a backend whose
-    stack has no wheels here is not a slow install but a source build of torch or a vendored
-    abseil, and the whole point of a *managed* env is that a backend's dependencies never had
-    to match anyone else's. The interpreter is the last part of that stack that did.
+    common case. Otherwise the newest Python the extra claims (:func:`_supported_pythons`),
+    because a backend whose stack has no wheels here is not a slow install but a source
+    build of torch or a vendored abseil, and the whole point of a *managed* env is that a
+    backend's dependencies, its interpreter included, need not match anyone else's.
 
     Raises
     ------
@@ -689,9 +688,9 @@ def _install_spec(extra: str, version: str, direct: dict[str, Any] | None) -> li
     install (a local path, a git URL) reinstalls from the same source, since that version
     is typically not published on any index; and an **editable** checkout is installed
     editably — the env then runs the checkout itself, so the code the orchestrator drives
-    with is the code the job imports. A snapshot of an editable tree is what that
-    replaced: correct on the day it was built and behind by the next commit, while the
-    direct engines and the ExtOpt server import this package *inside* the env.
+    with is the code the job imports. A snapshot of an editable tree would be correct on
+    the day it is built and behind by the next commit, while the direct engines and the
+    ExtOpt server import this package *inside* the env.
 
     Pure, so the same description fits both sides of :func:`_require_matched`: the
     orchestrator (:func:`_install_target`) and a managed env's own dist. A ``file://``
@@ -733,8 +732,8 @@ def _install_spec(extra: str, version: str, direct: dict[str, Any] | None) -> li
     spec = url
     if subdirectory:
         # PEP 610 records `subdirectory` beside the URL for *every* direct install, not
-        # only VCS ones — a `file://…#subdirectory=…` install rebuilt the managed env
-        # from the repository root when only the VCS branch re-appended it.
+        # only VCS ones; appended on the VCS branch alone, a `file://…#subdirectory=…`
+        # install would rebuild its managed env from the repository root.
         spec += f"#subdirectory={subdirectory}"
     return [f"chemrefine[{extra}] @ {spec}"]
 
@@ -801,13 +800,13 @@ def build_backend_env(
     outright (:func:`_require_supported_env`) rather than installed into, for the same
     reason: pip succeeds there having installed nothing.
 
-    **The install always runs**, where this used to return early whenever the env's
-    ``python`` existed. That early return made ``backends install pyscf-gpu`` a silent no-op
-    on a machine that already had a ``pyscf`` env — the two share a directory (see
-    :func:`backend_env_path`), so the command reported success having installed nothing and
-    the GPU step then ran on CPU. pip is idempotent and cheap when the requirement is
-    already satisfied, and this is an explicit user command rather than a per-run path, so
-    letting pip decide costs a few seconds and removes a whole class of wrong.
+    **The install always runs**, even when the env's ``python`` exists: a base extra and its
+    ``-gpu`` superset share a directory (see :func:`backend_env_path`), so returning early
+    would make ``backends install <extra>-gpu`` a silent no-op on a machine with the base env —
+    success reported, nothing installed, and the GPU step on CPU. pip is idempotent and
+    cheap when the requirement is already satisfied, and this is an explicit user command
+    rather than a per-run path, so letting pip decide costs a few seconds and removes a
+    whole class of wrong.
 
     Builds with ``tool`` (default: :func:`detect_env_tool`); every subprocess must succeed.
 
@@ -820,13 +819,15 @@ def build_backend_env(
     as "run once on a login node with internet", so running it without one is the first
     mistake anybody makes. ``FileNotFoundError`` is the second: :func:`detect_env_tool`
     reports ``conda`` from ``$CONDA_PREFIX``, but the build shells out to a ``conda``
-    *binary*, which on many clusters is only a shell function.
+    *binary*, which on many clusters is only a shell function. The directory the envs live
+    in is created inside the same net: a home this account cannot write, or a disk with no
+    room for one more directory, is the build's refusal too, saying what it was doing.
 
     A half-built env is removed on the way out, because leaving it is worse than not
     building it: an env whose *create* succeeded and whose *install* failed would be served
     to every later run as though it were provisioned, and the step would fail on the import
-    instead. Only an env **this call created** is removed — tearing down a working ``pyscf``
-    env because a later ``pyscf-gpu`` install hit a resolver wall would lose work the user
+    instead. Only an env **this call created** is removed — tearing down a working base env
+    because a later ``-gpu`` install into it hit a resolver wall would lose work the user
     already has.
     """
     env_python = backend_env_python(extra)
@@ -845,26 +846,30 @@ def build_backend_env(
         _require_supported_env(extra, env_path)
         base = BasePython(this_python(), _existing_env_tool(env_path, detected))
     create, install = _build_commands(base, env_path, extra)
-    env_path.parent.mkdir(parents=True, exist_ok=True)
-    # try/finally with a success flag, not an except-clause: Ctrl-C during a multi-GB
-    # torch install is the *common* interruption, and KeyboardInterrupt/SystemExit slip
-    # past any (OSError, CalledProcessError) net — leaving `<env>/bin/python` present
-    # with the install half-done, which `require_backend` then accepts by name on every
-    # later run. Exactly the state the docstring above says must not exist, reachable
-    # only through the exceptions the old net did not catch.
+    # The sweep is a `finally` with a success flag, not part of the except-clause: Ctrl-C
+    # during a multi-GB torch install is the *common* interruption, and
+    # KeyboardInterrupt/SystemExit slip past any (OSError, CalledProcessError) net — leaving
+    # `<env>/bin/python` present with the install half-done, which `require_backend` then
+    # accepts by name on every later run. Exactly the state the docstring above says must
+    # not exist, reachable only through exceptions such a net does not catch.
     built = False
+    # What the build is doing, for the one sentence that says what failed. The directory the
+    # envs live in is its first write, and a disk that refuses that one is the disk that
+    # refuses pip a moment later: one command, one refusal.
+    doing = f"creating {env_path.parent}"
     try:
+        env_path.parent.mkdir(parents=True, exist_ok=True)
         for argv in [create, install] if fresh else [install]:
-            try:
-                # this install's own metadata; no shell, no user-supplied string.
-                subprocess.run(argv, check=True)  # noqa: S603
-            except (OSError, subprocess.CalledProcessError) as e:
-                raise BackendProvisionError(
-                    f"could not build the managed env for {extra!r}: `{shlex.join(argv)}` "
-                    f"failed ({e}). Re-run `chemrefine backends install {extra}` once the "
-                    f"cause is fixed, or install `chemrefine[{extra}]` into this environment."
-                ) from e
+            doing = f"`{shlex.join(argv)}`"
+            # this install's own metadata; no shell, no user-supplied string.
+            subprocess.run(argv, check=True)  # noqa: S603
         built = True
+    except (OSError, subprocess.CalledProcessError) as e:
+        raise BackendProvisionError(
+            f"could not build the managed env for {extra!r}: {doing} failed ({e}). Re-run "
+            f"`chemrefine backends install {extra}` once the cause is fixed, or install "
+            f"`chemrefine[{extra}]` into this environment."
+        ) from e
     finally:
         if fresh and not built:
             shutil.rmtree(env_path, ignore_errors=True)

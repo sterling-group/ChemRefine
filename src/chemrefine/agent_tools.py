@@ -6,7 +6,8 @@ agent register *the same functions* and cannot drift apart. Nothing here imports
 agent framework; every function takes JSON-compatible arguments, returns a
 JSON-serializable dict, and raises :class:`~chemrefine.errors.ChemRefineError`
 subclasses — whose documented ``exit_code`` taxonomy doubles as the structured failure
-signal a caller branches on.
+signal a caller branches on. How a harness hands such a refusal back to the model is one
+rule too, :func:`answering`, so the two cannot disagree about that either.
 
 Two design rules, both taken from what breaks agent/HPC integrations in practice:
 
@@ -26,10 +27,13 @@ Everything else delegates to the library seams built for exactly this:
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import dataclasses
+import functools
 import subprocess
 import sys
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -44,10 +48,14 @@ from chemrefine.engines.api import FrequencyOutputParsing, ParsedResult, get_eng
 from chemrefine.errors import (
     ENDPOINT_UNREACHABLE,
     EXIT_CODES,
+    ChemRefineError,
     ConfigError,
     JobSubmissionError,
     RunLockError,
+    fetch,
+    refusal_text,
 )
+from chemrefine.io import expand_user_path
 from chemrefine.recovery import Action, resolve_target
 from chemrefine.state import Structure
 from chemrefine.validate import validate_config_file, validate_config_text
@@ -63,8 +71,8 @@ _MAX_ROWS = 200
 """Hard ceiling on :func:`get_results`' page size — the module's pagination rule, enforced.
 
 The rule is stated at the top of this module ("a tool result cannot flood a model's
-context window") and until now nothing held it: ``limit`` went straight into a slice, so
-``limit=10**9`` returned the whole ensemble and the guarantee was decorative. A refinement
+context window"), and this ceiling holds it: a ``limit`` handed to a bare slice would return
+the whole ensemble for ``limit=10**9``. A refinement
 tree holds thousands of structures, and the caller is usually a model that pays for every
 row twice — once reading, once quoting.
 
@@ -107,9 +115,9 @@ def validate_config(yaml_text: str, base_dir: str | None = None) -> dict[str, An
     ``base_dir`` resolves relative paths (and locates templates) as if the text lived in
     that directory — pass the directory the config will be saved to. It is a user-typed
     path like every other one this module takes, and goes through :func:`expand_user_path`
-    like them: handed to ``Path`` raw, a ``~/proj`` looked for templates under a literal
-    ``~`` in the working directory and reported them missing, while ``save_config`` a call
-    later resolved the same string fine.
+    like them: handed to ``Path`` raw, a ``~/proj`` would be looked for under a literal
+    ``~`` in the working directory and its templates reported missing, while
+    ``save_config`` resolves the same string.
     """
     base = expand_user_path(base_dir) if base_dir is not None else None
     return validate_config_text(yaml_text, base_dir=base).to_json()
@@ -168,40 +176,33 @@ def read_template(config_path: str, step: int | str) -> dict[str, Any]:
     """One step's template text — the file the engine will actually render.
 
     A file this account cannot read is a :class:`~chemrefine.errors.ConfigError` naming
-    the path — the module's contract, held for the read as :func:`write_template` holds it
-    for the write — rather than an :class:`OSError` the GUI answers as a 500 and the MCP
-    server as a generic tool failure.
+    the path (:func:`chemrefine.io.read_utf8`'s refusal) — the module's contract, held for
+    the read as :func:`write_template` holds it for the write — rather than an
+    :class:`OSError` the GUI would answer as a 500 and the MCP server as a generic tool
+    failure.
     """
     plan = _step_template_plan(load_config(_config_path(config_path)), step)
     if not plan.exists:
         raise ConfigError(
             f"template {plan.path} does not exist yet (scaffold_templates writes a starter)"
         )
-    try:
-        text = io.read_utf8(plan.path, what="template")
-    except OSError as e:
-        raise ConfigError(f"cannot read template {plan.path}: {e}") from e
-    return {"path": str(plan.path), "text": text}
+    return {"path": str(plan.path), "text": io.read_utf8(plan.path, what="template")}
 
 
 def write_template(config_path: str, step: int | str, text: str) -> dict[str, Any]:
     """Replace one step's template with ``text`` (creating template_dir if needed).
 
-    Replaced whole or not at all (:func:`chemrefine.cache.atomic_write`): a kill or a
+    Replaced whole or not at all (:func:`chemrefine.io.write_user_file`): a kill or a
     full disk between truncating the file and writing it would leave an empty template
     where an edited one was, and :func:`~chemrefine.ids.require_template` would hand that
-    stub to the engine on the next run — the rule :func:`save_config` already holds for
-    the config a run is pointed at, held here for the template it renders.
+    stub to the engine on the next run — the rule :func:`save_config` holds for the config
+    a run is pointed at, held here for the template it renders.
 
-    An unwritable destination is a :class:`~chemrefine.errors.ConfigError` naming the
-    path — the module's stated contract — not a raw :class:`OSError` the GUI's error
-    handler re-raises as a 500 whose traceback names neither.
+    A destination the filesystem refuses is :class:`~chemrefine.errors.WriteRefusedError`
+    naming the file, and the template that was there is there still.
     """
     plan = _step_template_plan(load_config(_config_path(config_path)), step)
-    try:
-        cache.atomic_write(plan.path, text.encode("utf-8"))
-    except OSError as e:
-        raise ConfigError(f"cannot write template {plan.path}: {e}") from e
+    io.write_user_file(plan.path, text)
     return {"path": str(plan.path), "bytes": len(text.encode("utf-8"))}
 
 
@@ -236,6 +237,9 @@ def start_run(
     and validates ``action`` / ``target`` and the two budgets before anything launches, so
     the likeliest mistakes fail here with a message rather than in a log nobody is
     watching yet.
+    A log the run's output tree will not take — a full disk, a read-only mount — is
+    :class:`~chemrefine.errors.OutputTreeError`, raised before anything launches; a child
+    the OS will not start is :class:`~chemrefine.errors.JobSubmissionError`.
     ``target`` is a step number or name — the two spellings every step selector takes,
     and the tool schema says so, so an agent need not spell a number as text.
     """
@@ -254,35 +258,32 @@ def start_run(
     path = _config_path(config_path)
     config = load_config(path)
     # The budgets are validated the way the child will apply them — by the config
-    # model's own floors, through `with_overrides` — so a refusal lands here, before a
+    # model's own floors, through `with_budgets` — so a refusal lands here, before a
     # pid is returned, rather than as exit 2 in a log nobody is watching yet.
-    budgets = {
-        name: value
-        for name, value in (("max_cores", max_cores), ("max_gpus", max_gpus))
-        if value is not None
-    }
-    if budgets:
-        config.with_overrides(**budgets)
+    config.with_budgets(max_cores=max_cores, max_gpus=max_gpus)
     if target is not None:
         resolve_target(config, target)
     status = pipeline.lock_status(config.output_dir)
     if status.held:
         # A held lock with no holder fields is the unreadable-file case — refused with
-        # its remedy, exactly as `run_lock` would refuse it in the child; before
-        # `lock_status` reported that file "not held", this returned a pid and a log
-        # path for a detached child that immediately exited 10 into an unwatched log.
+        # its remedy, exactly as `run_lock` would refuse it in the child; read as "not
+        # held", it would return a pid and a log path for a detached child that exits 10
+        # into an unwatched log.
         holder = (
             f"pid {status.pid} on {status.host}, started {status.started}"
             if status.host is not None
             else "an unreadable lock file — delete it if that run is known dead"
         )
+        if status.host is not None and status.alive is None:
+            holder += (
+                "; it cannot be probed from here — delete the lock file if that run is known dead"
+            )
         raise RunLockError(f"a driver already holds {config.output_dir} ({holder})")
-    log_dir = config.output_dir / "agent_runs"
-    log_dir.mkdir(parents=True, exist_ok=True)
+    log_dir = ids.agent_runs_dir(config.output_dir)
     # Microseconds, not seconds: the lock check above is check-then-act — the *child*
     # claims the lock, so two calls close together can both pass it — and at one-second
-    # resolution they resolved to one filename, where `open("wb")` truncated the first
-    # child's log out from under it while it was still writing.
+    # resolution they could resolve to one filename, where `open("wb")` would truncate the
+    # first child's log out from under it while it is still writing.
     log_path = log_dir / f"{datetime.now(UTC):%Y%m%dT%H%M%S.%fZ}-{action}.log"
     argv = [sys.executable, "-m", "chemrefine", action]
     if max_cores is not None:
@@ -296,12 +297,15 @@ def start_run(
     argv.append(str(path))
     if target is not None:
         # A step number arrives as an `int`. Rendered here, so it reaches the child the
-        # way a shell would spell it — appended raw, an `int` made `Popen` raise
-        # `TypeError` *after* the log file below existed: a 500, and an empty log that
-        # `run_status` then served as the newest.
+        # way a shell would spell it — appended raw, an `int` would make `Popen` raise
+        # `TypeError` *after* the log file below exists: a 500, and an empty log that
+        # `run_status` would serve as the newest.
         argv.append(str(target))
-    try:
-        with log_path.open("wb") as log:
+    with contextlib.ExitStack() as stack:
+        with io.tree_write(log_path):
+            log_dir.mkdir(parents=True, exist_ok=True)
+            log = stack.enter_context(log_path.open("wb"))
+        try:
             # No shell, and nothing in `argv` is free text: the interpreter is
             # `sys.executable`, `action` was matched against `_ACTIONS` above, `path` is a
             # resolved config file, `target` names a step the config was asked for, and the
@@ -310,17 +314,19 @@ def start_run(
             proc = subprocess.Popen(  # noqa: S603
                 argv, stdout=log, stderr=subprocess.STDOUT, start_new_session=True
             )
-    except OSError as e:
-        # The log exists for the child alone. With no child it is an empty file that
-        # `run_status` would serve as the newest run, so it goes with the failure.
-        log_path.unlink(missing_ok=True)
-        raise JobSubmissionError(f"could not start `chemrefine {action}`: {e}") from e
+        except OSError as e:
+            # The log exists for the child alone. With no child it is an empty file that
+            # `run_status` would serve as the newest run, so it goes with the failure — as
+            # cleanup: a removal the tree refuses is logged, and the spawn's refusal stands.
+            with io.cleanup():
+                io.remove_tree_file(log_path)
+            raise JobSubmissionError(f"could not start `chemrefine {action}`: {e}") from e
     return {"pid": proc.pid, "log": str(log_path), "output_dir": str(config.output_dir)}
 
 
 def _steps_csv_rows(output_dir: Path) -> list[dict[str, str]]:
     """Every row of the cumulative ``steps.csv`` (``[]`` before the first step reports)."""
-    path = output_dir / "steps.csv"
+    path = ids.steps_report_path(output_dir)
     if not path.is_file():
         return []
     try:
@@ -332,31 +338,32 @@ def _steps_csv_rows(output_dir: Path) -> list[dict[str, str]]:
 
 def _latest_log(output_dir: Path) -> Path | None:
     """The newest ``agent_runs`` log, or ``None`` when no agent ever started a run."""
-    log_dir = output_dir / "agent_runs"
+    log_dir = ids.agent_runs_dir(output_dir)
     logs = sorted(log_dir.glob("*.log")) if log_dir.is_dir() else []
     return logs[-1] if logs else None
 
 
 _TAIL_CHUNK = 64 * 1024
-"""How much of a log to pull back per step when tailing it — comfortably over 40 lines."""
+"""How much of a log to pull back per step when tailing it — comfortably over
+:func:`run_status`'s default tail."""
 
 
 def _tail_lines(path: Path, wanted: int) -> list[str]:
     """The last ``wanted`` lines of ``path``, read from the end rather than whole.
 
-    The tail used to be a slice of ``read_text()``, which materialises the entire log and
-    then a list of every line in it, to keep forty. That is a driver log for a run that
-    can span days, and the GUI re-asks for it every five seconds for the whole of that
-    run — so the cost was not the file's size but paying it again on every poll.
+    Read from the end because a slice of ``read_text()`` would materialise the whole log,
+    and then a list of every line in it, to keep a few. That is a driver log for a run that
+    can span days, and the GUI re-asks for the tail every five seconds for the whole of
+    that run — so the cost would be the file's size, paid again on every poll.
 
     Decoding happens once, after the blocks are joined, never per block: a multi-byte
     character straddling a chunk boundary would otherwise be split into replacement
     characters by the very ``errors="replace"`` that is meant to make partial output safe.
 
     ``wanted`` is clamped by :func:`_tail_budget` here, in the primitive, rather than by
-    whoever calls it: bounded only at ``run_status`` and only from below, the backwards
-    read ran to the start of the file for a request of a billion lines and handed back the
-    whole driver log — the one payload the module's pagination rule exists to forbid.
+    whoever calls it: bounded only by a caller, the backwards read would run to the start
+    of the file for a request of a billion lines and hand back the whole driver log — the
+    one payload the module's pagination rule exists to forbid.
     """
     wanted = _tail_budget(wanted)
     if wanted <= 0:
@@ -384,9 +391,9 @@ def run_status(config_path: str, log_tail_lines: int = 40) -> dict[str, Any]:
     driver, so the answer is the same whether the run is live, finished, or died.
 
     ``log_tail_lines`` of ``0`` (or below) means *no tail*: an empty list, with the log's
-    path still reported. It cannot mean anything larger — Python's ``-0 == 0``, so the
-    bare slice read ``[-0:]`` as "the whole file", inverting a zero into the one value the
-    module's pagination rule exists to forbid (a multi-MB driver log in a tool result).
+    path still reported. It cannot mean anything larger — Python's ``-0 == 0``, so a
+    bare slice would read ``[-0:]`` as "the whole file", inverting a zero into the one value
+    the module's pagination rule exists to forbid (a multi-MB driver log in a tool result).
     Nor can a large number: the request is granted up to :data:`_MAX_TAIL_LINES`, and the
     answer echoes the budget actually applied as ``log_tail_lines``, the way
     :func:`get_results` echoes its ``limit``. The tail itself is read backwards from the
@@ -420,8 +427,9 @@ def run_status(config_path: str, log_tail_lines: int = 40) -> dict[str, Any]:
         "running": status.held,
         "holder": (
             # `alive` is the three-valued liveness a caller cannot re-derive: True/False
-            # for a same-host holder, null for a foreign one no status read can probe —
-            # which is what tells an agent "held by a live run" from "held, unverifiable".
+            # for a same-host holder, null for one no status read can probe — a foreign
+            # host's, a record naming a number no process can have — which is what tells
+            # an agent "held by a live run" from "held, unverifiable".
             {
                 "host": status.host,
                 "pid": status.pid,
@@ -459,9 +467,9 @@ def get_results(
 
     ``limit`` and ``offset`` are clamped into range, for the reason ``run_status`` clamps
     ``log_tail_lines``: handed to a bare slice, a negative counts from the *end* instead
-    of failing. ``limit=-1`` — an ordinary spelling of "no limit" — returned every row but
-    the last while ``total`` still reported them all, so the payload disagreed with itself
-    and the caller was quietly one row short; a negative ``offset`` re-served the tail
+    of failing. ``limit=-1`` — an ordinary spelling of "no limit" — would return every row
+    but the last while ``total`` reports them all, so the payload would disagree with itself
+    and the caller would be one row short; a negative ``offset`` would re-serve the tail
     under an offset a pager cannot page from. Above, ``limit`` is capped at
     :data:`_MAX_ROWS`. Both the clamped ``offset`` and the applied ``limit`` come back, so
     the answer always describes the slice actually returned and never implies it is
@@ -508,13 +516,13 @@ def lookup_smiles(name: str) -> dict[str, Any]:
     (pass a SMILES to :func:`build_structures` directly).
     """
     from urllib.parse import quote
-    from urllib.request import Request, urlopen
+    from urllib.request import Request
 
     from chemrefine import USER_AGENT
 
     # `safe=""`: the name is one path segment, and `quote`'s default keeps `/` unescaped
-    # for whole URLs — a name carrying one was sent as two segments, and PubChem's 404 for
-    # a name it knows came back as "offline or unknown".
+    # for whole URLs — a name carrying one would go as two segments, and PubChem's 404 for
+    # a name it knows would read as "offline or unknown".
     url = _PUBCHEM_URL.format(quote(name, safe=""))
     # A `Request` rather than a bare URL for one reason: the header. urllib's default
     # announces `Python-urllib/3.x`, and NCBI's E-utilities usage policy asks callers to
@@ -522,8 +530,7 @@ def lookup_smiles(name: str) -> dict[str, Any]:
     # edges (Groq's, for instance) reject that token outright.
     request = Request(url, headers={"User-Agent": USER_AGENT})  # noqa: S310 — scheme is fixed https
     try:
-        with urlopen(request, timeout=15) as response:  # noqa: S310 — scheme is fixed https
-            smiles = response.read().decode("utf-8").strip().splitlines()[0]
+        smiles = fetch(request, timeout=15).decode("utf-8").strip().splitlines()[0]
     except _NO_SMILES as e:
         raise ConfigError(
             f"PubChem lookup for {name!r} failed ({e}); offline or unknown name — "
@@ -572,16 +579,16 @@ def build_structures(
     **A call owns the whole seed set.** ``input:`` directory-seeding reads every ``.xyz``
     in ``out_dir``, so a ``structure_*.xyz`` an earlier call left behind — a longer list, a
     failed attempt — would seed the run with a molecule this call never reported. The
-    stale set is cleared before writing, and a SMILES list that fails partway is cleaned
-    up exactly as the XYZ branch always was: the directory afterwards holds this call's
-    structures, or none.
+    stale set is cleared before writing, and a call that stops partway — a bad molecule, a
+    file the filesystem refuses (:class:`~chemrefine.errors.WriteRefusedError`) — takes
+    back what it wrote: no part of its set stays behind to be read as the ensemble.
 
-    Which is why a source that names **no** structures is refused before anything is
-    deleted, on both branches. Owning the seed set means an empty call would empty the
-    directory and report ``written: []`` as a success — the caller's seeds gone, and the
-    payload saying the tool did its job. The XYZ branch has always refused its own
-    spelling of this (an ``xyz_text`` that parses to zero frames); an empty ``smiles``
-    list is the same claim and gets the same answer.
+    Which is why an empty ``smiles`` list is refused before anything is deleted. Owning the
+    seed set means an empty call would empty the directory and report ``written: []`` as a
+    success — the caller's seeds gone, and the payload saying the tool did its job. The XYZ
+    branch refuses its own spelling of this, an ``xyz_text`` that parses to zero frames,
+    where the reader says so: after the clear, as a molecule that will not embed is, and
+    with its file taken back.
     """
     if (smiles is None) == (xyz_text is None):
         raise ConfigError("provide exactly one of smiles or xyz_text")
@@ -593,56 +600,65 @@ def build_structures(
             "(this call would otherwise clear the seed set in out_dir and write nothing)"
         )
     # `expand_user_path`, like every path argument here: handed to `Path` raw, a `~/seeds`
-    # made a directory literally named `~` under the cwd and reported paths beginning with
-    # it, which the readers next door then expanded to somewhere else.
+    # would make a directory literally named `~` under the cwd and report paths beginning
+    # with it, which the readers next door expand to somewhere else.
     out = expand_user_path(out_dir)
-    out.mkdir(parents=True, exist_ok=True)
+    with io.user_write(out):
+        out.mkdir(parents=True, exist_ok=True)
     for stale in out.glob("structure_*.xyz"):
-        stale.unlink()
-    written: list[str] = []
+        io.remove_user_file(stale)
+    written: list[Path] = []
     build_warnings: list[str] = []
-    if smiles is not None:
-        from rdkit import Chem
+    try:
+        if smiles is not None:
+            from rdkit import Chem
 
-        for i, one in enumerate(smiles):
+            for i, one in enumerate(smiles):
+                try:
+                    rows = io.embed_smiles(one)
+                except ValueError as e:
+                    raise ConfigError(str(e)) from e
+                path = out / f"structure_{i}.xyz"
+                # On the list before it is on disk, so a call stopped between the two takes
+                # it back with the rest.
+                written.append(path)
+                io.write_user_file(path, io.plain_xyz_text(rows, comment=f"SMILES: {one}"))
+                mol = Chem.MolFromSmiles(one)
+                formal = Chem.GetFormalCharge(mol)
+                if formal != charge:
+                    build_warnings.append(
+                        f"structure_{i}: SMILES formal charge {formal} != requested {charge}"
+                    )
+                parity = _parity_warning(tuple(row[0] for row in rows), charge, multiplicity)
+                if parity is not None:
+                    build_warnings.append(f"structure_{i}: {parity}")
+        else:
+            path = out / "structure_0.xyz"
+            written.append(path)
+            io.write_user_file(path, xyz_text or "")
             try:
-                rows = io.embed_smiles(one)
-            except ValueError as e:
-                for done in written:
-                    Path(done).unlink(missing_ok=True)
-                raise ConfigError(str(e)) from e
-            path = io.write_single_xyz(rows, out / f"structure_{i}.xyz", comment=f"SMILES: {one}")
-            written.append(str(path))
-            mol = Chem.MolFromSmiles(one)
-            formal = Chem.GetFormalCharge(mol)
-            if formal != charge:
-                build_warnings.append(
-                    f"structure_{i}: SMILES formal charge {formal} != requested {charge}"
-                )
-            parity = _parity_warning(tuple(row[0] for row in rows), charge, multiplicity)
-            if parity is not None:
-                build_warnings.append(f"structure_{i}: {parity}")
-    else:
-        path = out / "structure_0.xyz"
-        cache.atomic_write(path, (xyz_text or "").encode("utf-8"))
-        try:
-            frames = io.read_xyz_frames(path)
-        except (ValueError, IndexError, KeyError, OSError) as e:
-            path.unlink(missing_ok=True)
-            raise ConfigError(f"xyz_text is not valid XYZ: {e}") from e
-        if not frames:
-            # An empty string parses to zero frames without error, and a zero-byte
-            # "seed set" reported as written is a success this tool's contract says
-            # must fail here — not later, at a step that finds nothing to compute.
-            path.unlink(missing_ok=True)
-            raise ConfigError("xyz_text contains no structures")
-        written.append(str(path))
-        for i, atoms in enumerate(frames):
-            parity = _parity_warning(tuple(atoms.get_chemical_symbols()), charge, multiplicity)
-            if parity is not None:
-                build_warnings.append(f"frame {i}: {parity}")
+                frames = io.read_xyz_frames(path)
+            except (ValueError, IndexError, KeyError, OSError) as e:
+                raise ConfigError(f"xyz_text is not valid XYZ: {e}") from e
+            if not frames:
+                # An empty string parses to zero frames without error, and a zero-byte
+                # "seed set" reported as written is a success this tool's contract says
+                # must fail here — not later, at a step that finds nothing to compute.
+                raise ConfigError("xyz_text contains no structures")
+            for i, atoms in enumerate(frames):
+                parity = _parity_warning(tuple(atoms.get_chemical_symbols()), charge, multiplicity)
+                if parity is not None:
+                    build_warnings.append(f"frame {i}: {parity}")
+    except BaseException:
+        # Whatever stopped the call, the seed set is whole or absent: a part of it left
+        # behind is read by directory-seeding as the ensemble. Each removal is cleanup — one
+        # the filesystem refuses is logged, and what stopped the call is what leaves.
+        for done in written:
+            with io.cleanup():
+                io.remove_user_file(done)
+        raise
     return {
-        "written": written,
+        "written": [str(path) for path in written],
         "warnings": build_warnings,
         "charge": charge,
         "multiplicity": multiplicity,
@@ -672,8 +688,7 @@ def get_frequencies(
 
     ``frequencies`` is every mode, of which ``imaginary_freqs`` is the subset worth
     alarming about; it is what lets a caller name a mode by its frequency rather than by an
-    index alone. It is ``null`` on a tree cached before it was persisted — ``rebuild-cache``
-    re-parses the outputs and fills it in.
+    index alone. Like ``imaginary_count``, it is ``null`` when there is no table at all.
     """
     config = load_config(_config_path(config_path))
     step_cfg = resolve_target(config, step)
@@ -788,18 +803,17 @@ def list_structures(config_path: str, step: int | str | None = None) -> dict[str
     """What a step actually holds: every structure id, and the modes each one has.
 
     The enumeration :func:`get_structure` lacks. Without it a caller has to *guess* an id
-    and a mode index and read the refusal to find out it guessed wrong — which is how a
-    mode number that belongs to no structure became a request that could only fail.
+    and a mode index and read the refusal to find out it guessed wrong, so a mode number
+    that belongs to no structure is a request that can only fail.
 
     ``step`` of ``None`` means the **input seeds**, as everywhere else here. Seeds have no
-    modes, and a step that computed no frequencies (a GOAT search, an MLIP screen) reports
-    ``modes: {}`` — an empty offering is the honest answer to "which mode?" and stops the
-    question being asked at all.
+    modes and report ``modes: {}`` — an empty offering is the honest answer to "which
+    mode?" and stops the question being asked at all. A structure whose step computed no
+    frequencies (a conformer search, a screen) reports ``modes: null``: no table, as
+    :func:`get_frequencies` says it, rather than an empty one.
 
     Reads the step cache only, never an output file, so it works on a tree copied off a
-    cluster: the ids and the mode table are both persisted. ``modes`` is ``null`` rather
-    than ``{}`` where the frequency table predates being cached — unknown, not empty; see
-    :func:`get_frequencies`.
+    cluster: the ids and the mode table are both persisted.
     """
     config = load_config(_config_path(config_path))
     if step is None:
@@ -828,32 +842,15 @@ def list_structures(config_path: str, step: int | str | None = None) -> dict[str
     }
 
 
-def expand_user_path(raw: str) -> Path:
-    """``Path(raw).expanduser()`` with a ``~name`` the host cannot resolve refused by contract.
-
-    ``expanduser`` raises ``RuntimeError`` for an account the host does not know — neither
-    an ``OSError`` nor a ``ChemRefineError``, so it passed every guard: the GUI's re-raising
-    handler made it a logged-traceback 500 and the MCP wrapper the generic crash text. The
-    fix landed once, inline at the GUI's ``/api/load``, while four more entry points took
-    the same user-typed path unguarded. This is the one spelling they all take now, so the
-    GUI answers its documented 400 and an MCP client a typed refusal, with no code at the
-    site.
-    """
-    try:
-        return Path(raw).expanduser()
-    except RuntimeError as e:
-        raise ConfigError(f"cannot resolve {raw!r}: {e}") from e
-
-
 def _config_path(raw: str) -> Path:
     """The ``config_path`` argument every tool here takes, as the one path it means.
 
     User-expanded and resolved, so the string an agent typed to :func:`save_config` is the
-    string every reader accepts back. Spelled per tool, the two came apart: ``save_config``
-    expanded a ``~`` and wrote the file, and ``validate_config_path`` handed the same
-    ``~/…`` to ``Path`` unexpanded and answered "could not read" about the file the tool
-    next door had just written — an agent reusing its own input string, which is the
-    natural thing for one to do, was told its config did not exist.
+    string every reader accepts back. Spelled per tool, the two would come apart: one tool
+    expanding a ``~`` and writing the file, the next handing the same ``~/…`` to ``Path``
+    unexpanded and answering "could not read" about the file the tool next door has just
+    written — and an agent reusing its own input string, which is the natural thing for
+    one to do, would be told its config does not exist.
     """
     return expand_user_path(raw).resolve()
 
@@ -887,7 +884,9 @@ def read_structure_file(path: str) -> dict[str, Any]:
     frame is its result.
     """
     target = expand_user_path(path)
-    if not target.is_file():
+    if (why := io.unreachable(target)) is not None:
+        raise ConfigError(f"cannot read {target}: {why}")
+    if not io.file_there(target):
         raise ConfigError(f"not a file: {target}")
     size = target.stat().st_size
     if size > _MAX_STRUCTURE_BYTES:
@@ -909,7 +908,10 @@ def read_structure_text(name: str, text: str) -> dict[str, Any]:
 
     Written to a temporary file rather than parsed from a string, so that format detection
     and every one of ASE's ninety readers work exactly as they do for a path — several of
-    them seek, and a few open sibling files relative to their own.
+    them seek, and a few open sibling files relative to their own. A temporary directory
+    that refuses the copy — full, or not this account's to write — is
+    :class:`~chemrefine.errors.WriteRefusedError` naming it, and a machine with no directory
+    that takes one is the same refusal, naming the copy.
     """
     import tempfile
 
@@ -923,16 +925,22 @@ def read_structure_text(name: str, text: str) -> dict[str, Any]:
     # inside a directory that is ours and is then removed.
     #
     # `.name` alone is not that guard. It strips the directories off `../../etc/POSCAR`, but
-    # a *bare* `..` is a name to pathlib and comes back whole — which resolved to the parent
-    # of the staging directory rather than a file inside it. The three components that are
-    # not filenames are named here, rather than trusted to a helper that never claimed to
-    # sanitize anything.
+    # a *bare* `..` is a name to pathlib and comes back whole — which would resolve to the
+    # parent of the staging directory rather than a file inside it. The three components that
+    # are not filenames are named here, rather than trusted to a helper that never claimed
+    # to sanitize anything.
     safe = Path(name).name
     if safe in ("", ".", ".."):
         safe = "structure"
-    with tempfile.TemporaryDirectory() as scratch:
-        target = Path(scratch) / safe
-        target.write_text(text, encoding="utf-8")
+    # Asked for inside the net: with no directory that takes a temporary file, the answer
+    # is an `OSError` about this copy like any other.
+    with io.user_write(Path(safe)):
+        staging = Path(tempfile.gettempdir())
+    with contextlib.ExitStack() as stack:
+        with io.user_write(staging):
+            scratch = stack.enter_context(tempfile.TemporaryDirectory(dir=staging))
+            target = Path(scratch) / safe
+            target.write_text(text, encoding="utf-8")
         return _structure_payload(target, safe)
 
 
@@ -984,12 +992,12 @@ def _seeds_for_reading(config: Config) -> tuple[Structure, ...]:
     the way round it. Every read of the seeds comes through here so that refusal cannot be
     true of one entry point and not the next.
     """
-    # is_dir() first, in bootstrap's order: it takes a directory as a directory whatever it
-    # is called, so testing the suffix first refused a folder named `batch.csv` here and
-    # seeded it happily there.
+    # The directory question first, in bootstrap's order: it takes a directory as a directory
+    # whatever it is called, so testing the suffix first would refuse a folder named
+    # `batch.csv` here that bootstrap seeds from.
     seeds_from_smiles = (
         config.input is not None
-        and not config.input.is_dir()
+        and not io.dir_there(config.input)
         and config.input.suffix.lower() == ".csv"
     )
     if seeds_from_smiles:
@@ -1047,34 +1055,23 @@ def _mode_displacements(frame: ParsedResult, mode_index: int) -> NDArray[np.floa
 
 
 def _locate_output(step_dir: Path, structure_id: str, recorded: Path) -> Path | None:
-    """Where a structure's output actually is now, or ``None`` if it is really gone.
+    """Where a structure's output is, or ``None`` if it is gone.
 
-    A manifest spells its files relative to the step directory
-    (:func:`chemrefine.cache.save_manifest`), so on a copied or moved tree the recorded
-    path is the right one. The probes below are for what the recorded path cannot cover:
-    a manifest written before that spelling, which still names the machine it ran on, and
-    an output a retry or NMS left in an ``attemptN/`` sub-directory after the manifest
-    was written. Without them the answer was "rerun the step to regenerate it" about a
-    file sitting right there.
+    The manifest's own path first: :func:`chemrefine.cache.load_manifest` anchors a
+    step-relative entry to ``step_dir``, so the recorded path follows a copied or moved
+    tree. Then the structure's ``attemptK/`` directories, **newest attempt first**
+    (:func:`chemrefine.ids.attempt_dirs_newest_first`), for an output a retry or NMS moved
+    there after the manifest was written — a retried structure has the same basename in
+    several of them, and the latest attempt is the one the manifest would be rewritten to
+    name.
 
-    Three probes, cheapest first: the recorded path; the same basename directly under this
-    tree's ``step_dir/structure_id``; and finally the structure's ``attemptK/`` directories,
-    **newest attempt first** (:func:`chemrefine.ids.attempt_dirs_newest_first`) — a retried
-    structure has the same basename in several of them, and the latest attempt is the one
-    the manifest would have been rewritten to name.
-
-    By attempt number, never by modification time. Sorted by mtime, the pick was copy
-    order on a tree copied without timestamps — the "copied or moved" case above — and
-    the mode viewer then animated the superseded attempt's Hessian while
-    :func:`chemrefine.ids.latest_attempt_dir`, one function over, named the right one.
+    By attempt number, never by modification time: a tree copied without timestamps
+    carries copy-order mtimes, and a pick by clock would animate a superseded attempt's
+    Hessian while :func:`chemrefine.ids.latest_attempt_dir` names the right one.
     """
     if recorded.is_file():
         return recorded
-    home = step_dir / structure_id
-    direct = home / recorded.name
-    if direct.is_file():
-        return direct
-    for attempt in ids.attempt_dirs_newest_first(home):
+    for attempt in ids.attempt_dirs_newest_first(step_dir / structure_id):
         found = attempt / recorded.name
         if found.is_file():
             return found
@@ -1097,10 +1094,10 @@ def _mode_frame(config: Config, step_cfg: StepConfig, structure_id: str) -> Pars
     output = _locate_output(step_dir, structure_id, recorded)
     if output is None:
         raise ConfigError(
-            f"cannot find {recorded.name} for structure {structure_id!r} under "
-            f"{step_dir / structure_id} — the manifest records {recorded}, which is where "
-            "it was written. If this tree was copied or moved, the outputs did not come "
-            "with it; otherwise rerun the step to regenerate them."
+            f"cannot find {recorded.name} for structure {structure_id!r}: not at {recorded}, "
+            f"nor in an attemptK/ under {step_dir / structure_id}. If this tree was copied or "
+            "moved, the outputs did not come with it; otherwise rerun the step to regenerate "
+            "them."
         )
     frame = next(
         (f for f in _parse_output_frames(step_cfg.engine, output) if f.normal_modes is not None),
@@ -1153,7 +1150,7 @@ def analyze_mode(
 
     ``top_atoms`` is clamped at zero for the reason :func:`get_results` clamps its
     pagination: ``[:top_atoms]`` on a negative counts from the end, so ``top_atoms=-1``
-    quietly returned every atom *but* the least-displaced one — the opposite of a shorter
+    would return every atom *but* the least-displaced one — the opposite of a shorter
     list, and on the tool whose whole job is to say which atoms move most.
     """
     config = load_config(_config_path(config_path))
@@ -1164,9 +1161,8 @@ def analyze_mode(
     total = float(norms.sum()) or 1.0
     leaders = np.argsort(norms)[::-1][: max(0, top_atoms)]
     imaginary = frame.imaginary_freqs or {}
-    # From the whole table, not the imaginary subset: asked about a real mode, this used to
-    # answer with its own index echoed back and `frequency_cm1: null`, because the only
-    # frequencies anyone had kept were the ones NMS needed.
+    # From the whole table, not the imaginary subset, so a real mode is answered with its
+    # own frequency.
     table = frame.frequencies or {}
     return {
         "structure_id": structure_id,
@@ -1258,22 +1254,18 @@ def save_config(path: str, yaml_text: str) -> dict[str, Any]:
     (``written: false``) rather than saved, so no tool call can leave a broken
     ``input.yaml`` where a later ``start_run`` would trip over it; warnings (missing
     templates and the like) do not block, exactly as ``chemrefine validate`` treats
-    them. The write itself is atomic (:func:`chemrefine.cache.atomic_write`), and
+    them. The write itself is atomic (:func:`chemrefine.io.write_user_file`), and
     relative paths inside the text are judged against the file's own directory, the way
-    :func:`~chemrefine.config.load_config` will resolve them later.
+    :func:`~chemrefine.config.load_config` will resolve them later. A destination the
+    filesystem refuses raises :class:`~chemrefine.errors.WriteRefusedError`: the text is
+    not what has to change.
     """
     destination = expand_user_path(path).resolve()
     report = validate_config_text(yaml_text, base_dir=destination.parent)
     payload: dict[str, Any] = {"path": str(destination), "written": False, **report.to_json()}
     if not report.ok:
         return payload
-    try:
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        cache.atomic_write(destination, yaml_text.encode("utf-8"))
-    except OSError as e:
-        # The module contract: a failure carries the documented exit code, so the GUI's
-        # handler answers 400 and an MCP client gets a typed refusal — not a 500 traceback.
-        raise ConfigError(f"cannot write {destination}: {e}") from e
+    io.write_user_file(destination, yaml_text)
     payload["written"] = True
     return payload
 
@@ -1318,6 +1310,54 @@ agent wraps exactly these in its own confirmation prompt. Every name must match 
 member of :data:`TOOLS` — the gate matches by name, so an entry naming nothing gates
 nothing, and a mutating tool renamed without this set would silently go ungated. A test
 holds the subset relation."""
+
+
+class ToolCrashed(Exception):
+    """A tool's crash, named for the tool: a bug to report, never an answer to the model.
+
+    Raised by :func:`answering` from whatever the tool raised, which is its ``__cause__``.
+    Its text is the report — the tool, then the exception's class and message, since a
+    ``KeyError`` says only the key — so a harness reporting the failed turn can say whose
+    crash it was rather than blame the model endpoint.
+    """
+
+    def __init__(self, tool: str, cause: Exception) -> None:
+        super().__init__(f"tool {tool} crashed: {type(cause).__name__}: {cause}")
+
+
+def answering(
+    tool: Callable[..., Any], channel: Callable[[str], BaseException]
+) -> Callable[..., Any]:
+    """``tool`` under the one failure contract every harness applies to it.
+
+    A :class:`~chemrefine.errors.ChemRefineError` is an *answer* to the caller — an
+    unknown action, a template not written yet, a lock another driver holds — and its
+    message says what to change, so it is re-raised as
+    ``channel(`` :func:`~chemrefine.errors.refusal_text` ``)``: the framework's own
+    documented way to report a tool's failure to the model, which the model reads and
+    adapts to. Anything else is a crash, re-raised as :class:`ToolCrashed` from the
+    original: never through the channel, so no harness mistakes a bug for an answer or
+    shows the model a traceback, and named for its tool, so the harness that reports the
+    failed turn can say which tool it was.
+
+    The channel is passed in, not imported, because this module imports no agent
+    framework: the MCP server passes its SDK's ``ToolError``, the embedded agent
+    PydanticAI's ``ToolFailed`` — each a failed tool result the model sees, not a request
+    to retry. :func:`functools.wraps` keeps the name, docstring and (through
+    ``__wrapped__``) the signature, so each framework derives the tool's schema and
+    description from the original exactly as it would unwrapped.
+    """
+
+    @functools.wraps(tool)
+    def answered(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return tool(*args, **kwargs)
+        except ChemRefineError as exc:
+            raise channel(refusal_text(exc)) from exc
+        except Exception as exc:
+            raise ToolCrashed(tool.__name__, exc) from exc
+
+    return answered
 
 
 def guide_text() -> str:

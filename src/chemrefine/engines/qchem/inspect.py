@@ -8,8 +8,7 @@ and the declared ``mem_total`` (for the SLURM memory request), in one pass.
 Every ``$rem`` block is scanned, not just the first: a Q-Chem opt→freq workflow is a
 multi-job ``@@@`` input whose *second* job carries ``jobtype freq``, so a first-block-only
 scan would refuse NMS to exactly the template shape NMS needs. ``!`` comments are stripped
-per line first, so a commented-out ``! jobtype freq`` is never mistaken for a directive —
-the same discipline as ORCA's inspector.
+per line first, so a commented-out ``! jobtype freq`` is never mistaken for a directive.
 
 Frequencies can also be asked for without a second job: Q-Chem 6 runs them after an
 optimisation when a ``$geom_opt`` block sets ``final_vibrational_analysis true`` — the
@@ -25,15 +24,13 @@ string, a trajectory — infers ChemRefine's engine-neutral word for that kind o
 (:data:`_MULTI_GEOMETRY_OPERATIONS`) rather than ``sp``, so a config means the same thing
 whichever engine runs it, and the output fans out into its geometries once the parser
 dispatch has a reader for the word. A job type not listed there infers ``sp`` and runs:
-nothing here refuses a template for naming a feature the program has. Every ``jobtype``
-the chain names is reported too, for the log line that says which one inferred the word.
+nothing here refuses a template for naming a feature the program has.
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from pathlib import Path
 
 # Line-anchored like the writer's ``$molecule`` regex, and for the same reason: ``$rem``
 # named in a ``$comment`` block's prose must not open a phantom block whose "jobtype ts"
@@ -85,15 +82,13 @@ class QchemInputInfo:
     ``jobtype freq`` anywhere in the chain or a ``$geom_opt`` block asking for
     ``final_vibrational_analysis`` (gates NMS); ``mem_total_mb`` is the largest
     declared ``mem_total`` (``None`` if none is declared — absence means the header's
-    memory policy stands, so it is not defaulted); ``jobtypes`` is every ``jobtype`` the
-    chain names, lower-cased, for the log line that says which one inferred the operation.
+    memory policy stands, so it is not defaulted).
     """
 
     operation: str
     is_ts: bool
     has_freq: bool
     mem_total_mb: int | None
-    jobtypes: frozenset[str]
 
 
 def _strip_comments(text: str) -> str:
@@ -101,9 +96,9 @@ def _strip_comments(text: str) -> str:
     return "\n".join(line.split("!", 1)[0] for line in text.splitlines())
 
 
-def inspect_template(template_path: str | Path) -> QchemInputInfo:
-    """Infer the ``JOBTYPE`` facts and the declared ``mem_total`` in a single read."""
-    text = _strip_comments(Path(template_path).read_text(encoding="utf-8", errors="replace"))
+def inspect_template(template_text: str) -> QchemInputInfo:
+    """Infer the ``JOBTYPE`` facts and the declared ``mem_total`` from a template's text."""
+    text = _strip_comments(template_text)
     jobtypes = {
         m.group(1).lower()
         for block in _REM_BLOCK_RE.findall(text)
@@ -133,5 +128,4 @@ def inspect_template(template_path: str | Path) -> QchemInputInfo:
         is_ts="ts" in jobtypes,
         has_freq="freq" in jobtypes or final_vib,
         mem_total_mb=max(mem_totals) if mem_totals else None,
-        jobtypes=frozenset(jobtypes),
     )

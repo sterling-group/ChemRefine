@@ -10,11 +10,14 @@ become issues or warnings up front:
 
 * an ``engine:`` name not in this environment's registry (the run would exit with
   :class:`~chemrefine.errors.EngineNotFoundError`),
+* an explicit ``operation:`` outside the vocabulary its engine declares, on its own
+  field — the check the run's t=0 walk makes
+  (:func:`~chemrefine.engines.api.check_operation`),
 * a bad value for a knob the engine's declared options model reads — through
   ``from_raw_lenient``, the engine's own read, so validation and the run cannot
   disagree,
-* a backend selection no registered backend answers to (an MLIP ``task_name`` typo) —
-  the registry half of the run's ``preflight_backends``, and only that half: the lookup
+* a backend selection no registered backend answers to (a typo in the option that picks
+  it) — the registry half of the run's ``preflight_backends``, and only that half: the lookup
   imports no backend, so a config authored on a laptop for a cluster still validates
   without the cluster's environments,
 * invalid NMS knobs on an ``nms: true`` step — and ``nms: true`` on an engine that
@@ -25,7 +28,14 @@ become issues or warnings up front:
 * step templates and SLURM headers that do not exist yet (warnings —
   ``chemrefine scaffold`` creates starters; the header is resolved the way dispatch
   resolves it, per-step override first, cuda header when the step's validated options
-  request a GPU).
+  request a GPU),
+* a template that is there but that its engine's own rules refuse — one the trainer
+  could not hand what the step decided — on the template's row, the check the run's t=0
+  walk makes (:class:`~chemrefine.engines.api.TemplateChecking`),
+* a step whose jobs the scheduler would refuse against the budget the config states —
+  more cores than ``max_cores``, more GPUs than an explicit ``max_gpus`` — through the
+  run's own :func:`~chemrefine.engines.check_batch` (warnings, because ``--maxcores``
+  and ``--maxgpus`` can raise that budget for the run).
 
 Registry-aware checks live here rather than in :mod:`chemrefine.config` because config
 must stay importable by the engine subsystem — importing the registry from there would
@@ -36,7 +46,6 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-import re
 from pathlib import Path
 from typing import Any
 
@@ -49,8 +58,8 @@ from chemrefine.config import (
     Config,
     StepConfig,
     resolve_relative_paths,
-    shell_unsafe_after_resolution,
 )
+from chemrefine.engines import check_batch
 from chemrefine.engines.api import (
     ENGINES,
     CalculationEngine,
@@ -59,14 +68,18 @@ from chemrefine.engines.api import (
     OptionsDeclaring,
     PreflightChecking,
     ProvisionableEngine,
+    TemplateChecking,
     TemplateDriven,
-    WhitespacePathIntolerant,
+    check_operation,
     get_engine,
+    operation_notice,
 )
-from chemrefine.errors import ConfigError
-from chemrefine.ids import step_template_path
+from chemrefine.errors import ChemRefineError, ConfigError
+from chemrefine.ids import StepTemplate, require_template, step_template_path
 from chemrefine.input_files import resolve_input_file_options
-from chemrefine.nms import NmsOptions
+from chemrefine.nms import NmsOptions, read_options, require_frequencies
+from chemrefine.state import PipelineState, StepContext
+from chemrefine.step import build_context, check_step_dir
 
 
 @dataclasses.dataclass(frozen=True)
@@ -76,9 +89,11 @@ class ValidationIssue:
     ``loc`` follows pydantic's convention — a path of keys/indices into the YAML
     (``("steps", 1, "options")``) — so a GUI walks it to the field to highlight and an
     agent quotes it verbatim. ``kind`` is a short machine-checkable class of finding
-    (``yaml`` / ``legacy`` / a pydantic error type / ``engine`` / ``options`` /
-    ``backend`` / ``preflight`` / ``nms`` / ``template`` / ``slurm-header`` /
-    ``input``); the message alone is for humans.
+    (``yaml`` / ``io`` / ``legacy`` / a pydantic error type / ``deprecated`` /
+    ``executable`` / ``input`` / ``engine`` / ``options`` /
+    ``backend`` / ``preflight`` / ``operation`` / ``nms`` / ``template`` /
+    ``whitespace-path`` / ``budget`` / ``slurm-header``); the message alone is for
+    humans.
     """
 
     loc: tuple[str | int, ...]
@@ -124,10 +139,11 @@ def validate_config_text(text: str, *, base_dir: Path | None = None) -> Validati
     """Validate YAML config text; never raises.
 
     The same pipeline as :func:`~chemrefine.config.load_config` — ``yaml.safe_load``,
-    mapping check, ``Config(**raw)`` (legacy normalization included), path resolution
-    against ``base_dir`` when given — but every failure becomes a report row. Model
-    validation errors keep pydantic's per-error ``loc``; the step-level checks described
-    in the module docstring run only once a model exists.
+    mapping check, ``Config.model_validate(raw)`` (legacy normalization included) and,
+    when ``base_dir`` is given, the copy anchored to it, validated again by the model — but
+    every failure becomes a report row. Model validation errors keep pydantic's per-error
+    ``loc``; the step-level checks described in the module docstring run only once a model
+    exists.
     """
     try:
         raw = yaml.safe_load(text)
@@ -138,11 +154,10 @@ def validate_config_text(text: str, *, base_dir: Path | None = None) -> Validati
     deprecations: list[ValidationIssue] = []
     try:
         # A reporting-only pass over the legacy vocabulary, before the model runs. The
-        # rewrites happen anyway inside `Config.model_validate` below — the point is that
-        # until now they announced themselves to a *logger*, so a config using a spelling
-        # slated for removal in 3.0 came back from here with `ok` and an empty warnings
-        # list. That is the whole contract for the agent, the GUI's Validate button and
-        # every MCP client, and it was quietly telling them the file was clean. `normalize`
+        # rewrites happen anyway inside `Config.model_validate` below; this pass puts them
+        # in the report, which is the whole contract for the agent, the GUI's Validate
+        # button and every MCP client — heard only by a logger, a config using a spelling
+        # slated for removal in 3.0 would come back `ok` with no warnings. `normalize`
         # is idempotent and pure, so running it twice costs a dict copy and nothing else;
         # `report=` suppresses its logging so the pass below still speaks exactly once.
         # The suppress is for a refusal (`options: 3`), not a deprecation — and *here*
@@ -158,9 +173,13 @@ def validate_config_text(text: str, *, base_dir: Path | None = None) -> Validati
             )
         # `model_validate`, not `Config(**raw)`: splatting imposes a str-keys rule pydantic
         # never sees, so a non-string key — YAML 1.1 reads an unquoted `on:` as a boolean —
-        # raised a bare TypeError past both handlers below. pydantic's own answer is a
+        # would raise a bare TypeError past both handlers below. pydantic's own answer is a
         # ValidationError row ("Keys should be strings") like any other finding.
         config = Config.model_validate(raw)
+        if base_dir is not None:
+            # Validated again once anchored, so a rule the paths as read could not break — a
+            # parent directory name carrying what the shell rule refuses — is a row like any.
+            config = resolve_relative_paths(config, base=base_dir.resolve())
     except ValidationError as e:
         issues = tuple(
             ValidationIssue(loc=tuple(err["loc"]), kind=str(err["type"]), message=str(err["msg"]))
@@ -170,47 +189,44 @@ def validate_config_text(text: str, *, base_dir: Path | None = None) -> Validati
     except ConfigError as e:
         # The legacy normalizer refuses some v1 spellings before pydantic runs.
         return _failed("legacy", str(e))
-    if base_dir is not None:
-        config = resolve_relative_paths(config, base=base_dir.resolve())
     issues_list, warnings_list = _inspect_steps(config)
     # A report row, not only the load-time log line: `chemrefine validate`, the GUI and
-    # every MCP client read this report and nothing else, and a log-only warning told
-    # them all `ok` — the same finding-only-for-stderr-watchers class the deprecation
-    # sink closed for legacy spellings.
+    # every MCP client read this report and nothing else, and a log-only warning would
+    # tell them all `ok` — the class the deprecation sink closes for legacy spellings.
     warnings_list += [
-        ValidationIssue(
-            loc=("executables", tool),
-            kind="executable",
-            message=(
-                f"executable {value!r} for {tool!r} does not exist on this host; "
-                f"ignore if a module load provides it inside the job"
-            ),
-        )
-        for tool, value in config.missing_executable_paths()
+        ValidationIssue(loc=("executables", tool), kind="executable", message=warning)
+        for tool, warning in config.missing_executables()
     ]
     # The seed is the first file every run reads and the one file the per-step checks never
-    # look at: `input:` pointing at nothing was `ok` here with no row, and ASE's traceback at
-    # the run. A warning like the template's, not an issue — the file may be written later
-    # (`build_structures`) or exist only on the cluster the config is for, and `save_config`
-    # must still be able to write the config.
-    if config.input is not None and not config.input.exists():
+    # look at: without this row, a seed that is not there would be `ok` here and a refusal
+    # at the run — under either of its names, `input:` or the default a config that
+    # declares none falls back to. A warning like the template's, not an issue — the file
+    # may be written later (`build_structures`) or exist only on the cluster the config is
+    # for, and `save_config` must still be able to write the config. A seed the filesystem
+    # will not answer for is the same row with the system's reason, as the run refuses it.
+    if config.input is None:
+        # The default is a file's name; a declared seed may be a directory of them.
+        seed, named = config.default_input(), "no 'input' declared and default"
+        found = io.file_there(seed)
+    else:
+        seed, named = config.input, "input"
+        found = io.file_there(seed) or io.dir_there(seed)
+    seed_problem: str | None = None
+    if (why := io.unreachable(seed)) is not None:
+        seed_problem = f"cannot be reached from here ({why})"
+    elif not found:
+        seed_problem = "does not exist yet"
+    if seed_problem is not None:
         warnings_list.append(
             ValidationIssue(
                 loc=("input",),
                 kind="input",
-                message=(
-                    f"input {config.input} does not exist yet; a run refuses to start without it"
-                ),
+                message=f"{named} {seed} {seed_problem}; a run refuses to start without it",
             )
         )
     # First in the list: a deprecation is about the vocabulary the file is written in, which
     # is the thing to fix before anything the filesystem checks below have to say.
     warnings_list = deprecations + warnings_list
-    # An issue, not a warning, and not scoped to any engine: every job script exports these
-    # three paths, so a metacharacter in one is a broken — or dangerous — script whatever
-    # runs. Asked after resolution because that is where a parent directory name gets in.
-    if problem := shell_unsafe_after_resolution(config):
-        issues_list.insert(0, ValidationIssue(loc=(), kind="shell-unsafe", message=problem))
     report_config = config if not issues_list else None
     return ValidationReport(
         issues=tuple(issues_list), warnings=tuple(warnings_list), config=report_config
@@ -225,10 +241,8 @@ def validate_config_file(path: Path) -> ValidationReport:
     """
     try:
         text = io.read_utf8(path, what="config")
-    except OSError as e:
-        return _failed("io", f"could not read {path}: {e}")
     except ConfigError as e:
-        # The decode half of "cannot be read" — the reader's own refusal, as a row.
+        # Missing, unreadable or not UTF-8 text: the reader's own refusal, as a row.
         return _failed("io", str(e))
     return validate_config_text(text, base_dir=path.parent)
 
@@ -243,8 +257,7 @@ def undeclared_options(step: StepConfig) -> str | None:
     engine's model declares. So a key outside every declared set changes nothing, and a typo of
     a real knob looks exactly like one. The sentence is shared by :func:`validate_config_text`'s
     report and the run's own preflight walk (:func:`chemrefine.pipeline.run`), so the two cannot
-    describe the same mistake differently — or one of them fail to mention it, which is what a
-    ``resume`` after an edit used to get.
+    describe the same mistake differently — or one of them fail to mention it.
 
     The engine is resolved here rather than passed in because both callers have already
     established it resolves: the report skips an unregistered engine before this point and the
@@ -328,6 +341,14 @@ def _inspect_steps(config: Config) -> tuple[list[ValidationIssue], list[Validati
             continue
         engine = get_engine(step.engine)
         try:
+            # The run's t=0 walk makes the same check (`preflight_steps`); it reads no
+            # option, so it is asked whatever the options read below finds.
+            check_operation(engine, step)
+        except ConfigError as e:
+            issues.append(
+                ValidationIssue(loc=("steps", index, "operation"), kind="preflight", message=str(e))
+            )
+        try:
             step = resolve_input_file_options(step, engine)
         except ConfigError as e:
             issues.append(
@@ -344,6 +365,10 @@ def _inspect_steps(config: Config) -> tuple[list[ValidationIssue], list[Validati
                 issues.append(
                     ValidationIssue(loc=("steps", index, "options"), kind="options", message=str(e))
                 )
+        # Whether the step's plan can be built from here: the template rules below read
+        # it, and the plan reads the options and the backend selection, so a row on either
+        # would come back a second time through the template's.
+        plan_ok = options_ok
         if options_ok and isinstance(engine, PreflightChecking):
             # The engine's own preflight refusals — the same hook the run's t=0 walk
             # calls (`preflight_steps`), so `chemrefine validate` and the run cannot
@@ -356,6 +381,7 @@ def _inspect_steps(config: Config) -> tuple[list[ValidationIssue], list[Validati
                     multiplicity=step.effective_multiplicity(config.multiplicity),
                 )
             except ConfigError as e:
+                plan_ok = False
                 issues.append(
                     ValidationIssue(
                         loc=("steps", index, "options"), kind="preflight", message=str(e)
@@ -364,8 +390,9 @@ def _inspect_steps(config: Config) -> tuple[list[ValidationIssue], list[Validati
         if options_ok and isinstance(engine, ProvisionableEngine):
             # The registry half of the run's `preflight_backends`, and only that half:
             # `backend_requirement` resolves the selection by name with no backend
-            # import, so a `task_name` typo becomes a row here instead of `ok: true`
-            # followed by the run refusing one second in. The installed-env probes stay
+            # import, so a `task_name` typo, or a `model_name` its library does not
+            # release, becomes a row here instead of `ok: true` followed by the run
+            # refusing one second in. The installed-env probes stay
             # out on purpose — a config authored on a laptop for a cluster must not fail
             # validation over an environment only the cluster has. Skipped when the
             # lenient read already failed: the lookup reads the same model, and would
@@ -373,33 +400,36 @@ def _inspect_steps(config: Config) -> tuple[list[ValidationIssue], list[Validati
             try:
                 engine.backend_requirement(step.options)
             except ConfigError as e:
+                plan_ok = False
                 issues.append(
                     ValidationIssue(loc=("steps", index, "options"), kind="backend", message=str(e))
                 )
-        if step.nms:
+        if step.nms and isinstance(engine, NmsCapableEngine):
+            # The walk's own read of the knobs; an engine that cannot sample never reads them.
             try:
-                NmsOptions.from_raw(step.options)
-            except ValidationError as e:
+                read_options(step)
+            except ConfigError as e:
                 issues.append(
                     ValidationIssue(loc=("steps", index, "options"), kind="nms", message=str(e))
                 )
-            if not isinstance(engine, NmsCapableEngine):
-                # The run silently skips NMS for an incapable engine (step.py narrows and
-                # moves on) — the one silent no-op a pre-run check can catch.
-                warnings.append(
-                    ValidationIssue(
-                        loc=("steps", index, "nms"),
-                        kind="nms",
-                        message=(
-                            f"engine {step.engine!r} cannot normal-mode sample; "
-                            "nms: true will be ignored"
-                        ),
-                    )
+        elif step.nms:
+            # The run silently skips NMS for an incapable engine (step.py narrows and moves
+            # on) — the one silent no-op a pre-run check can catch.
+            warnings.append(
+                ValidationIssue(
+                    loc=("steps", index, "nms"),
+                    kind="nms",
+                    message=(
+                        f"engine {step.engine!r} cannot normal-mode sample; "
+                        "nms: true will be ignored"
+                    ),
                 )
+            )
         if (silent := undeclared_options(step)) is not None:
             warnings.append(
                 ValidationIssue(loc=("steps", index, "options"), kind="options", message=silent)
             )
+        read: StepTemplate | None = None
         if isinstance(engine, TemplateDriven):
             template = step_template_path(
                 config.template_dir,
@@ -407,7 +437,7 @@ def _inspect_steps(config: Config) -> tuple[list[ValidationIssue], list[Validati
                 template=step.template,
                 suffix=engine.template_suffix,
             )
-            if not template.is_file():
+            if io.unreachable(template) is None and not io.file_there(template):
                 warnings.append(
                     ValidationIssue(
                         loc=("steps", index, "template"),
@@ -418,55 +448,104 @@ def _inspect_steps(config: Config) -> tuple[list[ValidationIssue], list[Validati
                         ),
                     )
                 )
+            else:
+                # The run's own read of the file, as every consumer reads it — a template
+                # that is there but is not UTF-8 text, or one the filesystem will not let
+                # this account reach, is refused before the run starts, so it is an issue
+                # here, not a row the run contradicts.
+                try:
+                    read = require_template(template, label=engine.label)
+                except ConfigError as e:
+                    issues.append(
+                        ValidationIssue(
+                            loc=("steps", index, "template"), kind="template", message=str(e)
+                        )
+                    )
+        # The step's context as the run builds it, once, for every check below.
+        ctx = build_context(config, step, PipelineState(), engine)
+        if read is not None:
+            if (notice := operation_notice(engine, step, read)) is not None:
+                warnings.append(
+                    ValidationIssue(
+                        loc=("steps", index, "operation"), kind="operation", message=notice
+                    )
+                )
+            if plan_ok and isinstance(engine, TemplateChecking):
+                # The engine's own rules for what the template says, as the t=0 walk asks them.
+                try:
+                    engine.check_template(ctx, read)
+                except ConfigError as e:
+                    issues.append(
+                        ValidationIssue(
+                            loc=("steps", index, "template"), kind="template", message=str(e)
+                        )
+                    )
+        if (
+            step.nms
+            and isinstance(engine, NmsCapableEngine)
+            and (read is not None or not isinstance(engine, TemplateDriven))
+        ):
+            # The walk's own refusal of a sampling step whose input computes no frequencies —
+            # asked of an input that can be read, whose absence is the template's row.
+            try:
+                require_frequencies(engine, ctx)
+            except ConfigError as e:
+                issues.append(
+                    ValidationIssue(loc=("steps", index, "nms"), kind="nms", message=str(e))
+                )
         # The same "does not exist yet" the input, the template and the header get, for the
         # option values the config declares to be paths — keyed to that declaration, so the
         # next path-valued knob is covered by being declared, and read off the engine's own
         # model rather than the raw dict, like every declared knob. A warning and never a
         # refusal: the shipped tutorials point `model_path` at a product an earlier step
-        # trains, which does not exist until that step has run. A typo, by contrast, used to
-        # pass every pre-run check and fail inside the job's library loader — after the
-        # labelling steps upstream of a training step had run for days.
+        # trains, which does not exist until that step has run. A typo, by contrast, would
+        # otherwise pass every pre-run check and fail inside the job's library loader —
+        # after the labelling steps upstream of a training step have run for days.
         for key in STEP_OPTION_PATHS:
             value = getattr(declared, key, None)
-            if isinstance(value, str) and not Path(value).is_file():
-                warnings.append(
-                    ValidationIssue(
-                        loc=("steps", index, "options", key),
-                        kind="options",
-                        message=(
-                            f"{key} {value} does not exist yet (fine if an earlier step "
-                            f"produces it; a typo here fails only inside the job)"
-                        ),
-                    )
+            if not isinstance(value, str) or io.file_there(Path(value)):
+                continue
+            why = io.unreachable(Path(value))
+            if why is not None:
+                # Nothing here reads the file, so this row is the one place that can say so.
+                missing = f"cannot be reached from here ({why}); the job has to be able to read it"
+            else:
+                missing = (
+                    "does not exist yet (fine if an earlier step produces it; a typo here "
+                    "fails only inside the job)"
                 )
-        if isinstance(engine, WhitespacePathIntolerant) and re.search(
-            r"\s", str(config.step_dir(step).resolve())
-        ):
-            # A warning, not an issue: the config is well-formed and every other engine runs
-            # fine from here, so this must not make validity depend on where a project sits
-            # on disk. The step itself refuses at `prepare`, before it submits anything —
-            # this is only the early word, for the GUI and an agent deciding what to fix.
-            # Resolved, because that is the path the engine will write: a directory
-            # symlinked through a spaced parent has no space anywhere in the YAML.
             warnings.append(
                 ValidationIssue(
-                    loc=("steps", index, "engine"),
-                    kind="whitespace-path",
-                    message=(
-                        f"step {step.step} runs {step.engine!r} under "
-                        f"{config.step_dir(step).resolve()}, whose path contains whitespace; "
-                        f"{engine.whitespace_path_reason}, so this step will refuse to "
-                        f"prepare. Point `output_dir` somewhere without whitespace."
-                    ),
+                    loc=("steps", index, "options", key),
+                    kind="options",
+                    message=f"{key} {value} {missing}",
+                )
+            )
+        try:
+            check_step_dir(engine, ctx)
+        except ConfigError as e:
+            # The run's own refusal, before any step runs — reported as a warning, not an
+            # issue: the config is well-formed and every other engine runs fine from here,
+            # so validity must not depend on where a project sits on disk. This is the early
+            # word, for the GUI and an agent deciding what to fix.
+            warnings.append(
+                ValidationIssue(
+                    loc=("steps", index, "engine"), kind="whitespace-path", message=str(e)
                 )
             )
         if isinstance(engine, JobExecutable):
             # Only scheduler-run engines resolve a header (locally too); an inline engine
             # like the test fake never reads one, and warning about it would be noise.
             headers.setdefault(effective_header(config, step, engine), []).append(step.step)
+        # After the options read clean: the layout reads the same options, and would only
+        # repeat that row in the scheduler's words.
+        if options_ok and (over := _over_budget(config, engine, ctx)):
+            warnings.append(
+                ValidationIssue(loc=("steps", index, "options"), kind="budget", message=over)
+            )
     for name, steps in sorted(headers.items()):
         path = config.template_dir / name
-        if not path.is_file():
+        if io.unreachable(path) is None and not io.file_there(path):
             warnings.append(
                 ValidationIssue(
                     loc=("template_dir",),
@@ -477,12 +556,53 @@ def _inspect_steps(config: Config) -> tuple[list[ValidationIssue], list[Validati
                     ),
                 )
             )
+            continue
+        # Read as a batch reads it, which the run's t=0 walk does too.
+        try:
+            slurm.read_header(path)
+        except ConfigError as e:
+            issues.append(
+                ValidationIssue(
+                    loc=("template_dir",),
+                    kind="slurm-header",
+                    message=f"{e} (used by step(s) {steps})",
+                )
+            )
     if (clash := shared_template_clash(config)) is not None:
         # A run serves both steps the same file, so the config is runnable; the scaffold
         # and the template editor refuse it. A warning here, because the run is not
-        # broken — and a row, because the very next command was otherwise the first to say.
+        # broken — and a row, because otherwise the very next command would be the first to
+        # say.
         warnings.append(ValidationIssue(loc=("steps",), kind="template", message=clash))
     return issues, warnings
+
+
+def _over_budget(config: Config, engine: CalculationEngine, ctx: StepContext) -> str | None:
+    """Why the run would refuse this step's jobs against the budget the config states.
+
+    :func:`~chemrefine.engines.check_batch` — the check the run applies at t=0 and again
+    per batch — against the part of the budget no host decides: ``max_cores``, an explicit
+    ``max_gpus``, an explicit ``dispatch: local``. ``dispatch: auto`` and an unset
+    ``max_gpus`` are for the host to answer, so they bound nothing here; a config authored
+    on a laptop for a cluster must not be judged by the laptop.
+
+    A layout the engine cannot compute from here is another row's to report, so it gets no
+    row of its own: one read off a template that does not exist yet or cannot be read (the
+    template row), or off options the strict read refuses (the preflight row). Budgeted
+    without this probe, either refusal would come back a second time as a "budget" warning.
+    An engine the scheduler does not run (an inline one) has no jobs to budget.
+    """
+    if not isinstance(engine, JobExecutable):
+        return None
+    try:
+        engine.slurm_layout(ctx)
+    except ChemRefineError:
+        return None
+    try:
+        check_batch(engine, ctx, local=config.dispatch == "local", gpu_budget=config.max_gpus)
+    except ChemRefineError as e:
+        return str(e)
+    return None
 
 
 def effective_header(config: Config, step: StepConfig, engine: CalculationEngine) -> str:

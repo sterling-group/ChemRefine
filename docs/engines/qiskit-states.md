@@ -91,7 +91,7 @@ state-preparation circuit. See [checkpoint boundaries](qiskit-checkpoints.md#arc
 ```python
 state = result.states[result.target_root]
 rdms = state.rdms(max_order=2, max_memory_mb=512)
-spin_blocks = rdms.spin_blocks()      # alpha-then-beta spatial pairing
+spin_blocks = rdms.spin_blocks()  # alpha-then-beta spatial pairing
 spin_sum = rdms.spin_summed()
 transition = result.states[1].rdms(bra=result.states[0])
 ```

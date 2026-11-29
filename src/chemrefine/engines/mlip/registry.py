@@ -10,21 +10,19 @@ library.
 Why one registry and not two
 ----------------------------
 
-Because ``task_name: mace_off`` names **one library** whether a step trains a model or runs
-one, and the environment it needs is the same environment either way. Two registries said that
-in prose and implemented it as a copy: the packaging triple was declared once per registry
-rather than once per library, as was the dispatch rule and the task-key list, with nothing to
-catch them drifting. The triple is what resolves *which environment a step launches from*, so a
-drift is silent at import and surfaces as a step provisioned into one env and launched
-expecting another.
+Because ``task_name: mace_off`` names **one library** whether a step trains a model or runs one,
+and the environment it needs is the same environment either way. Two registries would say that
+in prose and implement it as a copy: the packaging triple declared once per registry rather than
+once per library, as would be the dispatch rule and the task-key list, with nothing to catch
+them drifting. The triple is what resolves *which environment a step launches from*, so a drift
+is silent at import and surfaces as a step provisioned into one env and launched expecting
+another.
 
 Merging them makes two things true by construction rather than by discipline: a trainable task
 is a runnable task, and it resolves the same environment in both directions.
 
-This is the rule the rest of ``engines/`` already follows — a concern two siblings both need
-gets one home so neither imports from the other (see
-:mod:`chemrefine.engines.orca.output.status`, :mod:`chemrefine.engines.pyscf._runtime`,
-:mod:`chemrefine.engines.orca.extopt.run_block`).
+This is the rule the rest of ``engines/`` follows: a concern two siblings both need gets one
+home, so neither imports from the other.
 
 Three knobs, one dispatch
 -------------------------
@@ -35,7 +33,9 @@ Three knobs, one dispatch
     model_name  a named release of it                         small, uma-s-1p2, 7net-0
     model_path  weights from this file instead                ./outputs/step4/train/train.model
 
-Only the first selects anything. ``model_path`` is passed to the chosen library's builder,
+Only the first selects anything. A library may declare the models it releases by name
+(:attr:`MlipLibrary.releases`); under such a ``task_name`` a ``model_name`` outside them is
+refused before the run starts. ``model_path`` is passed to the chosen library's builder,
 which loads it *with that library* — MACE's own ``mace_off``/``mace_mp``/``mace_omol`` take a
 checkpoint path directly, and FAIRChem's builder swaps ``get_predict_unit`` for
 ``load_predict_unit``. So there is no ``custom_<library>`` key for anyone, and adding a library
@@ -74,7 +74,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -83,27 +83,31 @@ from chemrefine.engines.mlip.options import MlipOptions
 from chemrefine.errors import ConfigError
 
 if TYPE_CHECKING:
+    from ase import Atoms
+
     from chemrefine.engines.mlip.train.base import TrainerBase
+
+VACUUM_PADDING_ANGSTROM = 10.0
+"""The vacuum a periodic-only library's box leaves on every side of a structure with no cell.
+
+Above every shipped periodic library's interaction cutoff (CHGNet's graph reaches 6 Å for
+atoms and 3 Å for bonds), so a periodic image never enters a structure's neighbour list and
+the boxed energy is the molecule's own."""
 
 
 @dataclass(frozen=True)
 class CalculatorSpec:
     """Everything a builder may read — filled and vetted by the dispatch, never by hand.
 
-    **This frozen value is the whole calculator-builder contract.** The previous contract
-    was four keyword arguments plus ``**_``, stated in docstrings and enforced by nothing
-    — which is how three shipped builders came to silently swallow a knob the dispatch
-    was passing (``model_path`` on sevenn and orb, ``model_name`` on chgnet): a keyword
-    that lands in a catch-all vanishes without a trace. A single positional spec has no
-    catch-all to vanish into; a builder that ignores a field ignores it *visibly*, in
-    code a reviewer can read.
+    **This frozen value is the whole calculator-builder contract.** Keyword arguments plus
+    ``**_`` would be stated in docstrings and enforced by nothing: a keyword that lands in a
+    catch-all vanishes without a trace. A single positional spec has no catch-all to vanish
+    into; a builder that ignores a field ignores it *visibly*, in code a reviewer can read.
 
-    ``weights`` arrives already existence-checked (the dispatch's job, done once —
-    previously five pasted copies of the same ``is_file()`` idiom, one per builder).
-    ``charge`` and ``multiplicity`` are ``None`` when the caller did not say — the door
-    for charge-aware libraries (AIMNet2's calculator takes a total charge; ``mace_omol``
-    reads one), which the old four-knob shape could not express. A builder for a
-    charge-blind library simply never reads them.
+    ``weights`` arrives already existence-checked (the dispatch's job, done once for every
+    builder). ``charge`` and ``multiplicity`` are ``None`` when the caller did not say — the
+    door for charge-aware libraries (AIMNet2's calculator takes a total charge;
+    ``mace_omol`` reads one). A builder for a charge-blind library simply never reads them.
 
     The builder's *return* stays ``Any`` deliberately: ASE calculators are an untyped
     third-party surface, and a home-grown protocol over them would be aspirational
@@ -140,11 +144,70 @@ class MlipLibrary:
     ``import_name`` is the top-level module the provisioner probes with
     :func:`importlib.util.find_spec`. Every MLIP library gets an environment of its own —
     their torch/e3nn trees conflict and cannot share a prefix.
+
+    ``periodic_only`` marks a library whose model reads every geometry through a lattice,
+    and ``periodic_reason`` says why in its own words (no trailing period). The pipeline's
+    structures never carry a cell — a seed read from ``.xyz`` or built from SMILES has
+    none — so such a library evaluates and fits each of them in a vacuum box
+    (:meth:`boxed`), and the structure carried forward keeps its own coordinates.
     """
 
     extra: str
     package: str
     import_name: str
+    periodic_only: bool = False
+    periodic_reason: str = ""
+    releases: Mapping[str, Mapping[str, str]] = field(default_factory=dict, hash=False)
+    """By ``task_name``, the models its loaders take by name: each maps the name as a step's
+    ``model_name`` writes it (the loader's spelling) to the name the library's training
+    entry point reads it by. A task absent here takes ``model_name`` as the library's open
+    vocabulary; a task mapped to an empty table releases nothing, and takes a checkpoint as
+    ``model_path``."""
+
+    def __post_init__(self) -> None:
+        """Refuse a periodic-only library that does not say why — the warning quotes it."""
+        if self.periodic_only and not self.periodic_reason:
+            raise TypeError(
+                f"{self.extra}: a periodic_only library must declare its periodic_reason — "
+                f"the warning a boxed structure logs quotes it"
+            )
+
+    def release(self, task_name: str, model_name: str) -> str:
+        """``model_name`` under ``task_name``, as this library's training entry point reads it.
+
+        Passed through for a task that declares no releases. Asked of every MLIP step's
+        ``model_name`` before the run starts (:func:`requirement_from_options`), and of a
+        training step's start when its plan is made.
+        """
+        table = self.releases.get(task_name)
+        if table is None:
+            return model_name
+        if model_name not in table:
+            raise ConfigError(
+                f"{task_name} has no release {model_name!r} (its releases: "
+                f"{', '.join(table) or 'none'}); {self.package} reads any other name as "
+                f"something else, a file or the model of another family. Name one of them, "
+                f"or give a checkpoint as `model_path`."
+            )
+        return table[model_name]
+
+    def boxed(self, atoms: Atoms) -> Atoms:
+        """``atoms`` as this library can compute it: in a vacuum box when it needs a cell.
+
+        ``atoms`` itself unless the library is :attr:`periodic_only` and the structure has
+        no cell. Otherwise a centred copy in a periodic cube whose side is the structure's
+        largest extent plus :data:`VACUUM_PADDING_ANGSTROM` on each side; ``pbc`` is set
+        because a lattice is what the library computes with. The caller's atoms are never
+        touched.
+        """
+        if not self.periodic_only or atoms.cell.rank:
+            return atoms
+        box: Atoms = atoms.copy()
+        extent = box.positions.max(axis=0) - box.positions.min(axis=0)
+        box.set_cell([float(extent.max()) + 2 * VACUUM_PADDING_ANGSTROM] * 3)
+        box.center()
+        box.pbc = True
+        return box
 
     def calculator(self, *task_names: str) -> Callable[[CalculatorBuilder], CalculatorBuilder]:
         """Register a builder for each of ``task_names``; return it unchanged.
@@ -156,10 +219,9 @@ class MlipLibrary:
         metadata.
 
         The decorator is the gate: a builder that is not a single-parameter callable is
-        refused **here**, at import of the module that declares it. The old shape —
-        keyword arguments plus a catch-all — was checked by nothing, and three shipped
-        builders silently swallowed a knob the dispatch was passing before anyone
-        noticed; arity is the property a signature can actually prove, so it is proven.
+        refused **here**, at import of the module that declares it. Keyword arguments plus
+        a catch-all can be checked by nothing; arity is the property a signature can
+        actually prove, so it is proven.
         """
 
         def _wrap(fn: CalculatorBuilder) -> CalculatorBuilder:
@@ -205,7 +267,7 @@ class MlipLibrary:
             # Function-level import: the registry cannot import ``train.base`` at module
             # top — ``train/__init__`` pulls in ``train.engine``, which imports this
             # module back while it is still initialising.
-            from chemrefine.engines.mlip.train.base import ApiTrainerBase, TrainerBase
+            from chemrefine.engines.mlip.train.base import PLAN_FACTS, ApiTrainerBase, TrainerBase
 
             names = ", ".join(map(repr, task_names))
             if not (isinstance(cls, type) and issubclass(cls, TrainerBase)):
@@ -219,18 +281,22 @@ class MlipLibrary:
                     f"{self.extra}: trainer {cls.__name__} leaves {abstract} abstract — "
                     f"every hook must be implemented before registration"
                 )
-            required = ["label", "output_globs"]
+            required = ["label", "output_globs", "start_placeholders"]
             if issubclass(cls, ApiTrainerBase):
                 required += ["driver_task", "missing_config_hint", "artifact_filename"]
             missing = [name for name in required if not hasattr(cls, name)]
             if cls.needs_validation and not cls.validation_reason:
                 missing.append("validation_reason")
-            if cls.periodic_only and not cls.periodic_reason:
-                missing.append("periodic_reason")
             if missing:
                 raise TypeError(
                     f"{self.extra}: trainer {cls.__name__} is missing declaration(s) "
                     f"{missing} — the machinery reads them; see TrainerBase"
+                )
+            starts = {fact.key for fact in PLAN_FACTS if fact.start}
+            if stray := sorted(set(cls.start_placeholders) - starts):
+                raise TypeError(
+                    f"{self.extra}: trainer {cls.__name__} keys start_placeholders by "
+                    f"{stray}, which are not start facts — the keys are {sorted(starts)}"
                 )
             for name in task_names:
                 _put(name, self, trainer=cls)
@@ -409,9 +475,16 @@ def requirement_from_options(
     an untrainable ``task_name`` **before any step submits**, rather than at the training step
     itself — which, in a pipeline that spends days computing labels first, is the difference
     between a typo caught in seconds and one caught on Thursday.
+
+    A ``model_name`` the selected library does not release (:meth:`MlipLibrary.release`) is
+    refused here too, for every MLIP engine: before any step submits, and again when its run
+    block is built, which asks for the same launcher; ``chemrefine validate`` reports it as
+    the step's backend row. An unset one is each library's own default and is not asked.
     """
     opts = (options_cls or MlipOptions).from_raw_lenient(dict(options or {}))
     spec = backend_spec(opts.task_name)
     if require_trainer:
         trainer_for(opts.task_name)
+    if opts.model_name:
+        spec.library.release(opts.task_name, opts.model_name)
     return BackendRequirement(extra=spec.extra, import_name=spec.import_name)

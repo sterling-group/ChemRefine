@@ -4,16 +4,17 @@
 engine-agnostic; each engine validates its own subset with a small Pydantic model.
 :class:`EngineOptions` carries the knobs every compute engine shares — the ``device``
 selector and the ``frozen`` / ``extra="forbid"`` config — so an engine's options model only
-adds its own fields. It also lets the ExtOpt base type its ``options_cls`` ClassVar.
+adds its own fields.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
 
+from chemrefine.config import USER_PATH
 from chemrefine.errors import ConfigError
 
 
@@ -29,6 +30,23 @@ def refuse_template_knobs(extra: Mapping[str, Any]) -> None:
     """
     if extra:
         raise ValueError("`extra` is for a stepN.py template; this engine renders none")
+
+
+class Unkeyed:
+    """Marks an options field the cache key leaves out: ``Annotated[int, UNKEYED]``.
+
+    For a field that chooses where or how a job runs rather than what it computes — the
+    interpreter, the core count, how long to wait on one call. A key that held one would tie
+    a finished tree to the machine and the budget it ran with: raising the core count, or
+    the timeout a failure named, would recompute every finished row on ``resume``, and
+    ``rebuild-cache`` would refuse the tree as another configuration's
+    (:func:`chemrefine.step.derive_step_key`). Declared on the field, so a model that adds
+    such a knob marks it where it declares it.
+    """
+
+
+UNKEYED = Unkeyed()
+"""The :class:`Unkeyed` marker an options field carries (:meth:`EngineOptions.unkeyed`)."""
 
 
 class EngineOptions(BaseModel):
@@ -47,16 +65,21 @@ class EngineOptions(BaseModel):
     default schedules a CPU job whose script then asks for a device it wasn't given.
     """
 
-    backend_python: str | None = None
+    backend_python: Annotated[str | None, USER_PATH, UNKEYED] = None
     """Explicit Python interpreter for this step's compute backend (escape hatch).
 
     Normally unset: the provisioner (:mod:`chemrefine.engines._provision`) resolves the
     backend's managed env by *name* — no paths in the YAML. Set this only to force a
     specific interpreter (e.g. a hand-built env the provisioner doesn't manage)."""
 
-    cores: int = Field(1, ge=1)
+    cores: Annotated[int, UNKEYED] = Field(1, ge=1)
     """Per-structure core budget. Lives here because it is what the scheduler asks
     every job engine for (``JobEngine.pal``), not something one backend invented."""
+
+    @classmethod
+    def unkeyed(cls) -> set[str]:
+        """The fields marked :data:`UNKEYED`, which the cache key leaves out."""
+        return {name for name, field in cls.model_fields.items() if UNKEYED in field.metadata}
 
     @property
     def gpu_demand(self) -> int:
@@ -64,15 +87,14 @@ class EngineOptions(BaseModel):
 
         The scheduler's read of ``device`` — the header it picks, the budget it charges, the
         device it assigns — belongs to the model beside the field, not to a helper that peeks
-        at subclass fields by name: a model with another way to ask overrides this (PySCF's
-        ``gpu``), and :meth:`chemrefine.engines._job.JobEngine.gpus` asks every declaring
+        at subclass fields by name: a model with another way to ask overrides this (a GPU
+        switch of its own), and :meth:`chemrefine.engines._job.JobEngine.gpus` asks every declaring
         engine's model the same question. Read through the model rather than off the raw
-        dict because the two disagree about what "unset" means: ``options.get("device", "")``
-        yielded no GPU while the field default once said ``cuda``, so a step that named no
-        device rendered ``$DEVICE=cuda`` into its script while being scheduled as a CPU job
-        on the CPU header — bypassing the GPU budget and
-        :meth:`~chemrefine.throttle.Throttler.assign_device`, so concurrent local steps piled
-        onto device 0. One reader, one default.
+        dict because a second reader with its own idea of "unset" can disagree with the
+        field default: a step that named no device could render ``$DEVICE=cuda`` into its
+        script while being scheduled as a CPU job on the CPU header — bypassing the GPU
+        budget and :meth:`~chemrefine.throttle.Throttler.assign_device`, so concurrent local
+        steps would pile onto device 0. One reader, one default.
         """
         return 1 if self.device == "cuda" else 0
 
@@ -82,7 +104,7 @@ class EngineOptions(BaseModel):
 
         Strict — ``extra="forbid"`` means a typoed knob fails the step rather than
         being silently ignored. Subclasses override to add engine-specific
-        required-field checks (e.g. PySCF's ``basis`` / ``xc``).
+        required-field checks (a level of theory the user must name, say).
         """
         raw = raw or {}
         cls._reject_ambiguous_spellings(raw)
@@ -164,29 +186,3 @@ class EngineOptions(BaseModel):
             raise ConfigError(
                 f"invalid {cls.__name__.removesuffix('Options').lower()} options:\n{e}"
             ) from e
-
-
-class ExtOptOptions(EngineOptions):
-    """The knobs every ExtOpt engine's options model carries on top of its backend's.
-
-    An ExtOpt step is an ORCA run whose gradients come from a server the engine starts, and
-    the bridge ORCA invokes per geometry is that server's one client — so the knobs of that
-    call belong to the ExtOpt family, not to any backend. The backend models mix this in
-    (:class:`~chemrefine.engines.mlip.options.MlipExtOptOptions`,
-    :class:`~chemrefine.engines.pyscf.options.PyscfExtOptOptions`), which is what lets the
-    ExtOpt base type its ``options_cls`` to it and read the knob without a cast.
-    """
-
-    gradient_timeout_seconds: float = Field(600.0, gt=0, allow_inf_nan=False)
-    """How long the bridge waits on one gradient before it gives the geometry up.
-
-    A bound on a single ``/calculate`` call, not on the optimisation. The default is
-    generous for a potential and tight for a DFT gradient on a large system — raise it when
-    a healthy server takes longer than that per geometry. On expiry the step records a
-    timeout that names this knob, not an unreachable server.
-
-    Finite as well as positive. ``.inf`` — an ordinary spelling of "no timeout" — passed
-    ``gt=0``, rode into the wrapper as ``--timeout inf``, and reached the socket as a
-    timeout Python cannot represent (``OverflowError``, none of the failures the bridge
-    classifies), so every geometry step died in the wrapper with a traceback naming
-    neither the knob nor the value. There is no unbounded setting: raise the number."""

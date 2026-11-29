@@ -96,6 +96,7 @@ def build_ceo_pool(
 @ALGORITHMS.register(
     "tetris_adapt",
     AdaptiveOptions,
+    check_selection=validate_adaptive_options,
     execution="native",
     capabilities=frozenset({"rebuilds_optimizer", "bound_circuit"}),
     requires=frozenset({"mapper", "estimator", "optimizer", "operator_pool", "initial_state"}),
@@ -112,6 +113,7 @@ def build_tetris_adapt(*, options: AdaptiveOptions, request: NativeSolveRequest)
 @ALGORITHMS.register(
     "ceo_adapt",
     CEOOptions,
+    check_selection=validate_adaptive_options,
     execution="native",
     capabilities=frozenset({"rebuilds_optimizer", "bound_circuit"}),
     requires=frozenset(

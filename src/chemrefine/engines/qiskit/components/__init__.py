@@ -1,47 +1,21 @@
-"""Built-in modular Qiskit components.
+"""Built-in Qiskit components, discovered in the orchestrator and worker alike.
 
-Importing this package registers lightweight builders. The builders themselves import
-Qiskit only when invoked inside the optional backend environment.
+Public modules register lightweight builders. Optional providers are imported
+inside builders so that validation and catalog discovery work without Qiskit.
 """
 
-from chemrefine.engines.qiskit.components import (
-    adaptive,
-    algorithms,
-    ansatze,
-    ansatze_extended,
-    estimators,
-    fermionic_algorithms,
-    initial_points,
-    initial_states,
-    initial_states_extended,
-    krylov,
-    mappers,
-    optimizers,
-    optimizers_extended,
-    qnspsa,
-    runtime,
-    samplers,
-    spectra,
-    subspace_algorithms,
-)
+import importlib
+import pkgutil
 
-__all__ = [
-    "adaptive",
-    "algorithms",
-    "ansatze",
-    "ansatze_extended",
-    "estimators",
-    "fermionic_algorithms",
-    "initial_points",
-    "initial_states",
-    "initial_states_extended",
-    "krylov",
-    "mappers",
-    "optimizers",
-    "optimizers_extended",
-    "qnspsa",
-    "runtime",
-    "samplers",
-    "spectra",
-    "subspace_algorithms",
-]
+
+def _load_components() -> list[str]:
+    """Import each public component module once, including in fresh worker processes."""
+    names = [
+        module.name for module in pkgutil.iter_modules(__path__) if not module.name.startswith("_")
+    ]
+    for name in names:
+        importlib.import_module(f"{__name__}.{name}")
+    return names
+
+
+__all__ = _load_components()

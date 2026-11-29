@@ -16,8 +16,9 @@ import logging
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
-from chemrefine import slurm, throttle
+from chemrefine import io, slurm, throttle
 from chemrefine.engines.api import NULL_SINK, CompletionSink, JobExecutable, sweep
 from chemrefine.errors import ChemRefineError, ConfigError
 from chemrefine.state import JobBatch, JobTriple, StepContext, StepInputs
@@ -41,23 +42,76 @@ def _header_name(engine: JobExecutable, ctx: StepContext) -> str:
     )
 
 
-def _header_path(engine: JobExecutable, ctx: StepContext) -> Path:
-    """Resolve + validate the SLURM header template path for this step.
+class BatchShape(NamedTuple):
+    """One job's shape as the scheduler charges it: SLURM tasks x cores each, and GPUs."""
 
-    Raises :class:`~chemrefine.errors.ConfigError` (not a bare ``FileNotFoundError``) so
-    a missing header — the other likeliest first-run error, and one a GPU step can hit
-    without ever naming ``cuda.slurm.header`` itself — exits with the documented code
-    instead of a traceback.
+    ntasks: int
+    cpus_per_task: int
+    gpus: int
+
+    @property
+    def cores(self) -> int:
+        """The cores one job is charged against ``max_cores`` — the layout's product."""
+        return self.ntasks * self.cpus_per_task
+
+
+def check_batch(
+    engine: JobExecutable,
+    ctx: StepContext,
+    *,
+    local: bool,
+    gpu_budget: int | None,
+) -> BatchShape:
+    """One step's job shape, refused where it cannot run within the budget.
+
+    The layout must name at least one task and one core, its product must fit
+    ``max_cores``, local dispatch runs one GPU per job, and the GPUs a job needs must fit
+    ``gpu_budget`` — ``None`` where no bound is known (``chemrefine validate`` with
+    ``max_gpus`` unset). Every batch's plan asks this (:meth:`BatchPlan.of`), which the run
+    also builds at t=0 for every step that may submit, and ``validate`` asks it against the
+    part of the budget no host decides.
+
+    The core count is the engine's ``slurm_layout`` product, not a bare ``pal``: the
+    default layout carries the ``min(pal, max_cores)`` clamp itself, and a layout that
+    *names* both factors (an MPI x threads step) cannot be clamped by squeezing the product
+    — the factorization is the job's shape — so exceeding the budget is refused rather than
+    reshaped.
     """
-    header_path = ctx.template_dir / _header_name(engine, ctx)
-    if not header_path.is_file():
-        raise ConfigError(f"SLURM header template not found: {header_path}")
-    return header_path
+    ntasks, cpus_per_task = engine.slurm_layout(ctx)
+    if ntasks < 1 or cpus_per_task < 1:
+        raise ChemRefineError(
+            f"step {ctx.step_cfg.step}: engine laid out {ntasks} task(s) x "
+            f"{cpus_per_task} cpu(s); both must be at least 1"
+        )
+    shape = BatchShape(ntasks, cpus_per_task, engine.gpus(ctx))
+    if shape.cores > ctx.max_cores:
+        raise ConfigError(
+            f"step {ctx.step_cfg.step} lays out {ntasks} task(s) x {cpus_per_task} "
+            f"cpu(s) = {shape.cores} cores, more than max_cores={ctx.max_cores}; lower the "
+            f"step's cores/nprocs or raise max_cores"
+        )
+    if local and shape.gpus > 1:
+        # `Throttler.assign_device` hands out a single device index per job and
+        # `_submit_one` exports it as one `CUDA_VISIBLE_DEVICES` value, so a job asking
+        # for several local GPUs would be charged for all of them but pinned to one —
+        # refused rather than under-provisioned.
+        raise ConfigError(
+            f"step {ctx.step_cfg.step} requests {shape.gpus} GPUs, but local dispatch pins "
+            f"one device per job; run this step under SLURM or set `options.device: cpu`"
+        )
+    if gpu_budget is not None and shape.gpus > gpu_budget:
+        # A config mistake (e.g. `max_gpus: 0` with a CUDA step) is a ConfigError with
+        # its documented exit code, not the throttler's traceback.
+        raise ConfigError(
+            f"step {ctx.step_cfg.step} needs {shape.gpus} GPU(s) but the budget is "
+            f"{gpu_budget}; raise `max_gpus` or set `options.device: cpu`"
+        )
+    return shape
 
 
 @dataclass(frozen=True)
-class _BatchPlan:
-    """What :func:`run_batch` resolves once and every job of the batch then reuses.
+class BatchPlan:
+    """One step's batch, resolved once and reused by every job of it.
 
     Only the values that cost something to derive or that the budget checks depend on. The
     step label and operation stay off it: they are one-liners off the ``ctx`` that
@@ -65,75 +119,41 @@ class _BatchPlan:
     them to be read from.
     """
 
-    header_path: Path
-    pal: int
-    ntasks: int
-    cpus_per_task: int
+    header: slurm.SlurmHeader
+    """The step's SLURM header, parsed once for the batch. Every job script of it is built
+    from this parse, so the header the plan was checked with is the one each script
+    carries, and an edit reaches the step's next batch."""
+    shape: BatchShape
     memory_mb: int | None
     single_node: bool
-    gpus: int
     local: bool
     gpu_budget: throttle.GpuBudget
 
     @classmethod
-    def of(cls, engine: JobExecutable, ctx: StepContext, *, local: bool) -> _BatchPlan:
-        """Resolve and **validate** this batch's plan, whichever way it will be submitted.
+    def of(
+        cls,
+        engine: JobExecutable,
+        ctx: StepContext,
+        *,
+        local: bool,
+        gpu_budget: throttle.GpuBudget,
+    ) -> BatchPlan:
+        """This step's plan, **validated**: its SLURM header, its job shape, its budget.
 
-        Built before the array/queue fork rather than inside the queue branch, so a step is
-        judged by its configuration and not by the path it happens to take. The GPU checks
-        below used to sit after that fork: the same ``max_gpus: 0`` that raised a
-        :class:`~chemrefine.errors.ConfigError` per job submitted silently as an array, and
-        ``pal`` and the header were re-resolved in the array branch by hand.
-
-        The core count is the engine's ``slurm_layout`` product, not a bare ``pal``: the
-        default layout carries the historical ``min(pal, max_cores)`` clamp itself, and a
-        layout that *names* both factors (an MPI x threads step) cannot be clamped by
-        squeezing the product — the factorization is the job's shape — so exceeding the
-        budget is refused outright instead of silently reshaped.
+        Built before the array/queue fork, so a step is judged by its configuration and not
+        by the path it takes — and by the run at t=0 for every step that may submit
+        (:func:`chemrefine.step.preflight_batches`), so a plan the scheduler refuses stops
+        the run before any step has computed. The header is read first, so one that is
+        missing — which a GPU step can be without ever naming its header — unreadable or not
+        UTF-8 text reports itself before anything about cores or GPUs.
         """
-        # Header first, so a missing template still reports itself before anything about
-        # GPUs — the order these were resolved in before they moved here.
-        header_path = _header_path(engine, ctx)
-        ntasks, cpus_per_task = engine.slurm_layout(ctx)
-        if ntasks < 1 or cpus_per_task < 1:
-            raise ChemRefineError(
-                f"step {ctx.step_cfg.step}: engine laid out {ntasks} task(s) x "
-                f"{cpus_per_task} cpu(s); both must be at least 1"
-            )
-        pal = ntasks * cpus_per_task
-        if pal > ctx.max_cores:
-            raise ConfigError(
-                f"step {ctx.step_cfg.step} lays out {ntasks} task(s) x {cpus_per_task} "
-                f"cpu(s) = {pal} cores, more than max_cores={ctx.max_cores}; lower the "
-                f"step's cores/nprocs or raise max_cores"
-            )
-        gpus = engine.gpus(ctx)
-        gpu_budget = slurm.resolve_gpu_budget(ctx.max_gpus, local=local)
-        if local and gpus > 1:
-            # `Throttler.assign_device` hands out a single device index per job and
-            # `_submit_one` exports it as one `CUDA_VISIBLE_DEVICES` value, so a job
-            # asking for several local GPUs would be charged for all of them but
-            # pinned to one. No bundled engine requests >1 today; fail loudly rather
-            # than silently under-provisioning if one starts to.
-            raise ConfigError(
-                f"step {ctx.step_cfg.step} requests {gpus} GPUs, but local dispatch pins one "
-                f"device per job; run this step under SLURM or set `options.device: cpu`"
-            )
-        if gpus > gpu_budget.count:
-            # Surface a config mistake (e.g. `max_gpus: 0` with a CUDA step) as a
-            # ConfigError with its documented exit code, not the throttler's traceback.
-            raise ConfigError(
-                f"step {ctx.step_cfg.step} needs {gpus} GPU(s) but the budget is "
-                f"{gpu_budget.count}; raise `max_gpus` or set `options.device: cpu`"
-            )
+        header = slurm.read_header(ctx.template_dir / _header_name(engine, ctx))
+        shape = check_batch(engine, ctx, local=local, gpu_budget=gpu_budget.count)
         return cls(
-            header_path=header_path,
-            pal=pal,
-            ntasks=ntasks,
-            cpus_per_task=cpus_per_task,
+            header=header,
+            shape=shape,
             memory_mb=engine.memory_mb(ctx),
             single_node=engine.single_node(ctx),
-            gpus=gpus,
             local=local,
             gpu_budget=gpu_budget,
         )
@@ -164,7 +184,9 @@ def run_batch(
     follow-ups as another batch. Correct, but without the overlap.
     """
     local = slurm.dispatch_locally(ctx.dispatch)
-    plan = _BatchPlan.of(engine, ctx, local=local)
+    plan = BatchPlan.of(
+        engine, ctx, local=local, gpu_budget=slurm.resolve_gpu_budget(ctx.max_gpus, local=local)
+    )
     if ctx.slurm_array and not local:
         batch = _run_array(engine, plan, inputs, ctx)
         if follow := sweep(inputs, sink):
@@ -183,13 +205,17 @@ def run_batch(
         # ThrottleTimeoutError, a mid-batch JobSubmissionError, a KeyboardInterrupt.
         # Local jobs are real background processes owned by this interpreter, so
         # leaving them running would orphan compute that keeps competing for the
-        # cores of whatever the user runs next. (SLURM jobs are the scheduler's;
-        # cancelling them here would be presumptuous.)
+        # cores of whatever the user runs next. (SLURM jobs run on: the resume fence
+        # waits for them on their leases, and finds one whose id never reached the ledger
+        # by the batch's tag, on record since before the first was asked for — see
+        # `lease_batch`.)
         slurm.terminate_local_jobs(throttler.active_jobs)
         # The local jobs just died with their leases' reason; the SLURM ones run on,
         # so their leases stay — they are what the resume fence reads once this
-        # process, and the run lock it held, are gone.
-        slurm.release_leases(ctx.step_dir, keep_slurm=True)
+        # process, and the run lock it held, are gone. The exception in flight is the
+        # batch's answer, so a release the output tree refuses is logged beside it.
+        with io.cleanup():
+            slurm.release_leases(ctx.step_dir, keep_slurm=True)
         raise
     slurm.release_leases(ctx.step_dir)
     return JobBatch(jobs=jobs)
@@ -197,37 +223,39 @@ def run_batch(
 
 def _submit_one(
     engine: JobExecutable,
-    plan: _BatchPlan,
+    plan: BatchPlan,
     ctx: StepContext,
     throttler: throttle.Throttler,
     job: JobTriple,
+    batch: str | None,
 ) -> str:
     """Build one job's script, submit it, charge it to the budget; return its job id.
 
     :func:`_run_queue` has already established that the budget has room, which is also
     :meth:`~chemrefine.throttle.Throttler.assign_device`'s documented precondition — so this
-    does not ask a second time.
+    does not ask a second time. ``batch`` is the tag the batch is on record under, ``None``
+    for one the plan runs locally.
     """
     inp, out, sid = job
     # Pin a free GPU per local job so concurrent CUDA jobs don't collide on device
     # 0; under SLURM the scheduler sets CUDA_VISIBLE_DEVICES itself.
-    device = throttler.assign_device() if (plan.local and plan.gpus) else None
+    device = throttler.assign_device() if (plan.local and plan.shape.gpus) else None
     env = {"CUDA_VISIBLE_DEVICES": device} if device is not None else None
     script_path = inp.with_suffix(".slurm")
     slurm.build_script(
         job_name=inp.stem,
-        ntasks=plan.ntasks,
-        cpus_per_task=plan.cpus_per_task,
+        ntasks=plan.shape.ntasks,
+        cpus_per_task=plan.shape.cpus_per_task,
         memory_mb=plan.memory_mb,
         single_node=plan.single_node,
-        template_path=plan.header_path,
+        slurm_header=plan.header,
         script_path=script_path,
         input_path=inp,
         output_dir=out.parent,
         scratch_dir=ctx.scratch_dir,
         run_block=engine.run_block(ctx, inp, out),
         engine=ctx.step_cfg.engine,
-        operation=ctx.step_cfg.operation or "",
+        operation=ctx.operation or "",
         step=ctx.step_cfg.step,
         structure_id=sid,
         step_label=ctx.step_cfg.dir_name(),
@@ -235,18 +263,30 @@ def _submit_one(
         output_dirs=engine.output_dirs(ctx),
         extra_header_fields=engine.extra_header_fields(ctx),
     )
-    job_id = slurm.submit(script_path, env=env, dispatch=ctx.dispatch)
-    # Leased before anyone waits on it, so the record survives a driver that dies
-    # without unwinding — the case the resume fence exists for.
-    slurm.record_lease(ctx.step_dir, job_id)
-    throttler.register(job_id, plan.pal, gpus=plan.gpus, device=device)
-    logger.info("submitted %s as job %s (pal=%d, gpus=%d)", inp.name, job_id, plan.pal, plan.gpus)
+    # A batch the plan runs locally asks for exactly that, so the scheduler is reached only
+    # from a batch that holds a tag.
+    job_id = slurm.submit(
+        script_path, batch=batch, env=env, dispatch="local" if plan.local else ctx.dispatch
+    )
+    throttler.register(job_id, plan.shape.cores, gpus=plan.shape.gpus, device=device)
+    # Leased before anyone waits on it, so the record survives a driver that dies without
+    # unwinding — the case the resume fence exists for. Registered first, so a local job
+    # whose ledger write fails is in the set the unwind terminates; a SLURM one is on
+    # record under the batch's tag whether or not this write lands.
+    slurm.record_leases(ctx.step_dir, throttler.active_jobs, batch=batch)
+    logger.info(
+        "submitted %s as job %s (cores=%d, gpus=%d)",
+        inp.name,
+        job_id,
+        plan.shape.cores,
+        plan.shape.gpus,
+    )
     return job_id
 
 
 def _run_queue(
     engine: JobExecutable,
-    plan: _BatchPlan,
+    plan: BatchPlan,
     ctx: StepContext,
     throttler: throttle.Throttler,
     inputs: StepInputs,
@@ -268,12 +308,15 @@ def _run_queue(
     nothing reads back.
     """
     pending: deque[JobTriple] = deque(inputs.files)
+    # On record before the scheduler is asked for the first job: a job it accepts is named
+    # by the batch's tag from that moment, whatever becomes of its id or of this driver.
+    batch = slurm.lease_batch(ctx.step_dir) if pending and not plan.local else None
     jobs: dict[Path, str] = {}
     index: dict[str, JobTriple] = {}
     while pending or throttler.active_jobs:
-        while pending and throttler.has_room(plan.pal, gpus_needed=plan.gpus):
+        while pending and throttler.has_room(plan.shape.cores, gpus_needed=plan.shape.gpus):
             job = pending.popleft()
-            jobs[job[0]] = job_id = _submit_one(engine, plan, ctx, throttler, job)
+            jobs[job[0]] = job_id = _submit_one(engine, plan, ctx, throttler, job, batch)
             index[job_id] = job
         if pending and not throttler.active_jobs:
             # Unreachable: `pal` is clamped to `max_cores` and the GPU budget is checked
@@ -285,7 +328,7 @@ def _run_queue(
             # missing result for a structure nobody can see was skipped.
             raise ChemRefineError(
                 f"step {ctx.step_cfg.step}: {len(pending)} job(s) left unsubmitted with "
-                f"nothing running — {plan.pal} cores + {plan.gpus} gpu(s) against a "
+                f"nothing running — {plan.shape.cores} cores + {plan.shape.gpus} gpu(s) against a "
                 f"budget of {throttler.max_cores} + {throttler.max_gpus}"
             )
         if pending:
@@ -294,10 +337,10 @@ def _run_queue(
             logger.debug(
                 "waiting on budget: cores %d+%d/%d, gpus %d+%d/%d",
                 throttler.cores_in_use,
-                plan.pal,
+                plan.shape.cores,
                 throttler.max_cores,
                 throttler.gpus_in_use,
-                plan.gpus,
+                plan.shape.gpus,
                 throttler.max_gpus,
             )
         for job_id in throttler.wait_for_completion(
@@ -308,7 +351,7 @@ def _run_queue(
 
 
 def _run_array(
-    engine: JobExecutable, plan: _BatchPlan, inputs: StepInputs, ctx: StepContext
+    engine: JobExecutable, plan: BatchPlan, inputs: StepInputs, ctx: StepContext
 ) -> JobBatch:
     """Submit the whole batch as SLURM job array(s); block until they drain.
 
@@ -321,7 +364,7 @@ def _run_array(
     The cost of the division, since it is a real one: a chunk's share is not handed back
     when a sibling drains early, so the tail of an N-chunk step runs at 1/N of the budget.
     Chaining the chunks with ``--dependency`` would keep full utilisation inside each, and
-    was rejected for it: the slowest task of one chunk would hold up every task of the
+    is not used, because the slowest task of one chunk would hold up every task of the
     next, a cancelled parent leaves its dependents queued forever, and it would have to be
     ``afterany`` or one failed task would cancel the rest of a batch this pipeline ledgers
     per structure. ``max(1, …)`` is a floor rather than a guarantee — more chunks than
@@ -333,9 +376,8 @@ def _run_array(
     ``.name``, so it composes unchanged. GPU placement is the scheduler's (``--gres`` in
     the cuda header), as on the per-job path.
 
-    Takes the same :class:`_BatchPlan` the queue path does — the header and ``pal`` were
-    re-derived here once, which is one edit away from an array running under a different
-    core count than the budget was checked against.
+    Takes the same :class:`BatchPlan` the queue path does, so an array runs under the
+    header and core count the budget was checked against.
     """
     if not inputs.files:
         return JobBatch(jobs={})
@@ -346,17 +388,17 @@ def _run_array(
     script_path = output_dir / f"{step_label}_array.slurm"
     slurm.build_array_script(
         step_label=step_label,
-        ntasks=plan.ntasks,
-        cpus_per_task=plan.cpus_per_task,
+        ntasks=plan.shape.ntasks,
+        cpus_per_task=plan.shape.cpus_per_task,
         memory_mb=plan.memory_mb,
         single_node=plan.single_node,
-        template_path=plan.header_path,
+        slurm_header=plan.header,
         script_path=script_path,
         output_dir=output_dir,
         scratch_dir=ctx.scratch_dir,
         run_block=engine.run_block(ctx, Path("$INP_NAME"), Path("$OUT_NAME")),
         engine=ctx.step_cfg.engine,
-        operation=ctx.step_cfg.operation or "",
+        operation=ctx.operation or "",
         step=ctx.step_cfg.step,
         output_globs=engine.output_globs,
         output_dirs=engine.output_dirs(ctx),
@@ -364,25 +406,33 @@ def _run_array(
     )
 
     manifests = slurm.write_array_manifests(inputs.files, output_dir, step_label=step_label)
-    # Divided by the chunk count as well as by `pal`, because every chunk is submitted now
-    # rather than after the one before it drained, and each carries its own `%limit`. By
-    # `pal` alone each of a 2500-structure step's three arrays got the *whole* budget:
-    # 3 x 64 tasks x pal 8 = 1536 cores against a `max_cores: 512`.
-    max_concurrent = max(1, ctx.max_cores // (plan.pal * len(manifests)))
+    # Divided by the chunk count as well as by a job's cores, because every chunk is
+    # submitted at once and each carries its own `%limit`: by the cores alone, each of a
+    # 2500-structure step's three arrays would get the *whole* budget — 3 x 64 tasks x 8
+    # cores = 1536 against a `max_cores: 512`.
+    max_concurrent = max(1, ctx.max_cores // (plan.shape.cores * len(manifests)))
     jobs: dict[Path, str] = {}
+    submitted: list[str] = []
+    # On record before the scheduler is asked for the first chunk, as on the per-job path.
+    batch = slurm.lease_batch(output_dir)
     for manifest, chunk in manifests:
         parent_id = slurm.submit_array(
-            script_path, n_tasks=len(chunk), max_concurrent=max_concurrent, manifest=manifest
+            script_path,
+            n_tasks=len(chunk),
+            max_concurrent=max_concurrent,
+            manifest=manifest,
+            batch=batch,
         )
-        slurm.record_lease(output_dir, parent_id)
+        submitted.append(parent_id)
+        slurm.record_leases(output_dir, submitted, batch=batch)
         for inp, _out, _sid in chunk:
             jobs[inp] = parent_id
         logger.info(
-            "submitted %s as array %s (%d tasks, pal=%d, max %d concurrent)",
+            "submitted %s as array %s (%d tasks, cores=%d, max %d concurrent)",
             step_label,
             parent_id,
             len(chunk),
-            plan.pal,
+            plan.shape.cores,
             max_concurrent,
         )
 

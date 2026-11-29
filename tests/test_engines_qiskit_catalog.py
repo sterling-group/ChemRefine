@@ -18,10 +18,12 @@ from chemrefine.engines.api import (
     ComponentDescriptor,
     get_engine,
 )
+from chemrefine.engines.qiskit import components
 from chemrefine.engines.qiskit.backend import QiskitBackend
 from chemrefine.engines.qiskit.options import QiskitOptions
 from chemrefine.engines.qiskit.profiles import BACKEND_PROFILES, BackendProfileRegistry
 from chemrefine.engines.qiskit.registry import (
+    ANSATZE,
     INITIAL_STATES,
     OPTIMIZERS,
     REGISTRIES,
@@ -30,6 +32,7 @@ from chemrefine.engines.qiskit.registry import (
     ComponentSpec,
     NoComponentOptions,
     consumed_component_categories,
+    validate_component_graph,
 )
 from chemrefine.errors import ConfigError
 from chemrefine.introspect import schema_document
@@ -85,6 +88,35 @@ def test_catalog_is_generic_and_reflects_registration(monkeypatch):
     registry = ComponentRegistry("demo")
     registry.register("new", requires=frozenset({"sampler"}))(lambda: pytest.fail("not built"))
     assert registry.describe("new").components["new"].requires == ("sampler",)
+
+
+def test_drop_in_circuit_ansatz_is_discovered_and_validated(tmp_path, monkeypatch):
+    """A single declaration supplies the catalog, schema and solver compatibility."""
+    name = "drop_in_ansatz"
+    (tmp_path / f"{name}.py").write_text(
+        "from pydantic import Field\n"
+        "from chemrefine.engines.qiskit.components.ansatze import FixedCircuitAnsatz\n"
+        "class Demo(FixedCircuitAnsatz):\n"
+        "    reps: int = Field(2, ge=1)\n"
+        "    def layers(self, context): raise AssertionError('built during preflight')\n"
+        f"Demo.register({name!r})\n"
+    )
+    (tmp_path / "_private.py").write_text("raise AssertionError('private helper loaded')")
+    monkeypatch.setattr(ANSATZE, "_specs", ANSATZE._specs.copy())
+    monkeypatch.setattr(components, "__path__", [str(tmp_path)])
+    try:
+        assert components._load_components() == [name]
+        entry = get_engine("qiskit").component_catalog()["ansatz"].components[name]
+        assert entry.options_schema["properties"]["reps"]["default"] == 2
+        validate_component_graph(QiskitOptions(algorithm="vqe", ansatz=name))
+        with pytest.raises(ConfigError, match="reps"):
+            validate_component_graph(QiskitOptions(ansatz={"name": name, "options": {"reps": 0}}))
+        with pytest.raises(ConfigError, match="operator_pool"):
+            validate_component_graph(QiskitOptions(algorithm="adapt_vqe", ansatz=name))
+    finally:
+        sys.modules.pop(f"{components.__name__}.{name}", None)
+        if hasattr(components, name):
+            delattr(components, name)
 
 
 def test_schema_discovery_never_imports_compute_providers():

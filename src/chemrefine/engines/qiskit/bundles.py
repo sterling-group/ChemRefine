@@ -24,6 +24,7 @@ import numpy as np
 from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
 
+from chemrefine import io
 from chemrefine.errors import ConfigError, OutputParseError
 
 DEFAULT_MAX_BYTES = 268435456
@@ -135,34 +136,29 @@ def write_bundle(
             raise ValueError("bundle kind cannot be empty")
     except (TypeError, ValueError) as exc:
         raise ConfigError(f"invalid quantum bundle: {exc}") from exc
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload = path.with_name(f"{path.stem}.{uuid4().hex}.npz")
-    temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
-    try:
+    with io.tree_write(path):
+        path.parent.mkdir(parents=True, exist_ok=True)
         with payload.open("xb") as stream:
-            with ZipFile(stream, "w") as archive:
-                for name, value in values.items():
-                    with archive.open(f"{name}.npy", "w") as member:
-                        np.lib.format.write_array(member, value, allow_pickle=False)
-            stream.flush()
-            os.fsync(stream.fileno())
-        descriptor = BundleDescription(
-            kind=kind,
-            payload=payload.name,
-            sha256=_digest(payload),
-            arrays=descriptions,
-            metadata=dict(metadata),
-        )
-        encoded = encode_bundle_descriptor(descriptor)
-        with temporary.open("xb") as stream:
-            stream.write(encoded)
-            stream.flush()
-            os.fsync(stream.fileno())
-        temporary.replace(path)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        payload.unlink(missing_ok=True)
-        raise
+            try:
+                with ZipFile(stream, "w") as archive:
+                    for name, value in values.items():
+                        with archive.open(f"{name}.npy", "w") as member:
+                            np.lib.format.write_array(member, value, allow_pickle=False)
+                stream.flush()
+                os.fsync(stream.fileno())
+                descriptor = BundleDescription(
+                    kind=kind,
+                    payload=payload.name,
+                    sha256=_digest(payload),
+                    arrays=descriptions,
+                    metadata=dict(metadata),
+                )
+                io.atomic_write(path, encode_bundle_descriptor(descriptor))
+            except BaseException:
+                with io.cleanup():
+                    payload.unlink(missing_ok=True)
+                raise
     return path
 
 
@@ -208,7 +204,7 @@ def read_bundle(path: Path, *, max_bytes: int = DEFAULT_MAX_BYTES) -> QuantumBun
             if sum(entry.file_size for entry in entries) > total + overhead:
                 raise ValueError("bundle uncompressed payload exceeds its allocation")
             for name, spec in descriptor.arrays.items():
-                with archive.open(f"{name}.npy") as member:
+                with archive.open(f"{name}.npy", mode="r") as member:
                     version = np.lib.format.read_magic(member)
                     if version == (1, 0):
                         shape, _, dtype = np.lib.format.read_array_header_1_0(member)
@@ -229,5 +225,5 @@ def read_bundle(path: Path, *, max_bytes: int = DEFAULT_MAX_BYTES) -> QuantumBun
                 array.flags.writeable = False
                 result[name] = array
         return QuantumBundle(description=descriptor, arrays=result)
-    except (OSError, ValueError, TypeError, BadZipFile, ValidationError) as exc:
+    except (FileNotFoundError, ValueError, TypeError, BadZipFile, ValidationError) as exc:
         raise OutputParseError(f"invalid quantum bundle {path}: {exc}") from exc

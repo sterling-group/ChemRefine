@@ -95,12 +95,31 @@ def test_operations_belong_to_the_family_that_interprets_them():
     assert by_name["qchem"].operations == tuple(sorted(qchem_operations()))
 
 
+def test_the_descriptor_carries_the_executables_keys_an_engine_reads():
+    """What the GUI's executables row suggests; empty for an engine that runs no program."""
+    by_name = _by_name()
+    assert by_name["orca"].executable_keys == ("orca",)
+    assert by_name["mlip-extopt"].executable_keys == ("orca",)
+    assert by_name["qchem"].executable_keys == ("qchem", "qc", "qcaux")
+    assert by_name["mlip"].executable_keys == ()
+
+
+def test_the_descriptor_carries_how_an_engine_asks_for_frequencies():
+    """The sentence a sampling step's refusal quotes is a fact a consumer can show before
+    the refusal happens; ``None`` for an engine that cannot sample."""
+    by_name = _by_name()
+    assert "`NumFreq true`" in (by_name["orca"].frequency_request or "")
+    assert by_name["mlip"].frequency_request is None
+
+
 def test_the_descriptor_carries_the_preflight_claim():
     """What an engine refuses up front is a fact a consumer can show; ``None`` without the hook."""
     by_name = _by_name()
     assert by_name["pyscf"].preflight_refuses is not None
     assert "level of theory" in by_name["pyscf"].preflight_refuses
     assert by_name["mlip"].preflight_refuses is None
+    assert "never references" in (by_name["mlip-train"].preflight_refuses or "")
+    assert "validation set" in (by_name["mlip-train"].preflight_refuses or "")
 
 
 def test_schema_document_serializes_whole_and_carries_the_config_schema():
@@ -125,10 +144,9 @@ def test_the_operation_vocabulary_is_served_canonical_and_sorted():
     """The config schema keeps ``operation`` a free string (engines interpret it), so
     the document's top-level list is the union of every descriptor's declared
     vocabulary — a future declarer's operations join with no edit here — served
-    canonical and sorted, the legacy ``dft`` excluded."""
+    canonical and sorted."""
     assert schema_document()["actions"] == describe_actions()
     operations = schema_document()["operations"]
     assert operations == sorted(operations)
     assert set(operations) == {op for d in describe_engines() for op in d.operations}
     assert set(operations) >= {"opt_sp", "sp", "freq", "pes", "goat", "docker", "solvator"}
-    assert "dft" not in operations

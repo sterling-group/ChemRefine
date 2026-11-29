@@ -82,6 +82,30 @@ def test_integral_pipeline_refuses_mismatched_or_incomplete_identity(source, cha
         )
 
 
+@pytest.mark.parametrize("changed", ["descriptor", "payload"])
+def test_integral_provenance_refuses_an_input_replaced_after_loading(source, monkeypatch, changed):
+    """A prepared problem may never be attributed to newer bytes under the same filename."""
+    from chemrefine.engines.qiskit import integral_source
+
+    data, path, xyz = source
+    original = integral_source.prepare_problem
+    target = path if changed == "descriptor" else next(path.parent.glob("*.npz"))
+
+    def replace_after_load(*args, **kwargs):
+        prepared = original(*args, **kwargs)
+        if changed == "descriptor":
+            save_integrals(path, replace(data, energy_offsets={"new": 0.5}))
+        else:
+            target.write_bytes(b"replaced numeric payload")
+        return prepared
+
+    monkeypatch.setattr(integral_source, "prepare_problem", replace_after_load)
+    options = QiskitOptions.from_raw({"integral_source": {"bundle_path": str(path)}})
+    with pytest.raises(ConfigError, match="scientific input changed") as error:
+        prepare_integral_job(xyz, charge=0, multiplicity=1, options=options)
+    assert str(target) in str(error.value)
+
+
 def test_missing_source_and_declared_size_limit(source):
     """Explicit input controls are validated before expensive quantum preparation."""
     _, path, xyz = source

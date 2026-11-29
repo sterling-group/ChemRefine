@@ -12,7 +12,7 @@ This module also owns :func:`build_structures`, the engine-independent assembler
 step's ``ParsedResult``s into :class:`~chemrefine.state.Structure` objects with IDs + lineage
 (used by :meth:`JobEngine.parse`).
 
-Engines that aren't per-structure jobs (the fake engine, ``mlip-train``) implement
+Engines that aren't per-structure jobs (an artifact engine, a test double) implement
 :class:`chemrefine.engines.api.CalculationEngine` directly instead.
 """
 
@@ -27,9 +27,16 @@ from ase import Atoms
 from ase.data import atomic_numbers
 
 from chemrefine.engines import _execution
-from chemrefine.engines.api import CompletionSink, OptionsDeclaring, ParsedResult, RunBlock
+from chemrefine.engines.api import (
+    CompletionSink,
+    OptionsDeclaring,
+    ParsedResult,
+    RunBlock,
+    TemplateChecking,
+)
 from chemrefine.errors import OutputParseError
 from chemrefine.ids import (
+    StepTemplate,
     allocate_child_ids,
     input_geometry_path,
     require_template,
@@ -98,8 +105,8 @@ def _require_elements(symbols: Sequence[str], sid: str) -> None:
     The readers hand symbols through as the program printed them, and only the
     :class:`~ase.Atoms` built below judges them — with a ``KeyError``, which is outside the
     family :func:`chemrefine.lifecycle._parse_job` contains. Left to it, one dummy centre
-    (a constraint anchor a program prints as ``XX``) ended the whole run in a traceback and
-    discarded the successes of the same step, which were about to be cached. Judged here,
+    (a constraint anchor a program prints as ``XX``) would end the whole run in a traceback
+    and discard the successes of the same step before they are cached. Judged here,
     beside the construction and for every engine at once, it is this structure's ledgered
     failure, naming what it saw. A ghost centre is a different case and cannot be caught:
     a program prints it with its element's own symbol, so it reads as an atom.
@@ -113,7 +120,7 @@ def _require_elements(symbols: Sequence[str], sid: str) -> None:
 
 
 class JobEngine(abc.ABC):
-    """Shared lifecycle for one-job-per-structure engines (ORCA, the script engines).
+    """Shared lifecycle for one-job-per-structure engines.
 
     The four primitives below are abstract, so an incomplete subclass fails at construction —
     which is where :func:`chemrefine.engines.api.get_engine` builds it. Left as runtime
@@ -136,12 +143,10 @@ class JobEngine(abc.ABC):
     which no ``ABCMeta`` machinery sees: unset, ``output_suffix`` surfaces as a bare
     ``AttributeError`` inside ``prepare``, and ``template_suffix`` stops the engine satisfying
     :class:`~chemrefine.engines.api.TemplateDriven`, so the step reports the user's template as
-    missing while it sits on disk. Naming them here is the same move
-    :meth:`chemrefine.engines.mlip.registry.MlipLibrary.trainer` makes with its
-    ``required = [...]``, and for the same stated reason.
+    missing while it sits on disk. Naming them is what lets the gate see them.
 
     A base extends the tuple rather than replacing it, so a kind's requirements accumulate
-    down the chain (see :class:`~chemrefine.engines.orca.extopt.engine.ExtOptOrcaEngine`)."""
+    down the chain."""
 
     name: ClassVar[str]
     label: ClassVar[str]
@@ -169,9 +174,17 @@ class JobEngine(abc.ABC):
         )
 
     def prepare(self, ctx: StepContext) -> StepInputs:
-        """Write one input geometry (``_inp.xyz``) + one input file per seed structure."""
-        ctx.step_dir.mkdir(parents=True, exist_ok=True)
+        """Write one input geometry (``_inp.xyz``) + one input file per seed structure.
+
+        The template is read once and, for an engine with rules of its own
+        (:class:`~chemrefine.engines.api.TemplateChecking`), held to them before anything is
+        written, so a refused template leaves nothing on disk. The walk asked the same rules
+        when the run started; they are asked again here because the template is read again
+        at the step's turn, and an edit made since meets the same rule.
+        """
         template = require_template(ctx.template, label=self.label)
+        if isinstance(self, TemplateChecking):
+            self.check_template(ctx, template)
         step = ctx.step_cfg.step
         files: list[JobTriple] = []
         for struct in ctx.prev_state.structures:
@@ -183,7 +196,7 @@ class JobEngine(abc.ABC):
             input_path, output_path = self.artifact_paths(ctx, struct.id)
             self.build_input(
                 xyz_path=xyz_path,
-                template_path=template,
+                template=template,
                 input_path=input_path,
                 output_path=output_path,
                 ctx=ctx,
@@ -220,18 +233,33 @@ class JobEngine(abc.ABC):
         self,
         *,
         xyz_path: Path,
-        template_path: Path,
+        template: StepTemplate,
         input_path: Path,
         output_path: Path,
         ctx: StepContext,
     ) -> None:
-        """Write one structure's engine input file (e.g. the ``.inp`` / ``.py``)."""
+        """Write one structure's engine input file (e.g. the ``.inp`` / ``.py``).
+
+        ``template`` is the step's template as :meth:`prepare` read it: once, for every
+        structure of the step.
+
+        The file goes through :func:`chemrefine.io.write_tree_file`, as everything the
+        orchestrator writes under ``output_dir`` does, so a write the output tree refuses
+        stops the run as :class:`~chemrefine.errors.OutputTreeError`, the same for every
+        engine.
+        """
 
     @abc.abstractmethod
     def parse_one(
         self, output_path: Path, structure_id: str, ctx: StepContext
     ) -> list[ParsedResult]:
-        """Parse one output into ``ParsedResult``(s) — ≥2 for an ensemble fan-out."""
+        """Parse one output into ``ParsedResult``(s) — ≥2 for an ensemble fan-out.
+
+        What the output holds that cannot be used is
+        :class:`~chemrefine.errors.OutputParseError`. A read the filesystem refuses leaves as
+        the ``OSError`` it is: :func:`chemrefine.lifecycle._parse_job` files it as the
+        structure's ``unreadable`` failure, the same for every engine.
+        """
 
     @abc.abstractmethod
     def run_block(self, ctx: StepContext, inp_path: Path, out_path: Path) -> RunBlock:
@@ -262,9 +290,9 @@ class JobEngine(abc.ABC):
         The question is the model's — :attr:`~chemrefine.engines._options.EngineOptions.
         gpu_demand` — asked here once for every job engine that declares a model, through
         :attr:`options_cls`: the same model the engine renders its template from and the
-        ExtOpt server validates against, so the step's GPU demand, its SLURM header and its
+        gradient server validates against, so the step's GPU demand, its SLURM header and its
         script can never disagree about what ``device`` was asked for. An engine configured
-        through its template alone (ORCA) declares no model and asks for none.
+        through its template alone declares no model and asks for none.
         """
         if isinstance(self, OptionsDeclaring):
             return self.options_cls.from_raw_lenient(ctx.step_cfg.options).gpu_demand
@@ -273,8 +301,8 @@ class JobEngine(abc.ABC):
     def memory_mb(self, ctx: StepContext) -> int | None:
         """Total MB one job requires; ``None`` (the default) leaves the header's policy alone.
 
-        An engine whose input declares its memory — ORCA's ``%maxcore``, Q-Chem's
-        ``mem_total`` — overrides this with that declaration (plus its own headroom rule),
+        An engine whose input declares its memory — a per-core or whole-job setting in its
+        template — overrides this with that declaration (plus its own headroom rule),
         and the script builder then extends a header allocation that falls short of it.
         """
         return None

@@ -4,11 +4,11 @@
 training counterpart of :mod:`chemrefine.engines._backend_server.server`, and shaped by
 the same rule: the *process shell* is shared infrastructure, and everything
 library-specific lives on a class the registry resolves. A library whose training is a
-pure Python API (CHGNet has no CLI and no config format) implements one extra method on
+pure Python API (no CLI and no config format) implements one extra method on
 the same trainer class its module already registers — ``run_training(config)``, where the
 heavy imports live — so adding such a library is still **one dropped-in module**, the
-registry docstring's promise. A library with a real CLI (MACE, SevenNet) never comes
-here; its ``command`` names its own binary.
+registry docstring's promise. A library with a real CLI never comes here; its
+``command`` names its own binary.
 
 This runs under the *backend environment's* interpreter, where the library is importable
 — and so is chemrefine, because a managed env is a ``pip install "chemrefine[<extra>]"``:
@@ -19,12 +19,12 @@ render_config` — each trainer's ``run_training`` documents and validates its o
 because the schema is the trainer's (there is no native one to defer to). The **plan
 facts** — device, seed, and the foundation weights — do not travel in it: they arrive on
 this driver's own argv (written by :meth:`~chemrefine.engines.mlip.train.base.
-ApiTrainerBase.command`) and are overlaid onto the parsed config as authoritative. Routed
-through the template as placeholders, each was silently lost whenever a template did not
-reference it — a ``device: cuda`` step trained on CPU with the GPU booked, a declared
-foundation model trained from scratch while the sidecar recorded it. A template value
-that *disagrees* with the step's own is refused by name; silent precedence in either
-direction is how this started.
+ApiTrainerBase.command`) and are overlaid onto the parsed config as authoritative, so
+they hold whether or not a template references their placeholders. A template value for
+any of them that the step does not state — a different one, or one for a fact the step
+leaves unset — is refused by name rather than silently outranked in either direction.
+Which facts, and under which flags, is
+:data:`~chemrefine.engines.mlip.train.base.PLAN_FACTS` — read here, not restated.
 """
 
 from __future__ import annotations
@@ -34,6 +34,8 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+
+from chemrefine.engines.mlip.train.base import PLAN_FACTS, ApiTrainerBase
 
 
 def _load_config(path: Path) -> dict[str, Any]:
@@ -47,55 +49,50 @@ def _load_config(path: Path) -> dict[str, Any]:
 
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:
-    """The driver's own CLI — the generic shape plus the plan facts.
+    """The driver's own CLI — the generic shape plus one flag per plan fact.
 
-    ``--device`` and ``--seed`` are required because every training run has both and the
-    engine always writes them; the two foundation flags are optional because "from
-    scratch" is a legitimate run, and they are two flags rather than one string because a
-    checkpoint path and a release name are different facts the hooks dispatch on.
+    A fact every run has (``device``, ``seed``) is required, because the engine always
+    writes it; the two foundation flags are optional because "from scratch" is a
+    legitimate run, and they are two flags rather than one string because a checkpoint
+    path and a release name are different facts the hooks dispatch on.
     """
     parser = argparse.ArgumentParser(prog="chemrefine-train-driver")
     parser.add_argument("task_name", help="the registry task whose trainer runs")
     parser.add_argument("config", help="the rendered trainer config (backend knobs)")
-    parser.add_argument("--device", required=True, help="compute device, from step.options")
-    parser.add_argument("--seed", required=True, type=int, help="split/torch seed, from options")
-    parser.add_argument("--weights-path", default=None, help="local checkpoint to start from")
-    parser.add_argument(
-        "--foundation", default=None, help="released foundation model to start from"
-    )
+    for fact in PLAN_FACTS:
+        parser.add_argument(
+            fact.flag,
+            dest=fact.key,
+            required=fact.always,
+            type=fact.kind,
+            default=None,
+            help=f"from the step's `{fact.option}`",
+        )
     return parser.parse_args(argv)
 
 
 def _overlay_plan_facts(config: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
     """Overlay the argv plan facts onto the rendered config, refusing a disagreement.
 
-    Equality is judged as strings because the template channel only carries strings: a
-    template that rendered ``seed: $SEED`` holds the same digits argv carries, and must
-    keep working — harmless duplication is not a conflict. ``start_from`` is the legacy
-    spelling a pre-channel template may still render; the hooks no longer read it, so a
-    hard-coded value that names something *else* must refuse rather than be silently
-    outranked (the inversion of the silent loss this driver exists to end).
+    Every fact in :data:`~chemrefine.engines.mlip.train.base.PLAN_FACTS`: a rendered value
+    must say what argv says, and for a fact argv does not carry, only an empty one does
+    (``$FOUNDATION_MODEL`` renders empty for a from-scratch step). Equality is judged as
+    strings because the template channel only carries strings: a template that rendered
+    ``seed: $SEED`` holds the same digits argv carries, and harmless duplication is not a
+    conflict.
     """
-    facts: dict[str, Any] = {"device": args.device, "seed": args.seed}
-    if args.weights_path:
-        facts["weights_path"] = args.weights_path
-    if args.foundation:
-        facts["foundation"] = args.foundation
-    for key in ("device", "seed"):
-        if key in config and str(config[key]) != str(facts[key]):
-            raise SystemExit(
-                f"train_driver: the template renders {key}: {config[key]!r} but the step's "
-                f"options say {facts[key]!r} — the options are authoritative for a plan "
-                f"fact. Remove `{key}:` from the template (or reference the ${key.upper()} "
-                f"placeholder, which renders the same value)."
-            )
-    display = str(facts.get("weights_path") or facts.get("foundation") or "")
-    if str(config.get("start_from") or "") not in ("", display):
+    facts = {fact.key: v for fact in PLAN_FACTS if (v := getattr(args, fact.key)) is not None}
+    for fact in PLAN_FACTS:
+        rendered = config.get(fact.key)
+        if rendered is None or str(rendered) == str(facts.get(fact.key, "")):
+            continue
+        said = repr(facts[fact.key]) if fact.key in facts else "nothing"
         raise SystemExit(
-            f"train_driver: the template renders start_from: {config['start_from']!r} but "
-            f"the step's options name {display or 'nothing'} — the options are "
-            f"authoritative. Set model_path/model_name on the step (or reference "
-            f"$FOUNDATION_MODEL, which renders the same value)."
+            f"train_driver: the template renders {fact.key}: {rendered!r} but the step says "
+            f"{said} (its `{fact.option}`, or the default when that is unset) — the options "
+            f"are authoritative for a plan fact. Set the value you mean as the step's "
+            f"`{fact.option}` and remove `{fact.key}:` from the template; the driver hands "
+            f"the trainer the step's value itself."
         )
     return {**config, **facts}
 
@@ -105,7 +102,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(list(sys.argv[1:] if argv is None else argv))
 
     from chemrefine.engines.mlip.registry import trainer_for
-    from chemrefine.engines.mlip.train.base import ApiTrainerBase
 
     trainer = trainer_for(args.task_name)()
     if not isinstance(trainer, ApiTrainerBase):

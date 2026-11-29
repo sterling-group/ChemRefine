@@ -13,6 +13,7 @@ from chemrefine.engines.qiskit.options import ComponentSelection, QiskitOptions
 from chemrefine.errors import ConfigError
 
 ComponentBuilder = Callable[..., Any]
+SelectionCheck = Callable[[QiskitOptions], None]
 
 
 class NoComponentOptions(BaseModel):
@@ -33,6 +34,7 @@ class ComponentSpec:
     execution: Literal["nature", "native"] = "nature"
     status: Literal["standard", "experimental"] = "standard"
     supported_domains: tuple[str, ...] = ()
+    check_selection: SelectionCheck | None = None
 
 
 class ComponentRegistry:
@@ -53,6 +55,7 @@ class ComponentRegistry:
         execution: Literal["nature", "native"] = "nature",
         status: Literal["standard", "experimental"] = "standard",
         supported_domains: tuple[str, ...] = (),
+        check_selection: SelectionCheck | None = None,
     ) -> Callable[[ComponentBuilder], ComponentBuilder]:
         """Decorate a builder and register its complete declaration exactly once."""
         key = name.strip().lower().replace("-", "_")
@@ -69,6 +72,7 @@ class ComponentRegistry:
                 execution=execution,
                 status=status,
                 supported_domains=supported_domains,
+                check_selection=check_selection,
             )
             return builder
 
@@ -185,18 +189,9 @@ def validate_component_graph(
     options: QiskitOptions, *, operator_pool_supplied: bool = False
 ) -> None:
     """Validate names, per-component options, and algorithm/ansatz compatibility."""
-    for category, selection in options.component_selections().items():
+    selections = options.component_selections()
+    for category, selection in selections.items():
         REGISTRIES[category].options_for(selection)
-
-    from chemrefine.engines.qiskit.components.adaptive import validate_adaptive_options
-    from chemrefine.engines.qiskit.components.fermionic_algorithms import validate_ffsim_options
-    from chemrefine.engines.qiskit.components.subspace_algorithms import validate_subspace_options
-
-    if options.algorithm.name == "ffsim_vqe":
-        validate_ffsim_options(options)
-    if options.algorithm.name in {"tetris_adapt", "ceo_adapt"}:
-        validate_adaptive_options(options)
-    validate_subspace_options(options)
 
     algorithm = ALGORITHMS.spec(options.algorithm.name)
     ansatz = ANSATZE.spec(options.ansatz.name)
@@ -207,14 +202,7 @@ def validate_component_graph(
     capabilities = ansatz.capabilities | ({"operator_pool"} if operator_pool_supplied else set())
     if "rebuilds_optimizer" in algorithm.capabilities:
         capabilities |= {"circuit"}
-    selections = options.component_selections()
     consumed = consumed_component_categories(options)
-    if (
-        "ansatz" in consumed
-        and options.ansatz.name == "excitation_preserving"
-        and options.mapper.name != "jordan_wigner"
-    ):
-        raise ConfigError("qiskit excitation_preserving requires unreduced Jordan-Wigner mapping")
     if (
         "optimizer" in consumed
         and "circuit" in OPTIMIZERS.spec(options.optimizer.name).requires
@@ -226,8 +214,10 @@ def validate_component_graph(
         )
     for category in sorted(consumed):
         selection = selections[category]
-        required = REGISTRIES[category].spec(selection.name).requires
-        missing = required - capabilities - REGISTRIES.keys()
+        spec = REGISTRIES[category].spec(selection.name)
+        if spec.check_selection is not None:
+            spec.check_selection(options)
+        missing = spec.requires - capabilities - REGISTRIES.keys()
         if missing:
             raise ConfigError(
                 f"qiskit {category} {selection.name!r} requires ansatz capabilities "

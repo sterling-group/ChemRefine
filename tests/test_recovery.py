@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import fnmatch
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -16,7 +18,8 @@ from chemrefine.state import FailureKind
 
 def _seeded_config(tmp_path: Path, steps: list[StepConfig]) -> Config:
     seed_dir = tmp_path / "seeds"
-    io.write_xyz([Atoms("H"), Atoms("H")], ["a", "b"], step_number=0, output_dir=seed_dir)
+    for sid in ("a", "b"):
+        io.write_single_xyz(Atoms("H"), seed_dir / f"step0_{sid}.xyz")
     return Config(
         template_dir=tmp_path / "templates",
         scratch_dir=tmp_path / "scratch",
@@ -71,11 +74,52 @@ def test_resolve_target_missing_raises(tmp_path: Path):
 # ---------------------------------------------------------------------------
 
 
-def test_execute_run_invalidates_and_re_executes(tmp_path: Path):
+def test_no_action_reaches_prepare_for_a_step_its_preflight_refuses(tmp_path: Path):
+    """``check_step`` is asked once, by the walk every action that may submit runs before any
+    step does, so ``prepare`` never needs to ask it again; an action that may not submit
+    never reaches ``prepare`` at all. Held over every action, so a new one is held too."""
+    from typing import ClassVar
+
+    from fake_engine import FakeEngine
+
+    from chemrefine.engines.api import ENGINES, register
+
+    prepared: list[int] = []
+
+    @register("fake-refusing")
+    class _Refusing(FakeEngine):
+        name: ClassVar[str] = "fake-refusing"
+        preflight_refuses: ClassVar[str] = "every step, to show where the refusal lands"
+
+        def check_step(self, step_cfg, *, charge, multiplicity):
+            raise ConfigError(f"step {step_cfg.step}: refused by the walk")
+
+        def prepare(self, ctx):
+            prepared.append(ctx.step_cfg.step)
+            return super().prepare(ctx)
+
+    try:
+        cfg = _seeded_config(
+            tmp_path, [StepConfig(step=1, engine="fake-refusing", operation="opt_sp")]
+        )
+        refusals: dict[Action, str] = {}
+        for action in Action:
+            with pytest.raises(ChemRefineError) as refused:
+                execute(cfg, action, target=1 if action.takes_target else None)
+            refusals[action] = str(refused.value)
+        assert prepared == []
+        assert "refused by the walk" in refusals[Action.RUN]
+    finally:
+        ENGINES.pop("fake-refusing", None)
+
+
+def test_execute_run_invalidates_and_re_executes(
+    tmp_path: Path, back_dated: Callable[[Path], Callable[[], bool]]
+):
     """``run`` recomputes both steps: every cache document and output is rewritten.
 
-    Asserted by identity (:func:`_stamp`), not existence — a file that exists before and
-    after says nothing about whether anything ran in between.
+    Asserted by identity (the ``back_dated`` fixture), not existence — a file that exists
+    before and after says nothing about whether anything ran in between.
     """
     cfg = _two_step_config(tmp_path)
     execute(cfg, Action.RESUME)
@@ -86,26 +130,16 @@ def test_execute_run_invalidates_and_re_executes(tmp_path: Path):
         outputs / "step1_screen" / "0" / "step1_0.out",
         outputs / "step2_refine" / "0" / "step2_0.out",
     ]
-    before = [_stamp(p) for p in watched]
+    rewritten = [back_dated(p) for p in watched]
 
     assert execute(cfg, Action.RUN) == 0
 
-    after = [_stamp(p) for p in watched]
-    assert all(now != then for now, then in zip(after, before, strict=True))
+    assert all(written() for written in rewritten)
 
 
-def _stamp(path: Path) -> tuple[int, int]:
-    """A file's identity for "was it rewritten": inode and mtime.
-
-    The cache's atomic writes replace the inode, so a re-saved document differs on the first
-    field however fine the clock; the fake engine rewrites an output in place, which the
-    second field catches.
-    """
-    st = path.stat()
-    return st.st_ino, st.st_mtime_ns
-
-
-def test_execute_resume_keeps_caches(tmp_path: Path):
+def test_execute_resume_keeps_caches(
+    tmp_path: Path, back_dated: Callable[[Path], Callable[[], bool]]
+):
     """A second resume serves both steps from their caches: nothing is re-run or re-saved.
 
     ``== 0`` alone was true of a resume that recomputed everything; the cache documents
@@ -120,18 +154,20 @@ def test_execute_resume_keeps_caches(tmp_path: Path):
         outputs / "step1_screen" / "0" / "step1_0.out",
         outputs / "step2_refine" / "0" / "step2_0.out",
     ]
-    before = [_stamp(p) for p in watched]
+    rewritten = [back_dated(p) for p in watched]
 
     assert execute(cfg, Action.RESUME) == 0
 
-    assert [_stamp(p) for p in watched] == before
+    assert not any(written() for written in rewritten)
     assert not (outputs / "step1_screen" / "0" / "attempt1").exists()
 
 
-def test_execute_rebuild_cache_invalidates_only_target(tmp_path: Path):
+def test_execute_rebuild_cache_invalidates_only_target(
+    tmp_path: Path, back_dated: Callable[[Path], Callable[[], bool]]
+):
     """``rebuild-cache 2`` rewrites step 2's document from its outputs and touches nothing else.
 
-    Step 1's document and both steps' outputs keep their identity (:func:`_stamp`): the
+    Step 1's document and both steps' outputs keep their identity (``back_dated``): the
     rebuild re-parses what is on disk and submits nothing. Existence checks passed for a
     rebuild of every step, or of none.
     """
@@ -144,33 +180,37 @@ def test_execute_rebuild_cache_invalidates_only_target(tmp_path: Path):
         outputs / "step1_screen" / "0" / "step1_0.out",
         outputs / "step2_refine" / "0" / "step2_0.out",
     ]
-    before = [_stamp(p) for p in untouched]
-    rebuilt_before = _stamp(step2_cache)
+    rewritten = [back_dated(p) for p in untouched]
+    rebuilt = back_dated(step2_cache)
 
     assert execute(cfg, Action.REBUILD_CACHE, target=2) == 0
 
-    assert [_stamp(p) for p in untouched] == before
-    assert _stamp(step2_cache) != rebuilt_before
+    assert not any(written() for written in rewritten)
+    assert rebuilt()
 
 
-def test_execute_rerun_target_by_name(tmp_path: Path):
+def test_execute_rerun_target_by_name(
+    tmp_path: Path, back_dated: Callable[[Path], Callable[[], bool]]
+):
     """``rerun screen`` redoes step 1 — outputs archived and rewritten — and leaves step 2 alone."""
     cfg = _two_step_config(tmp_path)
     execute(cfg, Action.RESUME)
     outputs = cfg.output_dir.resolve()
     step1_out = outputs / "step1_screen" / "0" / "step1_0.out"
     step2_out = outputs / "step2_refine" / "0" / "step2_0.out"
-    before = (_stamp(step1_out), _stamp(step2_out))
+    step1_rewritten, step2_rewritten = back_dated(step1_out), back_dated(step2_out)
 
     assert execute(cfg, Action.RERUN, target="screen") == 0
 
     assert (outputs / "step1_screen" / "0" / "attempt1" / "step1_0.out").is_file()
-    assert _stamp(step1_out) != before[0]  # recomputed
-    assert _stamp(step2_out) == before[1]  # not the target, and its parents did not move
+    assert step1_rewritten()  # recomputed
+    assert not step2_rewritten()  # not the target, and its parents did not move
     assert not (outputs / "step2_refine" / "0" / "attempt1").exists()
 
 
-def test_execute_rebuild_cache_no_target_uses_last_step(tmp_path: Path):
+def test_execute_rebuild_cache_no_target_uses_last_step(
+    tmp_path: Path, back_dated: Callable[[Path], Callable[[], bool]]
+):
     """With no target, ``rebuild-cache`` re-parses the last step and re-saves only its cache."""
     cfg = _two_step_config(tmp_path)
     execute(cfg, Action.RESUME)
@@ -178,13 +218,17 @@ def test_execute_rebuild_cache_no_target_uses_last_step(tmp_path: Path):
     step1_doc = outputs / "step1_screen" / "_cache" / "step.json"
     step2_doc = outputs / "step2_refine" / "_cache" / "step.json"
     step2_out = outputs / "step2_refine" / "0" / "step2_0.out"
-    before = (_stamp(step1_doc), _stamp(step2_doc), _stamp(step2_out))
+    step1_saved, step2_saved, step2_run = (
+        back_dated(step1_doc),
+        back_dated(step2_doc),
+        back_dated(step2_out),
+    )
 
     assert execute(cfg, Action.REBUILD_CACHE) == 0
 
-    assert _stamp(step1_doc) == before[0]
-    assert _stamp(step2_doc) != before[1]  # re-parsed and re-saved
-    assert _stamp(step2_out) == before[2]  # from the outputs on disk; nothing re-run
+    assert not step1_saved()
+    assert step2_saved()  # re-parsed and re-saved
+    assert not step2_run()  # from the outputs on disk; nothing re-run
 
 
 def test_invalidate_step_removes_cache(tmp_path: Path):
@@ -291,6 +335,115 @@ def test_resume_is_incremental_resubmits_only_failed(tmp_path: Path):
         assert execute(cfg, Action.RESUME) == 0  # incremental re-attempt
         assert eng.submitted == ["1"]  # only the failed structure resubmitted
         assert cache.load_failure_records(step_dir) == []  # ledger cleared
+        assert {s.id for s in cache.load(step_dir).results.structures} == {"0", "1"}
+    finally:
+        eng.fail_ids, eng.submitted = set(), []
+        ENGINES.pop("flaky", None)
+
+
+def _stopped_at_the_cache_write(where: str):
+    """A stand-in for ``cache.save`` that stops the driver there, and how the stop arrives.
+
+    ``a refused write`` is the filesystem refusing the cache; ``a kill`` stops the driver
+    before the cache is written; ``a kill after the save`` stops it once the cache is on
+    disk, before anything after it runs.
+    """
+    from chemrefine.errors import OutputTreeError
+
+    saved = cache.save
+
+    def then_killed(**written):
+        saved(**written)
+        raise SystemExit(143)
+
+    if where == "a refused write":
+        return OutputTreeError("cannot write arrays.npz: No space left on device"), OutputTreeError
+    return (then_killed if where == "a kill after the save" else SystemExit(143)), SystemExit
+
+
+@pytest.mark.parametrize("stopped", ["a refused write", "a kill", "a kill after the save"])
+def test_a_structure_a_resume_repaired_is_owed_until_its_cache_is_saved(
+    tmp_path: Path, stopped: str
+):
+    """What a resume repaired stays on the ledger until the cache holding it is on disk.
+
+    The step fails "1" and halts, and the engine recovers. The resume that runs "1" again is
+    stopped at its cache write. Stopped before the cache is saved, the cache on disk is the
+    first run's: its key still matches and it lacks "1", so with "1" off the ledger the next
+    resume would serve it whole, with "1" gone from every later step and nothing halted.
+    Stopped after, the ledger names a structure the cache already holds. Either way the next
+    resume reads "1"'s output where it lies, runs nothing, and ends the step clean.
+    """
+    from unittest.mock import patch
+
+    from chemrefine.engines.api import ENGINES
+
+    eng = _register_flaky()
+    try:
+        cfg = _seeded_config(
+            tmp_path,
+            [StepConfig(step=1, name="s", engine="flaky", operation="opt_sp", on_failure="stop")],
+        )
+        step_dir = (cfg.output_dir / "step1_s").resolve()
+        eng.fail_ids = {"1"}
+        with pytest.raises(ChemRefineError, match="step 1 halted"):
+            execute(cfg, Action.RESUME)
+        eng.fail_ids = set()
+
+        stop, raised = _stopped_at_the_cache_write(stopped)
+        with patch.object(cache, "save", side_effect=stop), pytest.raises(raised):
+            execute(cfg, Action.RESUME)
+        assert [r.structure_id for r in cache.load_failure_records(step_dir)] == ["1"]
+        cached = {s.id for s in cache.load(step_dir).results.structures}
+        assert cached == ({"0", "1"} if stopped == "a kill after the save" else {"0"})
+
+        eng.submitted = []
+        assert execute(cfg, Action.RESUME) == 0
+        assert eng.submitted == [], "its output is read where it lies, not computed again"
+        assert cache.load_failure_records(step_dir) == []
+        assert {s.id for s in cache.load(step_dir).results.structures} == {"0", "1"}
+    finally:
+        eng.fail_ids, eng.submitted = set(), []
+        ENGINES.pop("flaky", None)
+
+
+@pytest.mark.parametrize("stopped", ["a kill", "a kill after the save"])
+def test_a_first_run_stopped_at_its_cache_write_still_owes_its_failures(
+    tmp_path: Path, stopped: str
+):
+    """A failure is on the ledger before the cache that leaves it out is saved.
+
+    The step's first run fails "1" and is killed at its cache write. Killed after the save,
+    the cache holds "0" alone under a key that matches: only the ledger entry makes the next
+    resume run "1", where a ledger written after the cache would have left a clean hit
+    without it.
+    """
+    from unittest.mock import patch
+
+    from chemrefine.engines.api import ENGINES
+
+    eng = _register_flaky()
+    try:
+        cfg = _seeded_config(
+            tmp_path,
+            [StepConfig(step=1, name="s", engine="flaky", operation="opt_sp", on_failure="stop")],
+        )
+        step_dir = (cfg.output_dir / "step1_s").resolve()
+        eng.fail_ids = {"1"}
+        stop, raised = _stopped_at_the_cache_write(stopped)
+        with patch.object(cache, "save", side_effect=stop), pytest.raises(raised):
+            execute(cfg, Action.RESUME)
+        assert [r.structure_id for r in cache.load_failure_records(step_dir)] == ["1"]
+        on_disk = cache.load(step_dir)
+        if stopped == "a kill":
+            assert on_disk is None, "killed before the save: there is no cache yet"
+        else:
+            assert on_disk is not None and {s.id for s in on_disk.results.structures} == {"0"}
+
+        eng.fail_ids, eng.submitted = set(), []
+        assert execute(cfg, Action.RESUME) == 0
+        assert eng.submitted == ["1"], "the one structure with no output, and only that one"
+        assert cache.load_failure_records(step_dir) == []
         assert {s.id for s in cache.load(step_dir).results.structures} == {"0", "1"}
     finally:
         eng.fail_ids, eng.submitted = set(), []
@@ -410,7 +563,9 @@ def test_resume_does_not_reattempt_skip_step(tmp_path: Path):
 def _register_fake_nms():
     """A two-round NMS fake driven through the engine hook (``nms_input_info``) + the
     frequency values its ``parse`` attaches to each structure; the generic coordinator does
-    the displacement. ``resolved`` controls which parents' displaced children resolve;
+    the displacement. Each input names the structure it is rendered for, so a test can read
+    whose calculation a canonical input belongs to. ``resolved`` controls which parents'
+    displaced children resolve;
     ``fail_round1`` produce no round-1 output; ``crash_round1`` produce one that says the
     program died; ``submitted`` logs round-1 (parent) submissions and ``nms_seen`` the
     parents that reached the NMS stage."""
@@ -426,6 +581,7 @@ def _register_fake_nms():
     @register("fake-nms2")
     class _FakeNms2:
         name = "fake-nms2"
+        frequency_request = "a frequency job"
         resolved: ClassVar[set[str]] = set()
         clean: ClassVar[set[str]] = set()
         fail_round1: ClassVar[set[str]] = set()
@@ -442,7 +598,7 @@ def _register_fake_nms():
                 inp = structure_artifact_path(ctx.step_dir, step, s.id, "inp")
                 out = structure_artifact_path(ctx.step_dir, step, s.id, "out")
                 inp.parent.mkdir(parents=True, exist_ok=True)
-                inp.write_text("in\n", encoding="utf-8")
+                inp.write_text(f"in {s.id}\n", encoding="utf-8")
                 files.append((inp, out, s.id))
             return StepInputs(files=tuple(files))
 
@@ -477,16 +633,18 @@ def _register_fake_nms():
                 if "_m" in sid:  # a displaced child
                     imaginary = {} if "RESOLVED" in text else {3: -9.0}
                     modes = None
+                    table = None
                 else:  # a round-1 parent reaching NMS
                     _FakeNms2.nms_seen.append(sid)
-                    # A real parse always carries the full tensor — trivial modes, the
-                    # (possibly) imaginary one, and real vibrations `random` can draw —
-                    # and only the imaginary set depends on what the output says.
+                    # A real parse always carries the full tensor and the table of its
+                    # vibrations `random` draws from, and only the imaginary set depends
+                    # on what the output says.
                     modes = np.zeros((1, 3, 8))
                     modes[0, 0, 5] = 0.1
                     modes[0, 0, 6] = 0.2
                     modes[0, 0, 7] = 0.3
                     imaginary = {} if ("CLEAN" in text or "RESOLVED" in text) else {5: -42.0}
+                    table = {6: 600.0, 7: 700.0} | imaginary
                 out.append(
                     Structure(
                         id=sid,
@@ -495,6 +653,7 @@ def _register_fake_nms():
                         terminated_normally="CRASHED" not in text,
                         converged=True,
                         imaginary_freqs=imaginary,
+                        frequencies=table,
                         normal_modes=modes,
                     )
                 )
@@ -622,6 +781,530 @@ def test_an_interrupted_nms_step_resumes_by_adopting_round_1(tmp_path: Path):
         survivors = {s.id: s for s in cache.load(step_dir).results.structures}
         assert set(survivors) == {"0", "1"}
         assert survivors["1"].resolved_from == resolved_from["1"], "trusted provenance survives"
+    finally:
+        eng.resolved, eng.clean, eng.fail_round1 = set(), set(), set()
+        eng.submitted, eng.children_submitted, eng.nms_seen = [], [], []
+        ENGINES.pop("fake-nms2", None)
+
+
+@pytest.mark.parametrize("action", [Action.RESUME, Action.RERUN_ERRORS])
+def test_a_resume_leaves_a_promoted_winners_input_beside_its_output(tmp_path: Path, action: Action):
+    """A resume that adopts a resolved parent prepares nothing over the calculation it reads.
+
+    The promote puts the winning child's whole calculation at the canonical path, its input
+    with its output, so the directory describes one job. A row the resume adopts is
+    re-parsed and never prepared: rendered again for the parent, the directory would hold
+    round 1's input beside the child's output. `rerun-errors` takes the same route over a
+    step that has no cache.
+    """
+    from chemrefine import cache
+    from chemrefine.engines.api import ENGINES
+
+    eng = _register_fake_nms()
+    try:
+        eng.clean = {"0"}
+        eng.resolved = {"1"}
+        cfg = _seeded_config(tmp_path, [_nms_step(1.0)])
+        step_dir = (cfg.output_dir / "step1_s").resolve()
+        execute(cfg, Action.RESUME)
+        winner = {s.id: s.resolved_from for s in cache.load(step_dir).results.structures}["1"]
+        assert winner is not None, "precondition: the run promotes a winner"
+        attempt = step_dir / "1" / "attempt1"
+        canonical = step_dir / "1" / "step1_1.inp"
+        child_input = (attempt / winner / f"step1_{winner}.inp").read_bytes()
+        assert canonical.read_bytes() == child_input, "precondition: promoted with its output"
+        assert (attempt / "step1_1.inp").read_bytes() != child_input, (
+            "precondition: round 1's input, sealed with it, is another file"
+        )
+        cache.invalidate(step_dir)  # step.json is written last — this is the interruption
+
+        eng.submitted, eng.children_submitted, eng.nms_seen = [], [], []
+        execute(cfg, action, target=1 if action.takes_target else None)
+
+        assert eng.submitted == [] and eng.children_submitted == [], "a re-read, not a re-run"
+        assert canonical.read_bytes() == child_input
+    finally:
+        eng.resolved, eng.clean, eng.fail_round1 = set(), set(), set()
+        eng.submitted, eng.children_submitted, eng.nms_seen = [], [], []
+        ENGINES.pop("fake-nms2", None)
+
+
+def test_an_install_stopped_after_its_promote_still_names_the_winner(tmp_path: Path):
+    """A driver stopped once the winner's output is at canonical resumes it as the winner.
+
+    That output re-parses at the target, so the next resume passes the parent through, and
+    only the attempt's `resolution.json` names the child it came from. Missing there, the
+    label would be lost for good: the step would cache `resolved_from=None`, and every later
+    resume and `rebuild-nms` would read the same absence. The stop is the SIGTERM unwind,
+    landing as the promote returns.
+    """
+    from unittest.mock import patch
+
+    from chemrefine import attempts, cache
+    from chemrefine.engines.api import ENGINES
+    from chemrefine.ids import latest_attempt_dir
+
+    eng = _register_fake_nms()
+    try:
+        eng.clean = {"0"}
+        eng.resolved = {"1"}
+        whole = _seeded_config(tmp_path / "whole", [_nms_step(1.0)])
+        execute(whole, Action.RESUME)
+        expected = {
+            s.id: s.resolved_from
+            for s in cache.load((whole.output_dir / "step1_s").resolve()).results.structures
+        }
+        winner = expected["1"]
+        assert winner is not None, "precondition: the uninterrupted run promotes a winner"
+
+        cut = _seeded_config(tmp_path / "cut", [_nms_step(1.0)])
+        step_dir = (cut.output_dir / "step1_s").resolve()
+        promote = attempts.promote
+
+        def promote_then_stop(attempt_dir, **kwargs):
+            promote(attempt_dir, **kwargs)
+            raise SystemExit(143)
+
+        with patch.object(attempts, "promote", promote_then_stop), pytest.raises(SystemExit):
+            execute(cut, Action.RESUME)
+        attempt = latest_attempt_dir(step_dir / "1")
+        assert attempt is not None
+        promoted = (attempt / winner / f"step1_{winner}.out").read_bytes()
+        assert (step_dir / "1" / "step1_1.out").read_bytes() == promoted, (
+            "precondition: the stop came after the winner's output reached canonical"
+        )
+
+        eng.submitted, eng.children_submitted, eng.nms_seen = [], [], []
+        execute(cut, Action.RESUME)
+
+        assert eng.submitted == [] and eng.children_submitted == [], "a re-read, not a re-run"
+        cached = {s.id: s.resolved_from for s in cache.load(step_dir).results.structures}
+        assert cached == expected
+    finally:
+        eng.resolved, eng.clean, eng.fail_round1 = set(), set(), set()
+        eng.submitted, eng.children_submitted, eng.nms_seen = [], [], []
+        ENGINES.pop("fake-nms2", None)
+
+
+def test_an_install_stopped_as_it_names_its_winner_keeps_round_1(tmp_path: Path):
+    """A record the tree refuses leaves round 1 where it was, so no round-1 job is paid twice.
+
+    The install names its child before it moves anything. Stopped at that write, the
+    canonical path still holds round 1's own output: it re-parses off the target and earns
+    fresh children on resume, and round 1 itself is not run again.
+    """
+    from unittest.mock import patch
+
+    from chemrefine import cache, nms
+    from chemrefine.engines.api import ENGINES
+    from chemrefine.errors import OutputTreeError
+    from chemrefine.ids import latest_attempt_dir
+
+    eng = _register_fake_nms()
+    try:
+        eng.clean = {"0"}
+        eng.resolved = {"1"}
+        whole = _seeded_config(tmp_path / "whole", [_nms_step(1.0)])
+        execute(whole, Action.RESUME)
+        expected = {
+            s.id: s.resolved_from
+            for s in cache.load((whole.output_dir / "step1_s").resolve()).results.structures
+        }
+        assert expected["1"] is not None, "precondition: the uninterrupted run promotes a winner"
+
+        cut = _seeded_config(tmp_path / "cut", [_nms_step(1.0)])
+        step_dir = (cut.output_dir / "step1_s").resolve()
+
+        def refused(attempt_dir: Path, winner_id: str, criterion_key: str) -> None:
+            raise OutputTreeError(f"cannot write {attempt_dir}: No space left on device")
+
+        with patch.object(nms, "_write_resolution", refused), pytest.raises(OutputTreeError):
+            execute(cut, Action.RESUME)
+        attempt = latest_attempt_dir(step_dir / "1")
+        assert attempt is not None
+        canonical = step_dir / "1" / "step1_1.out"
+        assert canonical.is_file(), "round 1's output is still at the canonical path"
+        children = [p.read_bytes() for p in attempt.glob("*/step1_*.out")]
+        assert children and canonical.read_bytes() not in children, (
+            "precondition: the stop left round 1, not a child, at the canonical path"
+        )
+
+        eng.submitted, eng.children_submitted, eng.nms_seen = [], [], []
+        execute(cut, Action.RESUME)
+
+        assert eng.submitted == [], "round 1 is not run again"
+        assert {c.split("_m")[0] for c in eng.children_submitted} == {"1"}, "fresh children"
+        cached = {s.id: s.resolved_from for s in cache.load(step_dir).results.structures}
+        assert cached == expected
+    finally:
+        eng.resolved, eng.clean, eng.fail_round1 = set(), set(), set()
+        eng.submitted, eng.children_submitted, eng.nms_seen = [], [], []
+        ENGINES.pop("fake-nms2", None)
+
+
+def test_a_resume_over_a_stopped_install_archives_nothing_and_names_no_child(tmp_path: Path):
+    """Round 1 run again by a resume lands beside the stopped install's record and wears nothing.
+
+    An install stopped as its promote starts leaves only attempts at the canonical path,
+    the latest holding the record, and no cache. The resume adopts the row, since its key
+    still matches, finds no output and runs round 1 there again. Nothing is prepared for
+    an adopted row, so the directory holds nothing to archive: no attempt holds inputs
+    alone, and the attempt with the record stays the latest. A round 1 that lands at the
+    target then passes through beside the record, whose child's output never reached the
+    canonical path.
+    """
+    from unittest.mock import patch
+
+    from chemrefine import attempts, cache
+    from chemrefine.engines.api import ENGINES
+    from chemrefine.ids import canonical_entries, latest_attempt_dir
+
+    eng = _register_fake_nms()
+    try:
+        eng.clean = {"0"}
+        eng.resolved = {"1"}
+        cfg = _seeded_config(tmp_path, [_nms_step(1.0)])
+        step_dir = (cfg.output_dir / "step1_s").resolve()
+        with (
+            patch.object(attempts, "promote", side_effect=SystemExit(143)),
+            pytest.raises(SystemExit),
+        ):
+            execute(cfg, Action.RESUME)
+        attempt = latest_attempt_dir(step_dir / "1")
+        assert attempt is not None
+        assert (attempt / "resolution.json").is_file(), (
+            "precondition: the install named its child before moving"
+        )
+        assert canonical_entries(step_dir / "1") == [], (
+            "precondition: the stop came after the seal and before the promote"
+        )
+        assert cache.load(step_dir) is None, "precondition: no cache, so the rows decide"
+
+        eng.clean = {"0", "1"}  # round 1, run again, lands at the target
+        eng.submitted, eng.children_submitted, eng.nms_seen = [], [], []
+        execute(cfg, Action.RESUME)
+
+        assert eng.submitted == ["1"], "round 1 ran again at the canonical path"
+        assert latest_attempt_dir(step_dir / "1") == attempt, "no attempt of inputs alone"
+        cached = {s.id: s.resolved_from for s in cache.load(step_dir).results.structures}
+        assert cached == {"0": None, "1": None}
+    finally:
+        eng.resolved, eng.clean, eng.fail_round1 = set(), set(), set()
+        eng.submitted, eng.children_submitted, eng.nms_seen = [], [], []
+        ENGINES.pop("fake-nms2", None)
+
+
+def test_round_1_run_again_over_a_stopped_install_names_no_child(tmp_path: Path):
+    """The record a stopped install left is not worn by the round 1 that runs in its place.
+
+    An install names its child before it moves anything, so one stopped as its promote
+    starts leaves the record in its attempt and only attempts at the canonical path. The
+    `on_failure: stop` re-attempt then runs round 1 there again with nothing to archive
+    first, so the attempt holding the record stays the latest, and a round 1 that now lands
+    at the target passes through beside it. Worn there, the record would name a child whose
+    output never reached the canonical path.
+    """
+    import json
+    from unittest.mock import patch
+
+    from chemrefine import attempts, cache
+    from chemrefine.engines.api import ENGINES
+    from chemrefine.ids import latest_attempt_dir
+
+    eng = _register_fake_nms()
+    try:
+        eng.resolved = {"0"}  # "1" stays unresolved, and `stop` ledgers it
+        cfg = _seeded_config(tmp_path, [_nms_step(1.0, on_failure="stop")])
+        step_dir = (cfg.output_dir / "step1_s").resolve()
+        with pytest.raises(ChemRefineError):
+            execute(cfg, Action.RESUME)
+
+        eng.resolved = {"0", "1"}  # the re-attempt resolves "1", and its install stops
+        with (
+            patch.object(attempts, "promote", side_effect=SystemExit(143)),
+            pytest.raises(SystemExit),
+        ):
+            execute(cfg, Action.RESUME)
+        attempt = latest_attempt_dir(step_dir / "1")
+        assert attempt is not None
+        record = attempt / "resolution.json"
+        assert record.is_file(), "precondition: the install named its child before moving"
+        named = json.loads(record.read_text(encoding="utf-8"))["resolved_from"]
+        assert not (step_dir / "1" / "step1_1.out").exists(), (
+            "precondition: the stop came after the seal and before the promote"
+        )
+
+        eng.clean = {"1"}  # round 1, run again, lands at the target
+        eng.submitted = []
+        execute(cfg, Action.RESUME)
+
+        assert eng.submitted == ["1"], "round 1 ran again at the canonical path"
+        assert latest_attempt_dir(step_dir / "1") == attempt, "beside the record"
+        named_output = (attempt / named / f"step1_{named}.out").read_bytes()
+        assert (step_dir / "1" / "step1_1.out").read_bytes() != named_output
+        cached = {s.id: s.resolved_from for s in cache.load(step_dir).results.structures}
+        assert cached["1"] is None
+    finally:
+        eng.resolved, eng.clean, eng.fail_round1 = set(), set(), set()
+        eng.submitted, eng.children_submitted, eng.nms_seen = [], [], []
+        ENGINES.pop("fake-nms2", None)
+
+
+@pytest.mark.parametrize("action", [Action.REBUILD_NMS, Action.REBUILD_CACHE])
+@pytest.mark.parametrize("stopped", ["before its seal", "inside its promote"])
+def test_a_rebuild_over_a_stopped_install_ledgers_the_winner_it_cannot_promote(
+    tmp_path: Path, stopped: str, action: Action
+):
+    """A rebuild does not cache a winner whose output never reached the canonical path.
+
+    An install stopped before its seal leaves round 1 there, and one stopped inside its
+    promote can leave a copy cut short; either re-parses off the target beside children
+    that reached it. A rebuild re-derives the winner from those children and promotes
+    nothing, so it ledgers the parent, naming the attempt and the child, and the tree
+    stays as the stop left it. The halt names the command that finishes it: the re-attempt
+    runs the children again, not round 1, and promotes.
+    """
+    from unittest.mock import patch
+
+    from chemrefine import attempts, cache
+    from chemrefine.engines.api import ENGINES
+    from chemrefine.ids import latest_attempt_dir
+
+    def promote_cut_short(attempt_dir: Path, *, step: int, source_id: str, target_id: str) -> None:
+        """A promote stopped inside its copy of the output: half of it is at canonical."""
+        output = (attempt_dir / source_id / f"step{step}_{source_id}.out").read_bytes()
+        (attempt_dir.parent / f"step{step}_{target_id}.out").write_bytes(output[: len(output) // 2])
+        raise SystemExit(143)
+
+    def outputs(structure_dir: Path) -> dict[Path, bytes]:
+        """Every file under a structure's directory but the records a rebuild derives."""
+        return {
+            p.relative_to(structure_dir): p.read_bytes()
+            for p in sorted(structure_dir.rglob("*"))
+            if p.is_file() and not p.name.endswith(".result.json")
+        }
+
+    stops = {
+        "before its seal": patch.object(attempts, "seal", side_effect=SystemExit(143)),
+        "inside its promote": patch.object(attempts, "promote", promote_cut_short),
+    }
+    eng = _register_fake_nms()
+    try:
+        eng.clean = {"0"}
+        eng.resolved = {"1"}
+        whole = _seeded_config(tmp_path / "whole", [_nms_step(1.0, on_failure="stop")])
+        execute(whole, Action.RESUME)
+        expected = {
+            s.id: s.resolved_from
+            for s in cache.load((whole.output_dir / "step1_s").resolve()).results.structures
+        }
+        winner = expected["1"]
+        assert winner is not None, "precondition: the uninterrupted run promotes a winner"
+
+        cut = _seeded_config(tmp_path / "cut", [_nms_step(1.0, on_failure="stop")])
+        step_dir = (cut.output_dir / "step1_s").resolve()
+        with stops[stopped], pytest.raises(SystemExit):
+            execute(cut, Action.RESUME)
+        attempt = latest_attempt_dir(step_dir / "1")
+        assert attempt is not None
+        canonical = step_dir / "1" / "step1_1.out"
+        assert canonical.read_bytes() != (attempt / winner / f"step1_{winner}.out").read_bytes(), (
+            "precondition: the stop left the canonical output another calculation's"
+        )
+        left = outputs(step_dir / "1")
+
+        eng.submitted, eng.children_submitted, eng.nms_seen = [], [], []
+        with pytest.raises(ChemRefineError, match="rerun-errors 1"):
+            execute(cut, action, target=1)
+
+        assert eng.submitted == [] and eng.children_submitted == [], "a rebuild submits nothing"
+        assert outputs(step_dir / "1") == left, "and moves no output"
+        assert {s.id for s in cache.load(step_dir).results.structures} == {"0"}
+        ledger = [(r.structure_id, r.kind, r.reason) for r in cache.load_failure_records(step_dir)]
+        unpromoted = f"NMS: winning child not promoted: {attempt.name}/{winner}"
+        assert ledger == [("1", FailureKind.UNPROMOTED_NMS, unpromoted)]
+
+        execute(cut, Action.RESUME)  # the command the halt names
+
+        assert eng.submitted == [], "round 1 is not run again"
+        assert {c.split("_m")[0] for c in eng.children_submitted} == {"1"}, "fresh children"
+        cached = {s.id: s.resolved_from for s in cache.load(step_dir).results.structures}
+        assert cached == expected
+        assert cache.load_failure_records(step_dir) == []
+        attempt = latest_attempt_dir(step_dir / "1")
+        assert attempt is not None
+        promoted = attempt / winner / f"step1_{winner}.out"
+        assert canonical.read_bytes() == promoted.read_bytes()
+    finally:
+        eng.resolved, eng.clean, eng.fail_round1 = set(), set(), set()
+        eng.submitted, eng.children_submitted, eng.nms_seen = [], [], []
+        ENGINES.pop("fake-nms2", None)
+
+
+def _under_another_criterion(step: StepConfig) -> StepConfig:
+    """``step`` with its NMS criterion edited and every parse left as it was.
+
+    `ts_mode_index` is read by a `ts` target only, so under `minimum` it moves the
+    criterion's key and nothing a job or a parse depends on.
+    """
+    return step.model_copy(update={"options": {**step.options, "ts_mode_index": 5}})
+
+
+def _resolved_from(cfg: Config) -> dict[str, str | None]:
+    """What step 1's cache names as each structure's winning child."""
+    cached = cache.load((cfg.output_dir / "step1_s").resolve())
+    assert cached is not None
+    return {s.id: s.resolved_from for s in cached.results.structures}
+
+
+@pytest.mark.parametrize("left_under", ["another criterion", "no sampling"])
+def test_a_resume_stopped_at_its_cache_write_keeps_the_winners_it_named(
+    tmp_path: Path, left_under: str
+):
+    """A winner named by a resume that never finished is still named by the next one.
+
+    The resume resolves under a criterion the tree is not left under: the criterion is
+    edited, or `nms: true` is turned on over a finished run. Its installs name their
+    winners, and the driver stops as the step cache is written. Each record says which
+    criterion resolved it, so the next resume reads it as its own: a re-read, with the
+    record as the stopped resume left it.
+    """
+    import json
+    from unittest.mock import patch
+
+    from chemrefine.engines.api import ENGINES
+    from chemrefine.ids import latest_attempt_dir
+
+    eng = _register_fake_nms()
+    try:
+        eng.clean = {"0"}
+        earlier = (
+            _plain_freq_step()
+            if left_under == "no sampling"
+            else _under_another_criterion(_nms_step(1.0))
+        )
+
+        def edited_over(root: Path) -> Config:
+            """A tree the earlier configuration finished, and the edited one to resume it."""
+            eng.resolved = set()  # the earlier run resolves nothing for "1"
+            execute(_seeded_config(root, [earlier]), Action.RESUME)
+            eng.resolved = {"1"}
+            eng.submitted, eng.children_submitted, eng.nms_seen = [], [], []
+            return _seeded_config(root, [_nms_step(1.0)])
+
+        whole = edited_over(tmp_path / "whole")
+        execute(whole, Action.RESUME)
+        expected = _resolved_from(whole)
+        assert expected["1"] is not None, "precondition: the uninterrupted resume promotes a winner"
+
+        cut = edited_over(tmp_path / "cut")
+        with patch.object(cache, "save", side_effect=SystemExit(143)), pytest.raises(SystemExit):
+            execute(cut, Action.RESUME)
+        attempt = latest_attempt_dir((cut.output_dir / "step1_s").resolve() / "1")
+        assert attempt is not None
+        record = attempt / "resolution.json"
+        named = record.read_bytes()
+        assert json.loads(named)["resolved_from"] == expected["1"], (
+            "precondition: the stopped resume installed and named its winner"
+        )
+
+        eng.submitted, eng.children_submitted, eng.nms_seen = [], [], []
+        execute(cut, Action.RESUME)
+
+        assert eng.submitted == [] and eng.children_submitted == [], "a re-read, not a re-run"
+        assert _resolved_from(cut) == expected
+        assert record.is_file() and record.read_bytes() == named, "the record is as it was left"
+    finally:
+        eng.resolved, eng.clean, eng.fail_round1 = set(), set(), set()
+        eng.submitted, eng.children_submitted, eng.nms_seen = [], [], []
+        ENGINES.pop("fake-nms2", None)
+
+
+def test_a_search_retune_keeps_the_winner_of_a_resume_stopped_before_its_restamp(tmp_path: Path):
+    """Resolved structures keep their winners across a search retune, whatever stopped earlier.
+
+    `nms: true` is turned on over a finished run, and the driver stops once the step cache
+    is written, before the manifest is stamped again. The cache serves until a search
+    parameter is tuned. That resume re-reads the tree, and the structure resolved earlier
+    passes through under the record that names its criterion.
+    """
+    from unittest.mock import patch
+
+    from chemrefine import step
+    from chemrefine.engines.api import ENGINES
+
+    eng = _register_fake_nms()
+    try:
+        eng.clean = {"0"}
+        eng.resolved = {"1"}
+        execute(_seeded_config(tmp_path, [_plain_freq_step()]), Action.RESUME)
+        turned_on = _seeded_config(tmp_path, [_nms_step(1.0)])
+        with patch.object(step, "_restamp", side_effect=SystemExit(143)), pytest.raises(SystemExit):
+            execute(turned_on, Action.RESUME)
+        expected = _resolved_from(turned_on)
+        assert expected["1"] is not None, "precondition: the cache was written with its winner"
+
+        eng.submitted, eng.children_submitted, eng.nms_seen = [], [], []
+        retuned = _seeded_config(tmp_path, [_nms_step(2.0)])
+        execute(retuned, Action.RESUME)
+
+        assert eng.submitted == [] and eng.children_submitted == [], "nothing is left to resolve"
+        assert _resolved_from(retuned) == expected
+    finally:
+        eng.resolved, eng.clean, eng.fail_round1 = set(), set(), set()
+        eng.submitted, eng.children_submitted, eng.nms_seen = [], [], []
+        ENGINES.pop("fake-nms2", None)
+
+
+@pytest.mark.parametrize(
+    "route", ["resume", "resume, stopped once before it resolved", "rebuild-nms"]
+)
+def test_a_record_from_another_criterion_is_neither_worn_nor_removed(tmp_path: Path, route: str):
+    """Under another criterion a winner is not named; under its own it is named again.
+
+    The structure still parses at the target after the edit, so it passes through, and the
+    record beside it names the earlier criterion. `resume` and `rebuild-nms` read it the
+    same way, a resume stopped before its resolution included: neither wears it and
+    neither removes it, so the earlier configuration, run again, reads it as its own.
+    """
+    from unittest.mock import patch
+
+    from chemrefine import nms
+    from chemrefine.engines.api import ENGINES
+    from chemrefine.ids import latest_attempt_dir
+
+    eng = _register_fake_nms()
+    try:
+        eng.clean = {"0"}
+        eng.resolved = {"1"}
+        resolved_under = _seeded_config(tmp_path, [_nms_step(1.0)])
+        execute(resolved_under, Action.RESUME)
+        expected = _resolved_from(resolved_under)
+        assert expected["1"] is not None, "precondition: the run promotes a winner"
+        attempt = latest_attempt_dir((resolved_under.output_dir / "step1_s").resolve() / "1")
+        assert attempt is not None
+        record = attempt / "resolution.json"
+        named = record.read_bytes()
+
+        edited = _seeded_config(tmp_path, [_under_another_criterion(_nms_step(1.0))])
+        action = Action.REBUILD_NMS if route == "rebuild-nms" else Action.RESUME
+        if route == "resume, stopped once before it resolved":
+            with (
+                patch.object(nms, "_resolve_all", side_effect=SystemExit(143)),
+                pytest.raises(SystemExit),
+            ):
+                execute(edited, action)
+        eng.submitted, eng.children_submitted, eng.nms_seen = [], [], []
+        execute(edited, action)
+
+        assert eng.submitted == [] and eng.children_submitted == []
+        assert _resolved_from(edited) == dict.fromkeys(expected), "no winner under this criterion"
+        assert record.is_file() and record.read_bytes() == named, "the record is as it was left"
+
+        execute(resolved_under, action)
+
+        assert eng.submitted == [] and eng.children_submitted == []
+        assert _resolved_from(resolved_under) == expected
     finally:
         eng.resolved, eng.clean, eng.fail_round1 = set(), set(), set()
         eng.submitted, eng.children_submitted, eng.nms_seen = [], [], []
@@ -877,6 +1560,54 @@ def test_rebuild_cache_reparses_without_submitting(tmp_path: Path):
         ENGINES.pop("flaky", None)
 
 
+@pytest.mark.parametrize("policy", ["stop", "skip"])
+def test_rebuild_cache_replaces_a_ledger_this_version_cannot_read(tmp_path: Path, policy: str):
+    """``rebuild-cache`` is the repair for a ledger that is not this version's, failures or not.
+
+    A v1.3.1 tree's entries carry no ``kind``. Beside a cache, such a ledger stops every run
+    that would serve it, and the rebuild named as the way out has to end by replacing it:
+    reading it on the way to its own write, the rebuild of a step that still has a failure
+    stopped on the same error it was run to repair.
+    """
+    from chemrefine.engines.api import ENGINES
+    from chemrefine.errors import CacheError
+
+    eng = _register_flaky()
+    try:
+        cfg = _seeded_config(
+            tmp_path,
+            [StepConfig(step=1, name="s", engine="flaky", operation="opt_sp", on_failure=policy)],
+        )
+        step_dir = (cfg.output_dir / "step1_s").resolve()
+        eng.fail_ids = {"1"}
+        if policy == "stop":
+            with pytest.raises(ChemRefineError, match="step 1 halted"):
+                execute(cfg, Action.RESUME)
+        else:
+            assert execute(cfg, Action.RESUME) == 0
+        cache.failed_jobs_path(step_dir).write_text(
+            '[{"step": "step1_s", "structure_id": "step1_structure_1.out", "reason": "x"}]',
+            encoding="utf-8",
+        )
+        with pytest.raises(CacheError, match="failed-jobs ledger"):
+            execute(cfg, Action.RESUME)
+
+        eng.submitted = []
+        if policy == "stop":
+            with pytest.raises(ChemRefineError, match="step 1 halted"):
+                execute(cfg, Action.REBUILD_CACHE, target=1)
+        else:
+            assert execute(cfg, Action.REBUILD_CACHE, target=1) == 0
+        assert eng.submitted == []
+        assert [(r.structure_id, r.kind) for r in cache.load_failure_records(step_dir)] == [
+            ("1", FailureKind.MISSING_OUTPUT)
+        ]
+        assert {s.id for s in cache.load(step_dir).results.structures} == {"0"}
+    finally:
+        eng.fail_ids, eng.submitted = set(), []
+        ENGINES.pop("flaky", None)
+
+
 # ---------------------------------------------------------------------------
 # The recovery matrix — this test IS the spec
 # ---------------------------------------------------------------------------
@@ -1088,8 +1819,8 @@ def test_rebuild_cache_stops_the_tail_where_it_cannot_serve_and_names_the_repair
     Step 2's cache document is deleted while its manifest (whose stamped fingerprint still
     matches this configuration) survives: exactly the state ``rebuild-cache 2`` exists to
     repair, so that is the command the stop must name. A plain ``resume`` would also work
-    here, but for an NMS or artifact step it would *recompute* — the hint exists to steer
-    away from that.
+    here, but for an NMS step it would *recompute* — the hint exists to steer away from
+    that.
     """
     import logging
 
@@ -1158,6 +1889,9 @@ def test_recovery_matrix_covers_every_action():
     covered = {row[0] for row in _RECOVERY_MATRIX}
     assert covered | set(_COVERED_ELSEWHERE) == set(Action)
     assert not covered & set(_COVERED_ELSEWHERE), "an action is covered in two places"
+    # The other place has to exist: a glob naming no test here covers nothing.
+    for action, pattern in _COVERED_ELSEWHERE.items():
+        assert fnmatch.filter(globals(), pattern), f"no {pattern} test covers {action.value}"
 
 
 # ---------------------------------------------------------------------------
@@ -1187,7 +1921,9 @@ def _nms_config(tmp_path: Path, *, second_nms: bool = False) -> Config:
 
 
 @pytest.mark.parametrize("target", [None, 1], ids=["found-by-nms-flag", "named-explicitly"])
-def test_rebuild_nms_rebuilds_the_nms_step_without_submitting(tmp_path: Path, target):
+def test_rebuild_nms_rebuilds_the_nms_step_without_submitting(
+    tmp_path: Path, target, back_dated: Callable[[Path], Callable[[], bool]]
+):
     """The command's whole point: re-read the round-2 children, do not recompute round 1.
 
     Round 1 is a frequency calculation — the expensive part of an NMS step, and already on
@@ -1205,7 +1941,7 @@ def test_rebuild_nms_rebuilds_the_nms_step_without_submitting(tmp_path: Path, ta
         eng.resolved = {"0", "1"}
         execute(cfg, Action.RESUME)
         document = (cfg.output_dir / "step1_s" / "_cache" / "step.json").resolve()
-        before = document.stat().st_mtime_ns
+        rewritten = back_dated(document)
         eng.submitted, eng.children_submitted, eng.nms_seen = [], [], []
 
         assert execute(cfg, Action.REBUILD_NMS, target=target) == 0
@@ -1214,14 +1950,16 @@ def test_rebuild_nms_rebuilds_the_nms_step_without_submitting(tmp_path: Path, ta
         # parents, so on its own it would stay empty while a mutated rebuild fanned out
         # and submitted fresh round-2 displacement children.
         assert eng.submitted == [] and eng.children_submitted == [], "a rebuild submits nothing"
-        assert document.stat().st_mtime_ns != before, "the NMS step's cache was rewritten"
+        assert rewritten(), "the NMS step's cache was rewritten"
         assert eng.nms_seen, "round 1 was re-parsed, which is where the frequencies come from"
     finally:
         eng.resolved, eng.submitted, eng.nms_seen = set(), [], []
         ENGINES.pop("fake-nms2", None)
 
 
-def test_rebuild_nms_finds_the_nms_step_rather_than_the_last(tmp_path: Path):
+def test_rebuild_nms_finds_the_nms_step_rather_than_the_last(
+    tmp_path: Path, back_dated: Callable[[Path], Callable[[], bool]]
+):
     """With no target it goes by `nms: true`, where every other action takes the last step."""
     from chemrefine.engines.api import ENGINES
 
@@ -1231,11 +1969,11 @@ def test_rebuild_nms_finds_the_nms_step_rather_than_the_last(tmp_path: Path):
         eng.resolved = {"0", "1"}
         execute(cfg, Action.RESUME)
         step2_doc = (cfg.output_dir / "step2_after" / "_cache" / "step.json").resolve()
-        before = step2_doc.stat().st_mtime_ns
+        rewritten = back_dated(step2_doc)
 
         assert execute(cfg, Action.REBUILD_NMS) == 0
 
-        assert step2_doc.stat().st_mtime_ns == before, (
+        assert not rewritten(), (
             "step 2 is the last step but not the NMS one, so it was never touched"
         )
     finally:
@@ -1333,9 +2071,10 @@ def test_execute_fences_live_jobs_before_the_handler_runs(
     monkeypatch.setitem(
         recovery._HANDLERS, Action.RUN, lambda config, target: reached.append("handler")
     )
+    still_queued = slurm.QueueState(frozenset(), frozenset({"424242"}))
     with (
         patch.object(slurm, "scheduler_reachable", return_value=True),
-        patch.object(slurm, "finished_jobs", return_value=set()),
+        patch.object(slurm, "poll_jobs", return_value=still_queued),
         pytest.raises(RunLockError, match="424242"),
     ):
         execute(cfg, Action.RUN)
@@ -1440,7 +2179,8 @@ def _register_flaky_convergence(*, streaming: bool = False):
 def _three_seed_config(tmp_path: Path, steps: list[StepConfig]) -> Config:
     """Three seeds, so a retried middle structure is visible as an order change."""
     seed_dir = tmp_path / "seeds"
-    io.write_xyz([Atoms("H")] * 3, ["a", "b", "c"], step_number=0, output_dir=seed_dir)
+    for sid in ("a", "b", "c"):
+        io.write_single_xyz(Atoms("H"), seed_dir / f"step0_{sid}.xyz")
     return Config(
         template_dir=tmp_path / "templates",
         output_dir=tmp_path / "outputs",

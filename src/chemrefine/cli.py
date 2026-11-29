@@ -21,8 +21,8 @@ This is the **only** module that calls :func:`sys.exit` or reads
   so re-resolving costs a read rather than a re-run of the frequencies.
 
 ``chemrefine backends {install,list,path}`` manages the per-backend environments
-(conflicting MLIP stacks live in one managed env each, resolved by name — see
-:mod:`chemrefine.engines._provision`).
+(backends whose dependency trees conflict live in one managed env each, resolved by name —
+see :mod:`chemrefine.engines._provision`).
 
 ``chemrefine schema`` / ``chemrefine engines [--json]`` print the machine-readable
 config schema document and the engine registry (see :mod:`chemrefine.introspect`) —
@@ -55,7 +55,7 @@ import typer
 from typer.main import get_group
 
 from chemrefine import __version__, cli_legacy
-from chemrefine.errors import ChemRefineError
+from chemrefine.errors import ChemRefineError, refusal_text
 
 if TYPE_CHECKING:
     from chemrefine.config import Config
@@ -130,20 +130,12 @@ def _load(config_path: Path, *, maxcores: int | None, maxgpus: int | None) -> Co
 
     The return annotation resolves under ``TYPE_CHECKING`` only — the
     pydantic/config import stays lazy (it loads only when a command actually
-    runs). Both flags beat the YAML, through :meth:`Config.with_overrides`, so
+    runs). Both flags beat the YAML, through :meth:`Config.with_budgets`, so
     each is held to its field's own floor rather than to a copy of it here.
     """
     from chemrefine.config import load_config
 
-    cfg = load_config(config_path)
-    updates: dict[str, int] = {}
-    if maxcores is not None:
-        updates["max_cores"] = maxcores
-    if maxgpus is not None:
-        updates["max_gpus"] = maxgpus
-    if updates:
-        cfg = cfg.with_overrides(**updates)
-    return cfg
+    return load_config(config_path).with_budgets(max_cores=maxcores, max_gpus=maxgpus)
 
 
 def _dispatch(
@@ -194,7 +186,7 @@ def _dispatch(
 
         return execute(config, Action(action_name), target=target)
     except ChemRefineError as e:
-        logger.error("%s: %s", type(e).__name__, e)
+        logger.error("%s", refusal_text(e))
         raise typer.Exit(code=e.exit_code) from e
 
 
@@ -205,7 +197,7 @@ def _dispatch(
 
 ConfigArg = Annotated[Path, typer.Argument(..., exists=True, dir_okay=False, readable=True)]
 # No ``min=`` on either budget: the floor is the config model's (``max_cores: ge=1``,
-# ``max_gpus: ge=0``) and ``Config.with_overrides`` applies it to an override, so a ``0``
+# ``max_gpus: ge=0``) and ``Config.with_budgets`` applies it to an override, so a ``0``
 # here is the same exit-2 ``ConfigError`` a ``0`` in the YAML is — one rule, one wording.
 MaxCoresOpt = Annotated[
     int | None,
@@ -413,10 +405,10 @@ def agent(
             provider=provider,
             model=model,
             base_url=base_url,
-            config_path=str(config_path) if config_path is not None else None,
+            config_path=str(config_path.absolute()) if config_path is not None else None,
         )
     except ChemRefineError as e:
-        logger.error("%s: %s", type(e).__name__, e)
+        logger.error("%s", refusal_text(e))
         raise typer.Exit(code=e.exit_code) from e
 
 
@@ -456,7 +448,11 @@ def gui(
         logger.error("the GUI needs flask/waitress: pip install 'chemrefine[gui]' (%s)", e)
         raise typer.Exit(code=1) from e
     try:
-        launch(config_path, port=port, open_browser=not no_browser)
+        launch(
+            config_path.absolute() if config_path is not None else None,
+            port=port,
+            open_browser=not no_browser,
+        )
     except OSError as e:
         # The one OSError a local bind realistically raises: --port names a taken port.
         # (The default path falls back to a kernel-assigned port on its own, so an
@@ -563,7 +559,7 @@ def scaffold(
             state = "wrote" if plan.path in written else "kept"
             typer.echo(f"{state} {plan.path}")
     except ChemRefineError as e:
-        logger.error("%s: %s", type(e).__name__, e)
+        logger.error("%s", refusal_text(e))
         raise typer.Exit(code=e.exit_code) from e
 
 
@@ -596,7 +592,7 @@ def engines(
 
 backends_app = typer.Typer(
     no_args_is_help=True,
-    help="Manage per-backend environments (conflicting MLIP stacks, one env each).",
+    help="Manage per-backend environments (one managed env per backend extra).",
 )
 app.add_typer(backends_app, name="backends")
 
@@ -604,7 +600,10 @@ app.add_typer(backends_app, name="backends")
 @backends_app.command("install")
 def backends_install(
     extras: Annotated[
-        list[str], typer.Argument(help="Backend extra(s), e.g. mlip-mace mlip-fairchem pyscf.")
+        list[str],
+        typer.Argument(
+            help="Backend extra(s) to provision — `chemrefine backends list` names them."
+        ),
     ],
     python: Annotated[
         str | None,
@@ -667,7 +666,9 @@ def backends_list() -> None:
 
 @backends_app.command("path")
 def backends_path(
-    extra: Annotated[str, typer.Argument(help="Backend extra, e.g. mlip-fairchem.")],
+    extra: Annotated[
+        str, typer.Argument(help="Backend extra — `chemrefine backends list` names them.")
+    ],
 ) -> None:
     """Print the managed env's python for one backend (exit 1 if not provisioned)."""
     from chemrefine.engines import backend_env_python
@@ -688,8 +689,8 @@ SUBCOMMANDS: frozenset[str] = frozenset(get_group(app).commands)
 The vocabulary :func:`chemrefine.cli_legacy.translate_argv` passes through untouched:
 a first positional outside it is read as a v1.3.1 ``CONFIG`` and rewritten to
 ``chemrefine run <name>``. Read off the built Click group once every command above is
-registered, so a new command joins the translator by existing — a hand-kept copy once
-lacked ``mcp``, and ``chemrefine mcp`` became ``run mcp`` ("File 'mcp' does not exist").
+registered, so a new command joins the translator by existing — a hand-kept copy would
+miss the next new command, and ``chemrefine <it>`` would be rewritten to ``run <it>``.
 """
 
 

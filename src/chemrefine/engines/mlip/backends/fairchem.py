@@ -11,15 +11,21 @@ a hardcoded ``omol``.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import json
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, ClassVar
 
 import numpy as np
 
 from chemrefine.engines.mlip.registry import CalculatorSpec, MlipLibrary
-from chemrefine.engines.mlip.train.base import DatasetFiles, TrainerBase, TrainingPlan
-from chemrefine.quantities import HARTREE_TO_EV
+from chemrefine.engines.mlip.train.base import (
+    DatasetFiles,
+    TrainerBase,
+    TrainingPlan,
+    write_labelled_db,
+)
+from chemrefine.io import tree_write
 from chemrefine.state import Structure
 
 _METADATA_NAME = "metadata.npz"
@@ -53,7 +59,14 @@ them by accident — a trainer added later reuses exactly these keys rather than
 
 #: Default checkpoint when ``model_name`` is unset — UMA-1.2, the latest small UMA
 #: model (fastest while still SOTA on most benchmarks); ships with ``fairchem-core>=2.18``.
+#: The one a run loads and a fine-tune starts from: FAIRChem's fine-tuning entry point
+#: always initialises from a released checkpoint.
 _DEFAULT_MODEL = "uma-s-1p2"
+
+_NAME_LOOKUP = "fairchem.core.calculate.pretrained_mlip.pretrained_checkpoint_path_from_name"
+"""FAIRChem's door from a release name to its checkpoint file, which a fine-tuning config's
+``starting_checkpoint`` names as its ``_target_``. It resolves a registry name and raises
+``KeyError`` for anything else, a checkpoint path included."""
 
 
 def _write_ase_db(
@@ -61,9 +74,10 @@ def _write_ase_db(
 ) -> Path:
     """Write one split as an ASE database plus its ``metadata.npz``; return the database.
 
-    Labels go on a :class:`~ase.calculators.singlepoint.SinglePointCalculator` because that is
-    where ``AseDBDataset`` reads them from — unlike MACE's extxyz, there are no named info or
-    array keys to match. Energies convert Hartree → eV; forces are already eV/Å.
+    The rows are :func:`~chemrefine.engines.mlip.train.base.write_labelled_db`'s: labels ride
+    on the :class:`~ase.calculators.singlepoint.SinglePointCalculator` that
+    :func:`~chemrefine.engines.mlip.train.base.labelled_atoms` attaches, because that is
+    where ``AseDBDataset`` reads them from — there are no named info or array keys to match.
 
     ``charge`` and ``spin`` (the multiplicity) ride in each row's ``data=`` mapping, which is
     the one channel ``AseDBDataset`` copies back into ``atoms.info`` — a plain ``db.write``
@@ -76,27 +90,13 @@ def _write_ase_db(
     ``np.issubdtype(dtype, np.integer)`` and a float column fails there rather than anywhere
     informative.
     """
-    from ase.calculators.singlepoint import SinglePointCalculator
-    from ase.db import connect
-
-    directory.mkdir(parents=True, exist_ok=True)
-    path = directory / f"{name}.db"
-    path.unlink(missing_ok=True)  # `connect` appends, and a re-run must not stack duplicates
-    with connect(str(path)) as db:
-        for struct in structures:
-            atoms = struct.atoms.copy()
-            assert struct.energy_hartree is not None  # noqa: S101 - split_structures rejected these
-            assert struct.forces_ev_per_a is not None  # noqa: S101
-            atoms.calc = SinglePointCalculator(
-                atoms,
-                energy=struct.energy_hartree * HARTREE_TO_EV,
-                forces=np.asarray(struct.forces_ev_per_a, dtype=float),
-            )
-            db.write(atoms, data={"charge": charge, "spin": spin})
-    np.savez(
-        directory / _METADATA_NAME,
-        natoms=np.array([len(s.atoms) for s in structures], dtype=np.int64),
+    path = write_labelled_db(
+        directory / f"{name}.db", structures, data={"charge": charge, "spin": spin}
     )
+    natoms = np.array([len(s.atoms) for s in structures], dtype=np.int64)
+    metadata = directory / _METADATA_NAME
+    with tree_write(metadata):
+        np.savez(metadata, natoms=natoms)
     return path
 
 
@@ -113,19 +113,27 @@ def _build_fairchem(spec: CalculatorSpec) -> Any:
     most of the point of being able to train one. The unset-``model_name`` default —
     ``uma-s-1p2`` — lives here, with the library that owns the name, not on the shared
     options model where every other library's steps would inherit it too.
+
+    Both loaders take ``InferenceSettings()``, the dataclass's own defaults, which are the
+    same at every release from the floor: the model uncompiled, and its experts unmerged.
+    FAIRChem's ``"default"`` preset compiles on the first prediction from 2.22 on, a cost
+    each process pays once (25 to 72 s of a UMA single point on CPU), while every calculator
+    ChemRefine builds serves one job in one process. Unmerged, one predictor serves any
+    composition, charge and spin, as an ExtOpt server's does.
     """
     from fairchem.core import FAIRChemCalculator, pretrained_mlip
+    from fairchem.core.units.mlip_unit import InferenceSettings, load_predict_unit
 
+    settings = InferenceSettings()
     if spec.weights is not None:
-        # Imported in the branch that uses it, not beside the others: the two loaders live in
-        # different submodules, and a caller running a *named* release should not need the
-        # one it will not call to be importable.
-        from fairchem.core.units.mlip_unit import load_predict_unit
-
-        predictor = load_predict_unit(str(spec.weights), device=spec.device)
+        predictor = load_predict_unit(
+            str(spec.weights), inference_settings=settings, device=spec.device
+        )
     else:
         predictor = pretrained_mlip.get_predict_unit(
-            model_name=spec.model_name or _DEFAULT_MODEL, device=spec.device
+            model_name=spec.model_name or _DEFAULT_MODEL,
+            inference_settings=settings,
+            device=spec.device,
         )
     return FAIRChemCalculator(predictor, task_name=spec.task_name)
 
@@ -166,6 +174,7 @@ class FairchemTrainer(TrainerBase):
     """
 
     label = "FAIRChem"
+    default_foundation = _DEFAULT_MODEL
     needs_validation = True
     validation_reason = "its runner takes a train *and* an eval dataloader, with no train-only mode"
     charge_spin_aware = True
@@ -188,6 +197,14 @@ class FairchemTrainer(TrainerBase):
     device falls to FAIRChem's own default and torch seeds diverge from the ``seed`` the
     step's cache fingerprint records."""
 
+    start_placeholders: ClassVar[Mapping[str, frozenset[str]]] = {
+        "weights_path": frozenset({"STARTING_CHECKPOINT"}),
+        "foundation": frozenset({"STARTING_CHECKPOINT", "FOUNDATION_MODEL"}),
+    }
+    """``$STARTING_CHECKPOINT`` carries either start; ``$FOUNDATION_MODEL`` is a release name
+    for FAIRChem's name lookup, so it carries a release and never a checkpoint path
+    (:meth:`placeholders`)."""
+
     output_globs: ClassVar[tuple[str, ...]] = ("*.pt", "*.yaml", "*.log")
     output_dirs: ClassVar[tuple[str, ...]] = ()
     """Nothing is copied back, and nothing can be: the model must not go through the scratch.
@@ -196,10 +213,11 @@ class FairchemTrainer(TrainerBase):
     required placeholder — so FAIRChem writes its checkpoints straight into the run directory
     as it goes, and a long training's logs are readable while it runs.
 
-    The copy-back cannot serve as a fallback for this the way MACE's ``output_dirs`` does. Its
-    file half is non-recursive and FAIRChem's product is three directories down; its directory
-    half copies ``$WORK_DIR/<name>``, and the name would have to be FAIRChem's ``timestamp_id``
-    — a value chosen per run, which a ``ClassVar`` read without a context cannot know. So a
+    The copy-back cannot serve as a fallback for this the way a fixed-name ``output_dirs``
+    entry can. Its file half is non-recursive and FAIRChem's product is three directories
+    down; its directory half copies ``$WORK_DIR/<name>``, and the name would have to be
+    FAIRChem's ``timestamp_id`` — a value chosen per run, which a ``ClassVar`` read without a
+    context cannot know. So a
     template that leaves ``run_dir`` at its default trains into the scratch and loses the
     model, and the honest thing is to say so rather than to declare a net that does not catch
     it."""
@@ -241,6 +259,12 @@ class FairchemTrainer(TrainerBase):
         ``$RANKS_PER_NODE`` exists because ``$NGPUS`` cannot serve FAIRChem's
         ``scheduler.ranks_per_node``: a CPU step demands zero GPUs, and zero *ranks* is a run
         with no workers. The distributed width is ``gpus`` on a GPU step and one otherwise.
+
+        The start comes in two shapes, because FAIRChem reads a release and a checkpoint
+        through different doors. ``$STARTING_CHECKPOINT`` is the whole value of
+        ``starting_checkpoint``: the name lookup (:data:`_NAME_LOOKUP`) for a release, the
+        checkpoint itself for ``model_path``. ``$FOUNDATION_MODEL`` is the release name alone,
+        the lookup's ``model_name``, so it carries a release start and never a path.
         """
         return {
             "TRAIN_SET": str(data.train),
@@ -251,6 +275,12 @@ class FairchemTrainer(TrainerBase):
             "TEST_METADATA": str(data.test.parent / _METADATA_NAME) if data.test else "",
             "DEVICE": plan.device.upper(),
             "RANKS_PER_NODE": str(max(1, plan.gpus)),
+            "FOUNDATION_MODEL": plan.foundation or "",
+            "STARTING_CHECKPOINT": (
+                json.dumps(str(plan.weights))
+                if plan.weights is not None
+                else f"{{_target_: {_NAME_LOOKUP}, model_name: {json.dumps(plan.foundation)}}}"
+            ),
         }
 
     def command(self, plan: TrainingPlan, config: Path) -> str:
@@ -265,9 +295,7 @@ class FairchemTrainer(TrainerBase):
         Hydra version — a dependency the generated command has no reason to take on.
 
         The basename is bare rather than quoted, for the reason
-        :meth:`~chemrefine.engines.mlip.backends.mace.MaceTrainer.command` spells out: under
-        ``slurm_array: true`` it is a ``$INP_NAME`` sentinel the array script expands, and
-        single quotes would stop it expanding.
+        :meth:`~chemrefine.engines.mlip.train.base.TrainerBase.command` states.
         """
         return f"{self.console_script(plan, 'fairchem')} -c {config.name}"
 

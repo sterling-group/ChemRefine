@@ -13,14 +13,15 @@ still has to be authored by hand — no saving, and a worse page. What the code 
 is the set of codes, which is exactly what went stale (``RunLockError``'s ``10`` was
 missing from two pages until ``4390ebf``), so that is what is checked here.
 
-``docs/`` ships in the repository but not in the sdist, so every test skips rather than
-fails when the directory is absent — the same rule as ``test_docs_drift``.
+``docs/`` ships wherever this suite does, so a missing page fails these tests rather than
+skipping them — the packaging regression ``test_docs_xrefs`` names.
 """
 
 from __future__ import annotations
 
 import importlib.util
 import re
+import signal
 import sys
 import tomllib
 from pathlib import Path
@@ -28,7 +29,7 @@ from typing import Any
 
 import pytest
 
-from chemrefine import agent_tools
+from chemrefine import agent_tools, errors
 from chemrefine.engines import known_backend_extras
 from chemrefine.engines.api import ENGINES
 from chemrefine.engines.mlip.registry import registered_backends
@@ -38,10 +39,6 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 _HOOK = _REPO_ROOT / "docs" / "hooks" / "tables.py"
 _RUN_FAILS = _REPO_ROOT / "docs" / "running" / "when-a-run-fails.md"
 _AGENTS = _REPO_ROOT / "docs" / "workflow" / "agents.md"
-
-pytestmark = pytest.mark.skipif(
-    not _HOOK.is_file(), reason="docs/ is a repository artifact and does not ship in the sdist"
-)
 
 
 def _hook() -> Any:
@@ -160,6 +157,37 @@ def test_the_training_engine_is_advertised_exactly_where_a_trainer_exists():
     assert checked == len(mlip_extras), "some registered backend never appeared in the table"
 
 
+def _backend_cells(column: str) -> dict[str, str]:
+    """One column of the rendered backend table, keyed by each row's backend cell."""
+    header, _separator, *rows = [
+        [cell.strip() for cell in re.split(r"(?<!\\)\|", line)[1:-1]]
+        for line in _render("backends").splitlines()
+        if line.startswith("|")
+    ]
+    index = header.index(column)
+    return {row[0]: row[index] for row in rows}
+
+
+def test_the_backend_table_says_what_an_unset_model_name_trains_from():
+    """Each training backend's row names its trainer's declared start, or says scratch."""
+    from chemrefine.engines.mlip.registry import backend_spec, registered_trainers, trainer_for
+
+    cells = _backend_cells("Trains from, unset")
+    for task in registered_trainers():
+        start = trainer_for(task).default_foundation
+        cell = cells[f"`{backend_spec(task).extra}`"]
+        assert (f"`{start}`" if start else "scratch") in cell, f"{task}: {cell}"
+
+
+def test_the_backend_table_lists_each_librarys_declared_releases():
+    """Rendered from the declaration, so the docs list what the t=0 check holds a step to."""
+    cells = _backend_cells("`model_name` releases")
+    assert "`mace_off`: `small`, `medium`, `large`" in cells["`mlip-mace`"]
+    assert "`mace_omol`: `extra_large`" in cells["`mlip-mace`"]
+    assert cells["`mlip-orb`"] == "not declared"
+    assert cells["`pyscf`"] == "—"
+
+
 def test_an_unknown_directive_is_a_build_failure_not_a_silent_comment():
     """A typo must not render as an HTML comment nobody sees."""
     with pytest.raises(ValueError, match="unknown directive"):
@@ -172,24 +200,31 @@ def test_a_directive_inside_prose_is_left_alone():
     assert _hook().on_page_markdown(prose) == prose
 
 
-@pytest.mark.skipif(not _RUN_FAILS.is_file(), reason="docs/ does not ship in the sdist")
 def test_every_exit_code_is_documented():
-    """The hand-written table's one machine-checkable claim: that it covers every code.
+    """The hand-written tables' one machine-checkable claim: that each covers every code.
 
     Not generated — see this module's docstring. ``0`` is documented too and belongs to no
-    exception, so the check runs one way: every code the package can exit with must appear.
+    exception, so the check runs one way: every code the package can exit with must appear,
+    in the page's table and in the one :mod:`chemrefine.errors` carries for the API page.
+    A run stopped by ``Ctrl-C`` or SIGTERM unwinds and exits with the shell's code for the
+    signal; those two belong to no exception either, and the page's table names them.
     """
     text = _RUN_FAILS.read_text(encoding="utf-8")
-    missing = sorted(
-        c for c in set(EXIT_CODES.values()) if not re.search(rf"^\| `{c}` \|", text, re.MULTILINE)
-    )
+    codes = sorted(set(EXIT_CODES.values()))
+    signals = [128 + signal.SIGINT, 128 + signal.SIGTERM]
+    missing = [c for c in (*codes, *signals) if not re.search(rf"^\| `{c}` \|", text, re.MULTILINE)]
     assert not missing, (
-        f"exit code(s) {missing} are raised by chemrefine.errors but have no row in "
-        f"{_RUN_FAILS.name}"
+        f"exit code(s) {missing} are raised by chemrefine.errors, or left by a signal the run "
+        f"unwinds on, but have no row in {_RUN_FAILS.name}"
+    )
+    api_table = errors.__doc__ or ""
+    unlisted = [c for c in codes if not re.search(rf"^``{c}``\s", api_table, re.MULTILINE)]
+    assert not unlisted, (
+        f"exit code(s) {unlisted} have no row in the table chemrefine.errors' docstring "
+        f"carries, which is the one the Errors API page shows"
     )
 
 
-@pytest.mark.skipif(not _AGENTS.is_file(), reason="docs/ does not ship in the sdist")
 def test_the_confirmation_gate_names_every_mutating_tool_and_no_others():
     """Guarded, not generated — the roster is a clause inside a sentence that teaches.
 

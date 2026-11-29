@@ -31,6 +31,7 @@ def _ctx(tmp_path: Path, template_body: str, *, step: int = 1) -> StepContext:
         step_dir=tmp_path / "outputs" / f"step{step}",
         template_dir=template_dir,
         template=template_dir / f"step{step}.inp",
+        operation=step_cfg.operation,
         scratch_dir=tmp_path / "scratch",
         prev_state=PipelineState(structures=(seed,)),
         charge=0,
@@ -64,6 +65,12 @@ def test_nms_input_info_plain_opt_freq(tmp_path: Path):
 def test_nms_input_info_optts_is_transition_state(tmp_path: Path):
     info = get_engine("orca").nms_input_info(_ctx(tmp_path, "! B3LYP def2-SVP OptTS Freq\n"))
     assert info.is_transition_state is True
+    assert info.computes_frequencies is True
+
+
+def test_nms_input_info_reads_a_freq_block(tmp_path: Path):
+    template = "! B3LYP def2-SVP Opt\n%freq NumFreq true end\n"
+    info = get_engine("orca").nms_input_info(_ctx(tmp_path, template))
     assert info.computes_frequencies is True
 
 

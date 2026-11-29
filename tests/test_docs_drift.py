@@ -41,14 +41,9 @@ _CONFIG_PAGE = _DOCS / "workflow" / "configuration.md"
 _ENGINE_PAGES = _DOCS / "engines"
 _ENGINES_PAGE = _ENGINE_PAGES / "index.md"
 
-# A guard on the repository's prose, not on the package: the sdist ships the suite so a
-# distro packager can run it, but `docs/` (14 MB of site assets) deliberately does not
-# ship — so with no page to check, the guard has nothing to say. In the repo the file
-# always exists and the guard always runs.
-pytestmark = pytest.mark.skipif(
-    not _CONFIG_PAGE.is_file(),
-    reason="docs/ is a repository artifact and does not ship in the sdist",
-)
+# `docs/` ships wherever this suite does — the repository, the sdist (pyproject's include
+# list) and the mutation gate's scratch copy — so a missing page fails these tests rather
+# than standing them down: its absence is the packaging regression `test_docs_xrefs` names.
 
 
 class _Documented(NamedTuple):
@@ -164,9 +159,10 @@ _STATED_RULES: dict[tuple[str, str], str] = {
     ("StepConfig", "slurm_template"): "chemrefine.slurm.dispatch.header_name_for_step",
     ("StepConfig", "charge"): "chemrefine.config.StepConfig.effective_charge",
     ("StepConfig", "multiplicity"): "chemrefine.config.StepConfig.effective_multiplicity",
-    ("NmsOptions", "target"): "chemrefine.nms._resolved_options",
+    ("NmsOptions", "target"): "chemrefine.nms.resolved_options",
     ("options[mlip-train]", "task_name"): f"{_TRAIN}.check_step",
     ("options[mlip-train]", "device"): f"{_TRAIN}.check_step",
+    ("options[mlip-train]", "model_name"): f"{_TRAIN}._foundation",
     ("options[mlip-train]", "cores"): f"{_TRAIN}.pal",
     ("options[mlip-train]", "extra"): (
         "chemrefine.engines.mlip.options.MlipTrainOptions._no_template_knobs"
@@ -396,5 +392,79 @@ def test_no_docstring_counts_something_the_tree_can_grow() -> None:
                 offenders.append(f"{path.relative_to(_SRC.parent.parent)}:{number}: {phrase!r}")
     assert offenders == [], (
         "prose counts something the tree can grow; state the invariant instead:\n  "
+        + "\n  ".join(offenders)
+    )
+
+
+# ---------------------------------------------------------------------------
+# Prose attached to nothing
+# ---------------------------------------------------------------------------
+
+
+def _orphaned_strings(tree: ast.AST) -> Iterator[int]:
+    """Line numbers of the bare strings in ``tree`` that document nothing.
+
+    A bare string documents what it sits against: the body it opens (a module, class or
+    function docstring) or the assignment just above it (an attribute docstring, which
+    every reader and griffe take as that name's). Anywhere else it is attached to nothing,
+    and reads as part of whatever precedes it.
+    """
+    for node in ast.walk(tree):
+        for field in ("body", "orelse", "finalbody"):
+            body = getattr(node, field, None)
+            if not isinstance(body, list):
+                continue
+            for index, statement in enumerate(body):
+                if not (
+                    isinstance(statement, ast.Expr)
+                    and isinstance(statement.value, ast.Constant)
+                    and isinstance(statement.value.value, str)
+                ):
+                    continue
+                opens = (
+                    index == 0
+                    and field == "body"
+                    and isinstance(
+                        node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+                    )
+                )
+                follows = index > 0 and isinstance(body[index - 1], (ast.Assign, ast.AnnAssign))
+                if not (opens or follows):
+                    yield statement.lineno
+
+
+@pytest.mark.parametrize(
+    ("source", "orphans"),
+    [
+        ('A = 1\nB = 2\n"""b"""\n"""a"""\n', [4]),
+        ('x = 0\nx += 1\n"""after an augmented assignment"""\n', [3]),
+        ('"""module"""\nA: int = 1\n"""attribute"""\n', []),
+        ('class C:\n    """class"""\n    a = 1\n    """attribute"""\n', []),
+        ('def f():\n    """function"""\n    x = 1\n    """after an assignment"""\n', []),
+    ],
+    ids=["docstring-pushed-off-its-name", "augmented", "module", "class", "function"],
+)
+def test_the_orphan_walker_finds_what_it_is_for(source: str, orphans: list[int]) -> None:
+    """The guard below passes on a clean tree, so its detector needs a tree that is not."""
+    assert list(_orphaned_strings(ast.parse(source))) == orphans
+
+
+def test_every_docstring_is_attached_to_what_it_documents() -> None:
+    """No docstring in the package floats free of the name it describes.
+
+    ``SERVER_TOKEN_FILENAME``'s security rationale — why the token file is ``0600`` and
+    what makes ``/calculate`` the owning run's alone — sat under ``SERVER_LOADING_FILENAME``
+    after a constant was inserted between the name and its docstring: the token had no
+    documentation, and the loading marker seemed to have two paragraphs about secrets.
+    ``interrogate`` checks that functions and classes carry docstrings, not that an
+    attribute's is still its own, so nothing saw it.
+    """
+    offenders = [
+        f"{path.relative_to(_SRC.parent.parent)}:{line}"
+        for path in sorted(_SRC.rglob("*.py"))
+        for line in _orphaned_strings(ast.parse(path.read_text(encoding="utf-8")))
+    ]
+    assert offenders == [], (
+        "a bare string documents nothing here; put it under the name it describes:\n  "
         + "\n  ".join(offenders)
     )

@@ -696,6 +696,7 @@ def solve_explicit_samples(
 @ALGORITHMS.register(
     "sqd",
     SQDOptions,
+    check_selection=validate_subspace_options,
     execution="native",
     requires=frozenset({"sampler"}),
     backend_requirement=BackendRequirement(
@@ -794,6 +795,7 @@ def build_sqd(*, options: SQDOptions, request: NativeSolveRequest) -> NativeOutc
 @ALGORITHMS.register(
     "sqdrift",
     SqDRIFTOptions,
+    check_selection=validate_subspace_options,
     execution="native",
     requires=frozenset({"sampler"}),
     backend_requirement=BackendRequirement(

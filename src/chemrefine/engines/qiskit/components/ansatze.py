@@ -2,15 +2,23 @@
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
+from collections.abc import Callable
 from functools import partial
+from typing import TYPE_CHECKING, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
 from chemrefine.engines.qiskit.components.initial_states import reference_occupations
 from chemrefine.engines.qiskit.context import AnsatzArtifacts, ElectronicStructureContext
 from chemrefine.engines.qiskit.operators import Excitation, ucc_pool_metadata
-from chemrefine.engines.qiskit.registry import ANSATZE
+from chemrefine.engines.qiskit.registry import ANSATZE, SelectionCheck
 from chemrefine.errors import ConfigError
+
+if TYPE_CHECKING:
+    from qiskit import QuantumCircuit
+
+    from chemrefine.engines.qiskit.options import QiskitOptions
 
 
 class UCCSDOptions(BaseModel):
@@ -241,3 +249,184 @@ def build_efficient_su2(
     nested = QuantumCircuit(context.num_qubits)
     nested.append(flat.to_gate(), range(context.num_qubits))
     return AnsatzArtifacts(circuit=nested)
+
+
+class UCCRanksOptions(UCCSDOptions):
+    """Choose excitation ranks explicitly, such as singles, doubles or triples."""
+
+    ranks: tuple[StrictInt, ...] = Field(default=(1, 2), min_length=1)
+
+    @field_validator("ranks")
+    @classmethod
+    def _distinct_positive_ranks(cls, value: tuple[int, ...]) -> tuple[int, ...]:
+        """Keep rank ordering explicit and reject duplicates or nonpositive ranks."""
+        if any(rank < 1 for rank in value) or len(set(value)) != len(value):
+            raise ValueError("excitation ranks must be distinct positive integers")
+        return value
+
+
+@ANSATZE.register(
+    "ucc_ranks", UCCRanksOptions, capabilities=frozenset({"circuit", "operator_pool"})
+)
+def build_ucc_ranks(
+    *, options: UCCRanksOptions, context: ElectronicStructureContext, initial_state: object
+) -> AnsatzArtifacts:
+    """Build Nature UCC from requested ranks around the actual reference determinant."""
+    if any(rank > context.num_spatial_orbitals for rank in options.ranks):
+        raise ConfigError("qiskit excitation rank cannot exceed the spatial-orbital count")
+    from qiskit_nature.second_q.circuit.library import UCC
+
+    circuit = UCC(
+        num_spatial_orbitals=context.num_spatial_orbitals,
+        num_particles=context.num_particles,
+        excitations=partial(
+            reference_excitations,
+            ranks=options.ranks,
+            permutation=reference_excitation_permutation(context, initial_state),
+            generalized=options.generalized,
+            preserve_spin=options.preserve_spin,
+        ),
+        qubit_mapper=context.mapper,
+        reps=options.reps,
+        initial_state=initial_state,
+        generalized=options.generalized,
+        preserve_spin=options.preserve_spin,
+        include_imaginary=options.include_imaginary,
+    )
+    pool = tuple(circuit.operators)
+    if not pool:
+        raise ConfigError("qiskit requested UCC ranks produce an empty excitation pool")
+    return AnsatzArtifacts(
+        circuit=circuit,
+        operator_pool=pool,
+        pool_metadata=ucc_pool_metadata(circuit, include_imaginary=options.include_imaginary),
+    )
+
+
+class FixedCircuitAnsatz(BaseModel, ABC):
+    """A fixed-circuit ansatz declares its options and builds its parameterized layers.
+
+    Register a subclass once under its YAML name. The worker composes the selected
+    reference before the layers, and preflight reads the same class's option schema.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    @abstractmethod
+    def layers(self, context: ElectronicStructureContext) -> QuantumCircuit:
+        """Construct layers on the mapped register without preparing the reference."""
+
+    @classmethod
+    def register(
+        cls, name: str, *, check_selection: SelectionCheck | None = None
+    ) -> Callable[..., AnsatzArtifacts]:
+        """Publish a circuit to VQE, option validation and engine discovery."""
+
+        build = partial(_build_fixed_circuit, name)
+        ANSATZE.register(
+            name, cls, capabilities=frozenset({"circuit"}), check_selection=check_selection
+        )(build)
+        return build
+
+
+def _build_fixed_circuit(
+    name: str,
+    *,
+    options: FixedCircuitAnsatz,
+    context: ElectronicStructureContext,
+    initial_state: QuantumCircuit | None,
+) -> AnsatzArtifacts:
+    """Prepend the selected reference to this ansatz's layers."""
+    from qiskit import QuantumCircuit
+
+    layers = options.layers(context)
+    if layers.num_qubits != context.num_qubits:
+        raise ConfigError(
+            f"qiskit ansatz {name!r} built {layers.num_qubits} qubits "
+            f"for a {context.num_qubits}-qubit mapped Hamiltonian"
+        )
+    circuit = QuantumCircuit(context.num_qubits)
+    if initial_state is not None:
+        circuit.compose(initial_state, inplace=True)
+    circuit.compose(layers, inplace=True)
+    return AnsatzArtifacts(circuit=circuit)
+
+
+Entanglement = Literal["full", "linear", "reverse_linear", "circular"]
+
+
+class RealAmplitudesOptions(FixedCircuitAnsatz):
+    """RY/CX layers; these generally conserve neither electron number nor spin."""
+
+    reps: int = Field(2, ge=1, strict=True)
+    entanglement: Entanglement = "reverse_linear"
+    skip_final_rotation_layer: bool = False
+
+    def layers(self, context: ElectronicStructureContext) -> QuantumCircuit:
+        """Build the parameterized RY/CX layers on the mapped register."""
+        from qiskit.circuit.library import real_amplitudes
+
+        return real_amplitudes(context.num_qubits, **self.model_dump())
+
+
+build_real_amplitudes = RealAmplitudesOptions.register("real_amplitudes")
+
+
+class ExcitationPreservingOptions(FixedCircuitAnsatz):
+    """Number-conserving layers for Jordan-Wigner occupation qubits.
+
+    Separate spin blocks preserve alpha/beta populations by default, with one
+    controlled phase between matching alpha/beta orbitals after each layer to
+    correlate the spins. Disabling ``preserve_spin`` uses a single block, allowing
+    spin transfer while preserving electron number. Neither mode guarantees S².
+    """
+
+    reps: int = Field(2, ge=1, strict=True)
+    mode: Literal["iswap", "fsim"] = "iswap"
+    entanglement: Entanglement = "linear"
+    preserve_spin: bool = True
+    skip_final_rotation_layer: bool = False
+
+    @staticmethod
+    def check_mapping(selection: QiskitOptions) -> None:
+        """Only occupation qubits preserve electron counts under exchange layers."""
+        if selection.mapper.name != "jordan_wigner":
+            raise ConfigError(
+                "qiskit excitation_preserving requires unreduced Jordan-Wigner mapping"
+            )
+
+    def layers(self, context: ElectronicStructureContext) -> QuantumCircuit:
+        """Build spin-resolved or total-number-conserving layers on occupation qubits."""
+        from qiskit import QuantumCircuit
+        from qiskit.circuit import Parameter
+        from qiskit.circuit.library import excitation_preserving
+        from qiskit_nature.second_q.mappers import JordanWignerMapper
+
+        if not isinstance(context.mapper, JordanWignerMapper) or context.num_qubits != (
+            2 * context.num_spatial_orbitals
+        ):
+            raise ConfigError(
+                "qiskit excitation_preserving requires unreduced Jordan-Wigner mapping"
+            )
+        circuit = QuantumCircuit(context.num_qubits)
+        width = context.num_spatial_orbitals if self.preserve_spin else context.num_qubits
+        for repetition in range(self.reps):
+            for offset in range(0, context.num_qubits, width):
+                layer = excitation_preserving(
+                    width,
+                    mode=self.mode,
+                    entanglement=self.entanglement,
+                    reps=1,
+                    skip_final_rotation_layer=self.skip_final_rotation_layer,
+                    parameter_prefix=f"theta_{repetition}_{offset}",
+                )
+                circuit.compose(layer, qubits=range(offset, offset + width), inplace=True)
+            if self.preserve_spin:
+                for orbital in range(width):
+                    circuit.cp(Parameter(f"phi_{repetition}_{orbital}"), orbital, orbital + width)
+        return circuit
+
+
+build_excitation_preserving = ExcitationPreservingOptions.register(
+    "excitation_preserving", check_selection=ExcitationPreservingOptions.check_mapping
+)

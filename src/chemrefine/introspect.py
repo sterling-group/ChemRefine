@@ -14,7 +14,7 @@ via ``isinstance`` (:class:`~chemrefine.engines.api.TemplateDriven`,
 :class:`~chemrefine.engines.api.OptionsDeclaring`, …), never a parallel table — so a
 drop-in engine package is described the moment it registers. An engine that declares no
 options model is reported with ``options_schema: None`` rather than a schema it does not
-honour: ORCA's knobs live in its step template, and inventing a form for it would
+honour: an engine configured through its template alone gets no invented form, which would
 advertise fields the engine never reads.
 """
 
@@ -31,12 +31,14 @@ from chemrefine.engines.api import (
     CalculationEngine,
     ComponentCatalogDeclaring,
     ComponentCategory,
+    ExecutablesDeclaring,
     NmsCapableEngine,
     OperationsDeclaring,
     OptionsDeclaring,
     PreflightChecking,
     ProvisionableEngine,
     StreamingSubmit,
+    TemplateChecking,
     TemplateDriven,
     get_engine,
 )
@@ -77,9 +79,19 @@ class EngineDescriptor:
     :class:`~chemrefine.engines.api.OperationsDeclaring`); the GUI's dropdown offers
     exactly this."""
     preflight_refuses: str | None
-    """What the engine's preflight refuses before a run starts, in its own words (see
-    :class:`~chemrefine.engines.api.PreflightChecking`); ``None`` for an engine without
-    the hook."""
+    """What the engine refuses before a run starts, in its own words (see
+    :class:`~chemrefine.engines.api.PreflightChecking` and
+    :class:`~chemrefine.engines.api.TemplateChecking`); ``None`` for an engine with neither
+    hook."""
+    executable_keys: tuple[str, ...]
+    """The ``executables:`` keys this engine reads (see
+    :class:`~chemrefine.engines.api.ExecutablesDeclaring`) — empty for an engine that runs no
+    external program; the GUI's executables row offers exactly these."""
+    frequency_request: str | None
+    """How the engine's input asks for the frequencies normal-mode sampling needs, as the
+    refusal of an ``nms: true`` step without them quotes it (see
+    :class:`~chemrefine.engines.api.NmsCapableEngine`); ``None`` for an engine that cannot
+    sample."""
     component_catalog: dict[str, ComponentCategory] | None = None
     """Registered nested component choices, or ``None`` when the engine declares none."""
 
@@ -120,7 +132,15 @@ def _describe(name: str, engine: CalculationEngine) -> EngineDescriptor:
             tuple(sorted(engine.operations)) if isinstance(engine, OperationsDeclaring) else ()
         ),
         preflight_refuses=(
-            engine.preflight_refuses if isinstance(engine, PreflightChecking) else None
+            engine.preflight_refuses
+            if isinstance(engine, (PreflightChecking, TemplateChecking))
+            else None
+        ),
+        executable_keys=(
+            engine.executable_keys if isinstance(engine, ExecutablesDeclaring) else ()
+        ),
+        frequency_request=(
+            engine.frequency_request if isinstance(engine, NmsCapableEngine) else None
         ),
         component_catalog=(
             engine.component_catalog() if isinstance(engine, ComponentCatalogDeclaring) else None
@@ -148,7 +168,8 @@ def schema_document() -> dict[str, Any]:
     every engine's model), one :class:`EngineDescriptor` per registered engine, and the
     ``operation:`` vocabulary. That last one is deliberately *not* in the config schema
     — the model keeps the field a free string because engines interpret it themselves
-    (ORCA even infers it from the template) — so the top-level list is the **union of
+    (an :class:`~chemrefine.engines.api.OperationInferring` one reads it off its input) —
+    so the top-level list is the **union of
     every engine's declared vocabulary**, kept for flat-list consumers; the per-engine
     truth is each descriptor's ``operations``, which is what the GUI's dropdown reads. The
     sixth is the recovery-action vocabulary (:func:`chemrefine.recovery.describe_actions`)

@@ -44,8 +44,12 @@ symbols = ("H", "H")
 coordinates = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.735))
 basis = "sto-3g"
 mol = gto.M(
-    atom=list(zip(symbols, coordinates)), basis=basis,
-    unit="Angstrom", charge=0, spin=0, verbose=0,
+    atom=list(zip(symbols, coordinates)),
+    basis=basis,
+    unit="Angstrom",
+    charge=0,
+    spin=0,
+    verbose=0,
 )
 mean_field = scf.RHF(mol)
 mean_field.conv_tol = 1e-12
@@ -56,12 +60,11 @@ if not mean_field.converged:
 coefficients = mean_field.mo_coeff
 orbital_count = coefficients.shape[1]
 data = ElectronicStructureData(
-    num_alpha=mol.nelec[0], num_beta=mol.nelec[1],
+    num_alpha=mol.nelec[0],
+    num_beta=mol.nelec[1],
     num_spatial_orbitals=orbital_count,
     one_body_integrals=coefficients.conj().T @ mean_field.get_hcore() @ coefficients,
-    two_body_integrals=ao2mo.kernel(mol, coefficients, compact=False).reshape(
-        (orbital_count,) * 4
-    ),
+    two_body_integrals=ao2mo.kernel(mol, coefficients, compact=False).reshape((orbital_count,) * 4),
     two_body_order="chemist",
     nuclear_repulsion_energy=float(mol.energy_nuc()),
     orbital_energies=mean_field.mo_energy,
@@ -117,25 +120,29 @@ from chemrefine.engines.qiskit.api import (
 )
 
 checkpoint_dir = Path("checkpoints")
-options = QiskitOptions.from_raw({
-    "algorithm": "vqe",
-    "mapper": "jordan_wigner",
-    "ansatz": "uccsd",
-    "initial_state": "hartree_fock",
-    "initial_point": "zeros",
-    "estimator": {
-        "name": "statevector",
-        "options": {"default_precision": 0.0, "seed": 1234},
-    },
-    "optimizer": {
-        "name": "slsqp",
-        "options": {"maxiter": 200, "ftol": 1e-10},
-    },
-    "circuit_export": {"max_bytes": 33554432},
-})
+options = QiskitOptions.from_raw(
+    {
+        "algorithm": "vqe",
+        "mapper": "jordan_wigner",
+        "ansatz": "uccsd",
+        "initial_state": "hartree_fock",
+        "initial_point": "zeros",
+        "estimator": {
+            "name": "statevector",
+            "options": {"default_precision": 0.0, "seed": 1234},
+        },
+        "optimizer": {
+            "name": "slsqp",
+            "options": {"maxiter": 200, "ftol": 1e-10},
+        },
+        "circuit_export": {"max_bytes": 33554432},
+    }
+)
 restored_data = load_integrals(checkpoint_dir / "molecule.integrals.json")
 prepared = prepare_problem(
-    restored_data, active_space=options.active_space, freeze_core=options.freeze_core,
+    restored_data,
+    active_space=options.active_space,
+    freeze_core=options.freeze_core,
 )
 result = run_problem(prepared, options=options)
 save_circuit(checkpoint_dir / "ground-state.circuit.json", result.circuits[0])

@@ -19,9 +19,14 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 from ase import Atoms
+from ase.calculators.calculator import Calculator, CalculatorSetupError, all_changes
 
 from chemrefine.engines.mlip.calculator import MlipCalculator, build_calculator
-from chemrefine.engines.mlip.registry import backend_spec, registered_backends
+from chemrefine.engines.mlip.registry import (
+    MlipLibrary,
+    backend_spec,
+    registered_backends,
+)
 from chemrefine.errors import ConfigError
 
 
@@ -95,8 +100,8 @@ def test_a_local_checkpoint_goes_through_the_named_familys_own_loader(
 
     ``mace_off``'s ``model`` is typed ``str | Path`` and documented as "path to the model";
     only a known name or an ``https:`` URL is treated as a download. That is what lets one
-    builder serve released weights and fine-tuned ones alike — and why there is no
-    ``custom_fairchem`` to mirror the old ``custom_mace``.
+    builder serve released weights and fine-tuned ones alike, with no task key for a
+    checkpoint.
     """
     factories = _install_fake_mace(monkeypatch)
     model_file = tmp_path / "fake.model"
@@ -126,30 +131,13 @@ def test_a_checkpoint_that_is_not_there_names_the_task(tmp_path: Path, task: str
         MlipCalculator(task_name=task, model_name="x", model_path=str(missing))
 
 
-def test_the_legacy_alias_without_a_checkpoint_says_what_to_write_instead(monkeypatch):
-    """``custom_mace`` is kept for old configs, and can only mean "load this file".
-
-    Naming it with nothing to load is the one case it cannot serve, so it says which family to
-    name rather than silently picking one — the alias predates the families and has no way to
-    know which was meant.
-    """
-    _install_fake_mace(monkeypatch)
-    with pytest.raises(ConfigError, match="mace_off, mace_mp, mace_omol"):
-        MlipCalculator(task_name="custom_mace", model_name="medium")
-
-
-def test_the_legacy_alias_still_loads_a_checkpoint(monkeypatch, tmp_path: Path):
-    """A v1 config naming ``custom_mace`` + ``model_path`` keeps working unchanged."""
-    factories = _install_fake_mace(monkeypatch)
-    model_file = tmp_path / "fake.model"
-    model_file.touch()
-    MlipCalculator(task_name="custom_mace", model_path=str(model_file), device="cpu")
-    factories["mace_off"].assert_called_once_with(model=model_file, device="cpu")
-
-
 # ---------------------------------------------------------------------------
 # FAIRChem (UMA / eSEN) — task_name is the head, model_name the checkpoint
 # ---------------------------------------------------------------------------
+
+
+_SETTINGS = object()
+"""What the fake ``InferenceSettings()`` returns, so a test can see it reach a loader."""
 
 
 def _install_fake_fairchem(monkeypatch) -> tuple[MagicMock, MagicMock]:
@@ -160,21 +148,24 @@ def _install_fake_fairchem(monkeypatch) -> tuple[MagicMock, MagicMock]:
     core = _fake_module("fairchem.core", FAIRChemCalculator=fairchem_calc, pretrained_mlip=predict)
     monkeypatch.setitem(sys.modules, "fairchem", _fake_module("fairchem", core=core))
     monkeypatch.setitem(sys.modules, "fairchem.core", core)
+    _install_fake_mlip_unit(monkeypatch)
     return predict.get_predict_unit, fairchem_calc
 
 
-def _install_fake_load_predict_unit(monkeypatch) -> MagicMock:
-    """Add the *other* loader — the one that takes a path — to the fake fairchem.
+def _install_fake_mlip_unit(monkeypatch) -> tuple[MagicMock, MagicMock]:
+    """Add ``fairchem.core.units.mlip_unit``; return ``(load_predict_unit, InferenceSettings)``.
 
-    It lives in a different submodule from `get_predict_unit`, which is why the builder
-    imports it inside the branch that uses it: a caller running a named release must not need
-    this one to be importable.
+    The submodule holds the loader that takes a path and the inference settings both loaders
+    are handed. ``InferenceSettings`` is called with no arguments, the dataclass's defaults.
     """
     loader = MagicMock(return_value="PATH_PREDICTOR")
-    unit = _fake_module("fairchem.core.units.mlip_unit", load_predict_unit=loader)
+    settings = MagicMock(return_value=_SETTINGS)
+    unit = _fake_module(
+        "fairchem.core.units.mlip_unit", load_predict_unit=loader, InferenceSettings=settings
+    )
     monkeypatch.setitem(sys.modules, "fairchem.core.units", _fake_module("fairchem.core.units"))
     monkeypatch.setitem(sys.modules, "fairchem.core.units.mlip_unit", unit)
-    return loader
+    return loader, settings
 
 
 def test_build_fairchem_loads_a_local_checkpoint_through_the_path_api(monkeypatch, tmp_path):
@@ -185,13 +176,13 @@ def test_build_fairchem_loads_a_local_checkpoint_through_the_path_api(monkeypatc
     that nothing in the pipeline could then load.
     """
     _get_predict_unit, fairchem_calc = _install_fake_fairchem(monkeypatch)
-    loader = _install_fake_load_predict_unit(monkeypatch)
+    loader, _settings = _install_fake_mlip_unit(monkeypatch)
     ckpt = tmp_path / "inference_ckpt.pt"
     ckpt.touch()
 
     calc = MlipCalculator(task_name="omol", model_path=str(ckpt), device="cpu")
 
-    loader.assert_called_once_with(str(ckpt), device="cpu")
+    loader.assert_called_once_with(str(ckpt), inference_settings=_SETTINGS, device="cpu")
     _get_predict_unit.assert_not_called()
     fairchem_calc.assert_called_once_with("PATH_PREDICTOR", task_name="omol")
     assert calc.calculator == "FAIRCHEM_CALC"
@@ -201,9 +192,28 @@ def test_build_fairchem_routes_through_predictor(monkeypatch):
     """The builder loads the checkpoint then constructs a ``FAIRChemCalculator``."""
     get_predict_unit, fairchem_calc = _install_fake_fairchem(monkeypatch)
     calc = MlipCalculator(task_name="omol", model_name="uma-s-1p2", device="cuda")
-    get_predict_unit.assert_called_once_with(model_name="uma-s-1p2", device="cuda")
+    get_predict_unit.assert_called_once_with(
+        model_name="uma-s-1p2", inference_settings=_SETTINGS, device="cuda"
+    )
     fairchem_calc.assert_called_once_with("PREDICTOR", task_name="omol")
     assert calc.calculator == "FAIRCHEM_CALC"
+
+
+def test_both_fairchem_loaders_get_the_settings_defaults(monkeypatch, tmp_path: Path):
+    """``InferenceSettings()`` with no arguments: uncompiled, unmerged, at every release.
+
+    FAIRChem's named ``"default"`` preset compiles on the first prediction from 2.22 on, so a
+    loader left to its own default paid a compile in every process.
+    """
+    get_predict_unit, _calc = _install_fake_fairchem(monkeypatch)
+    loader, settings = _install_fake_mlip_unit(monkeypatch)
+    ckpt = tmp_path / "inference_ckpt.pt"
+    ckpt.touch()
+    MlipCalculator(task_name="omol", device="cpu")
+    MlipCalculator(task_name="omol", model_path=str(ckpt), device="cpu")
+    assert settings.call_args_list == [((), {}), ((), {})]
+    assert get_predict_unit.call_args.kwargs["inference_settings"] is _SETTINGS
+    assert loader.call_args.kwargs["inference_settings"] is _SETTINGS
 
 
 @pytest.mark.parametrize("head", ["omat", "odac", "oc20", "oc22", "oc25", "omc"])
@@ -218,7 +228,9 @@ def test_build_fairchem_defaults_model_name(monkeypatch):
     """An empty ``model_name`` falls back to the default UMA checkpoint."""
     get_predict_unit, _calc = _install_fake_fairchem(monkeypatch)
     MlipCalculator(task_name="omol", model_name="", device="cpu")
-    get_predict_unit.assert_called_once_with(model_name="uma-s-1p2", device="cpu")
+    get_predict_unit.assert_called_once_with(
+        model_name="uma-s-1p2", inference_settings=_SETTINGS, device="cpu"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -245,7 +257,7 @@ def _install_fake_chgnet(monkeypatch) -> tuple[MagicMock, MagicMock]:
     chgnet_cls = MagicMock()
     chgnet_cls.load = MagicMock(side_effect=_load)
     chgnet_cls.from_file = MagicMock(side_effect=_from_file)
-    calc_class = MagicMock(return_value="CHGNET_CALC")
+    calc_class = MagicMock(return_value=MagicMock(implemented_properties=["energy", "forces"]))
     model_mod = _fake_module("chgnet.model", CHGNet=chgnet_cls, CHGNetCalculator=calc_class)
     monkeypatch.setitem(sys.modules, "chgnet", _fake_module("chgnet", model=model_mod))
     monkeypatch.setitem(sys.modules, "chgnet.model", model_mod)
@@ -253,20 +265,21 @@ def _install_fake_chgnet(monkeypatch) -> tuple[MagicMock, MagicMock]:
 
 
 def test_build_chgnet_uses_the_released_default_when_nothing_is_named(monkeypatch):
+    """Unset, the release the trainer also starts from — named, so a record can say it."""
     chgnet_cls, calc_class = _install_fake_chgnet(monkeypatch)
     calc = MlipCalculator(task_name="chgnet", device="cpu")
-    chgnet_cls.load.assert_called_once_with()
+    chgnet_cls.load.assert_called_once_with(model_name="0.3.0")
     chgnet_cls.from_file.assert_not_called()
     calc_class.assert_called_once_with(model="CHGNET_MODEL", use_device="cpu")
-    assert calc.calculator == "CHGNET_CALC"
+    assert calc.calculator.inner is calc_class.return_value  # boxed: CHGNet is periodic-only
 
 
 def test_build_chgnet_passes_a_release_name_through(monkeypatch):
     """`model_name` is a CHGNet release for keyword-only `load` — the knob the old
     kwargs builder silently dropped into its catch-all, which the spec makes impossible."""
     chgnet_cls, _calc_class = _install_fake_chgnet(monkeypatch)
-    MlipCalculator(task_name="chgnet", model_name="0.3.0", device="cpu")
-    chgnet_cls.load.assert_called_once_with(model_name="0.3.0")
+    MlipCalculator(task_name="chgnet", model_name="0.2.0", device="cpu")
+    chgnet_cls.load.assert_called_once_with(model_name="0.2.0")
     chgnet_cls.from_file.assert_not_called()
 
 
@@ -336,15 +349,40 @@ def test_build_sevenn_falls_back_to_the_librarys_own_default(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def _install_fake_orb(monkeypatch) -> tuple[MagicMock, MagicMock, object]:
-    """Install a fake ``orb_models`` tree; return ``(loader, calc_class, orbff)``."""
-    orbff = object()
-    loader = MagicMock(return_value=orbff)
+def _install_fake_orb(monkeypatch) -> tuple[MagicMock, MagicMock, tuple[object, object]]:
+    """Install a fake ``orb_models`` tree; return ``(loader, calc_class, (model, adapter))``.
+
+    Shaped as orb-models is from the 0.6.2 floor on: the loader is registered in
+    ``ORB_PRETRAINED_MODELS`` and returns ``(model, atoms_adapter)``, and the calculator
+    takes the adapter positionally, so a builder that drops it fails here as it does
+    against the real library. The module also holds an architecture builder, which is not
+    a loader; the registry holds an alias under a name of its own, as orb's
+    ``orbmol-v1-direct`` loads ``orb_v3_direct_omol``, and a deprecated v1 stub, which
+    takes no ``compile`` and only raises.
+    """
+    loaded = (object(), object())
+    loader = MagicMock(return_value=loaded)
+    loader.__name__ = "orb_v3_conservative_inf_omat"
+
+    def orb_v1(weights_path: str | None = None, device: str = "cpu") -> None:
+        raise ValueError("orb_v1 is deprecated, use orb_v2")
+
     pretrained = _fake_module(
-        "orb_models.forcefield.pretrained", orb_v3_conservative_inf_omat=loader
+        "orb_models.forcefield.pretrained",
+        orb_v3_conservative_inf_omat=loader,
+        orb_v2_architecture=MagicMock(),
+        ORB_PRETRAINED_MODELS={
+            "orb-v3-conservative-inf-omat": loader,
+            "orbmol-v1-omat": loader,
+            "orb-v1": orb_v1,
+        },
     )
     forcefield = _fake_module("orb_models.forcefield", pretrained=pretrained)
-    calc_class = MagicMock(return_value="ORB_CALC")
+
+    def _calculator(model, atoms_adapter, *, device=None):
+        return "ORB_CALC"
+
+    calc_class = MagicMock(side_effect=_calculator)
     calc_mod = _fake_module("orb_models.forcefield.inference.calculator", ORBCalculator=calc_class)
     inference = _fake_module("orb_models.forcefield.inference")
     for name, mod in {
@@ -355,14 +393,20 @@ def _install_fake_orb(monkeypatch) -> tuple[MagicMock, MagicMock, object]:
         "orb_models.forcefield.inference.calculator": calc_mod,
     }.items():
         monkeypatch.setitem(sys.modules, name, mod)
-    return loader, calc_class, orbff
+    return loader, calc_class, loaded
 
 
 def test_build_orb_constructs_real_orb_calculator(monkeypatch):
-    loader, calc_class, orbff = _install_fake_orb(monkeypatch)
+    """The calculator gets the model and the atoms adapter the loader returned beside it.
+
+    orb-models' calculator takes the adapter positionally; dropped, ``task_name: orb`` failed
+    before its first structure. The model loads uncompiled: a compile is paid once per
+    process, and a ChemRefine process serves one job.
+    """
+    loader, calc_class, (model, adapter) = _install_fake_orb(monkeypatch)
     calc = MlipCalculator(task_name="orb", model_name="orb_v3_conservative_inf_omat", device="cpu")
-    loader.assert_called_once_with(device="cpu")
-    calc_class.assert_called_once_with(orbff, device="cpu")
+    loader.assert_called_once_with(device="cpu", compile=False)
+    calc_class.assert_called_once_with(model, adapter, device="cpu")
     assert calc.calculator == "ORB_CALC"
 
 
@@ -375,16 +419,16 @@ def test_an_unset_orb_model_name_runs_the_default_loader(monkeypatch, tmp_path: 
     checkpoint from an ``mlip-train`` step is the same case: it carries weights, not an
     architecture, and the run that produced it never had to name one either.
     """
-    loader, calc_class, orbff = _install_fake_orb(monkeypatch)
+    loader, calc_class, (model, adapter) = _install_fake_orb(monkeypatch)
     MlipCalculator(task_name="orb", device="cpu")
-    loader.assert_called_once_with(device="cpu")
-    calc_class.assert_called_once_with(orbff, device="cpu")
+    loader.assert_called_once_with(device="cpu", compile=False)
+    calc_class.assert_called_once_with(model, adapter, device="cpu")
 
     loader.reset_mock()
     model_file = tmp_path / "finetuned.ckpt"
     model_file.touch()
     MlipCalculator(task_name="orb", device="cpu", model_path=str(model_file))
-    loader.assert_called_once_with(weights_path=str(model_file), device="cpu")
+    loader.assert_called_once_with(weights_path=str(model_file), device="cpu", compile=False)
 
 
 _FAKE_LIBRARIES = {
@@ -406,20 +450,11 @@ def test_every_backend_builds_a_calculator_with_model_name_unset(monkeypatch, ta
     model — inside the job, after the step was scheduled. Held here over the registry
     rather than per backend, a backend added later is covered by existing, and a library
     with no fake in the table above fails loudly instead of going quietly untested.
-
-    The one task that names no library default — the legacy ``custom_mace`` alias, whose
-    meaning is "your own checkpoint" — keeps the other half of the contract: a
-    :class:`ConfigError` before the library is touched, naming ``model_path`` as the
-    knob to write. Anything else escaping a builder is the failure this test refuses.
     """
     library = backend_spec(task_name).library.import_name
     _FAKE_LIBRARIES[library](monkeypatch)
-    try:
-        calc = MlipCalculator(task_name=task_name, device="cpu")
-    except ConfigError as e:
-        assert "model_path" in str(e), f"{task_name}: a refusal that does not name the fix"
-    else:
-        assert calc.calculator is not None
+    calc = MlipCalculator(task_name=task_name, device="cpu")
+    assert calc.calculator is not None
 
 
 def test_build_orb_unknown_loader_raises(monkeypatch):
@@ -434,6 +469,38 @@ def test_build_orb_unknown_loader_raises(monkeypatch):
         MlipCalculator(task_name="orb", model_name="orb_not_a_loader", device="cpu")
 
 
+def test_an_orb_module_attribute_that_is_not_a_loader_is_an_unknown_model(monkeypatch):
+    """A name is resolved through orb's registry of loaders, not as any module attribute.
+
+    An architecture builder lives in the same module; called with a loader's arguments it
+    failed as a ``TypeError`` naming neither the step nor the option.
+    """
+    _install_fake_orb(monkeypatch)
+    with pytest.raises(ConfigError, match="unknown ORB model 'orb_v2_architecture'"):
+        MlipCalculator(task_name="orb", model_name="orb_v2_architecture", device="cpu")
+
+
+@pytest.mark.parametrize(
+    "name", ["orbmol-v1-omat", "orbmol_v1_omat", "orb-v3-conservative-inf-omat"]
+)
+def test_an_orb_model_is_named_by_its_registry_key_too(monkeypatch, name: str):
+    """orb's own name for a loader resolves, in its spelling or with underscores.
+
+    An alias orb registers under a name of its own loads a function named otherwise, so a
+    lookup by function name alone called the documented name unknown.
+    """
+    loader, _calc_class, _loaded = _install_fake_orb(monkeypatch)
+    MlipCalculator(task_name="orb", model_name=name, device="cpu")
+    loader.assert_called_once_with(device="cpu", compile=False)
+
+
+def test_a_deprecated_orb_model_is_refused_by_name(monkeypatch):
+    """A v1 stub takes no ``compile``: named as deprecated, not a ``TypeError`` from the call."""
+    _install_fake_orb(monkeypatch)
+    with pytest.raises(ConfigError, match="ORB model 'orb_v1' is one orb-models has deprecated"):
+        MlipCalculator(task_name="orb", model_name="orb_v1", device="cpu")
+
+
 def test_an_orb_checkpoint_reaches_the_named_loaders_weights_path(monkeypatch, tmp_path: Path):
     """``model_path`` is honoured with ORB's library, like every builder's.
 
@@ -442,7 +509,7 @@ def test_an_orb_checkpoint_reaches_the_named_loaders_weights_path(monkeypatch, t
     an architecture, so the loader that built it is named alongside it — the same doctrine
     as naming the library that trained it.
     """
-    loader, calc_class, orbff = _install_fake_orb(monkeypatch)
+    loader, calc_class, (model, adapter) = _install_fake_orb(monkeypatch)
     model_file = tmp_path / "finetuned.ckpt"
     model_file.touch()
     MlipCalculator(
@@ -451,28 +518,8 @@ def test_an_orb_checkpoint_reaches_the_named_loaders_weights_path(monkeypatch, t
         device="cpu",
         model_path=str(model_file),
     )
-    loader.assert_called_once_with(weights_path=str(model_file), device="cpu")
-    calc_class.assert_called_once_with(orbff, device="cpu")
-
-
-def test_an_orb_loader_without_weights_path_is_a_version_message(monkeypatch, tmp_path: Path):
-    """An older loader signature becomes a ConfigError naming the limitation.
-
-    orb-models grew ``weights_path`` over time; against an older install the keyword raises
-    ``TypeError`` from deep inside the loader, naming neither the step nor the option. The
-    builder turns that into the version limitation it is, with the two ways out.
-    """
-    loader, _calc_class, _orbff = _install_fake_orb(monkeypatch)
-    loader.side_effect = TypeError("unexpected keyword argument 'weights_path'")
-    model_file = tmp_path / "finetuned.ckpt"
-    model_file.touch()
-    with pytest.raises(ConfigError, match="takes no local"):
-        MlipCalculator(
-            task_name="orb",
-            model_name="orb_v3_conservative_inf_omat",
-            device="cpu",
-            model_path=str(model_file),
-        )
+    loader.assert_called_once_with(weights_path=str(model_file), device="cpu", compile=False)
+    calc_class.assert_called_once_with(model, adapter, device="cpu")
 
 
 # ---------------------------------------------------------------------------
@@ -636,3 +683,198 @@ def test_optimize_keeps_the_optimisers_verdict(monkeypatch, caplog):
     calc.optimize(atoms, fmax=0.05, steps=10)
     assert calc.last_converged is True
     assert atoms.info["converged"] is True
+
+
+# ---------------------------------------------------------------------------
+# A periodic-only library evaluates a molecule in a vacuum box
+# ---------------------------------------------------------------------------
+
+_BOND = 0.74
+
+_BOXING = MlipLibrary(
+    extra="mlip-box",
+    package="box-lib",
+    import_name="box_lib",
+    periodic_only=True,
+    periodic_reason="it reads every geometry through its lattice",
+)
+"""A periodic-only library, for its :meth:`~MlipLibrary.boxed` alone."""
+
+
+class _NeedsALattice(Calculator):
+    """A harmonic H2 bond that, like CHGNet, cannot evaluate a structure with no cell."""
+
+    def __init__(self):
+        Calculator.__init__(self)
+        self.implemented_properties = ["energy", "forces", "stress"]
+
+    def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
+        Calculator.calculate(self, atoms, properties, system_changes)
+        if not self.atoms.cell.rank:
+            raise np.linalg.LinAlgError("Singular matrix")
+        bond = self.atoms.positions[1] - self.atoms.positions[0]
+        length = float(np.linalg.norm(bond))
+        pull = 2 * (length - _BOND) * bond / length
+        self.results = {"energy": (length - _BOND) ** 2, "forces": np.array([pull, -pull])}
+
+
+def _periodic_only(task: str = "needs_a_lattice") -> MlipLibrary:
+    """Register a periodic-only library whose builder returns :class:`_NeedsALattice`."""
+    library = MlipLibrary(
+        extra="mlip-lattice",
+        package="lattice-lib",
+        import_name="lattice_lib",
+        periodic_only=True,
+        periodic_reason="it reads every geometry through its lattice",
+    )
+    library.calculator(task)(lambda _spec: _NeedsALattice())
+    return library
+
+
+def _h2(length: float) -> Atoms:
+    return Atoms("H2", positions=[[1.0, 2.0, 3.0], [1.0 + length, 2.0, 3.0]])
+
+
+def test_a_periodic_only_library_evaluates_a_molecule_in_a_vacuum_box(caplog):
+    """The molecule is computed boxed, the caller's atoms stay as they were, and it is said once.
+
+    Unboxed, CHGNet fails on a structure with no cell as a singular-matrix error naming
+    neither the structure nor the library, in a single point, an optimisation and an
+    ExtOpt server alike.
+    """
+    _periodic_only()
+    mlip = MlipCalculator(task_name="needs_a_lattice", device="cpu")
+    atoms = _h2(0.80)
+    before = atoms.positions.copy()
+
+    with caplog.at_level("WARNING", logger="chemrefine.engines.mlip.calculator"):
+        energy, gradient = mlip.single_point(atoms)
+        mlip.single_point(_h2(0.90))
+
+    assert energy == pytest.approx((0.80 - _BOND) ** 2)
+    assert gradient[0][0] == pytest.approx(-2 * (0.80 - _BOND))
+    np.testing.assert_array_equal(atoms.positions, before)
+    assert atoms.cell.rank == 0 and not atoms.pbc.any()
+    assert caplog.text.count("lattice-lib is periodic-only") == 1
+    assert "it reads every geometry through its lattice" in caplog.text
+    assert "stress" not in mlip.calculator.implemented_properties  # the box's, not the molecule's
+
+
+def test_an_optimisation_on_a_periodic_only_library_moves_only_the_callers_atoms():
+    """LBFGS walks the caller's own atoms; each step is evaluated on a boxed copy.
+
+    The path is the one LBFGS takes over a hand-boxed copy, shifted by the centring, so the
+    box changes where the energy is computed and nothing about where the atoms go.
+    """
+    from ase.optimize import LBFGS
+
+    _periodic_only()
+    mlip = MlipCalculator(task_name="needs_a_lattice", device="cpu")
+    atoms = _h2(0.90)
+    relaxed = mlip.optimize(atoms, fmax=1e-4, steps=100)
+
+    by_hand = _BOXING.boxed(_h2(0.90))
+    shift = by_hand.positions[0] - _h2(0.90).positions[0]
+    by_hand.calc = _NeedsALattice()
+    LBFGS(by_hand, logfile=None).run(fmax=1e-4, steps=100)
+
+    assert relaxed is atoms and mlip.last_converged is True
+    assert atoms.cell.rank == 0
+    assert atoms.get_distance(0, 1) == pytest.approx(_BOND, abs=1e-4)
+    np.testing.assert_allclose(atoms.positions, by_hand.positions - shift, atol=1e-9)
+
+
+def test_a_box_leaves_the_padding_on_every_side_and_the_caller_untouched():
+    """A centred cube, the structure's extent plus the padding each side; a copy, not a move."""
+    atoms = _h2(0.74)
+    box = _BOXING.boxed(atoms)
+
+    assert box is not atoms and atoms.cell.rank == 0
+    # 10 Å each side, as the docs promise: past CHGNet's 6 Å atom graph, so no periodic
+    # image of the molecule enters a neighbour list.
+    side = 0.74 + 2 * 10.0
+    np.testing.assert_allclose(box.cell.lengths(), [side] * 3)
+    np.testing.assert_allclose(box.positions.mean(axis=0), [side / 2] * 3)
+    assert box.pbc.all()
+    np.testing.assert_allclose(box.get_distance(0, 1), 0.74)
+
+
+def test_a_structure_with_a_cell_or_a_molecular_library_is_not_boxed():
+    """Only a periodic-only library boxes, and only a structure with no cell of its own."""
+    periodic = _h2(0.74)
+    periodic.set_cell([7.0, 7.0, 7.0])
+    assert _BOXING.boxed(periodic) is periodic
+
+    molecular = MlipLibrary(extra="mlip-mol", package="mol", import_name="mol")
+    atoms = _h2(0.74)
+    assert molecular.boxed(atoms) is atoms
+
+
+def test_a_molecular_librarys_calculator_is_returned_as_built():
+    """The wrapper exists for periodic-only libraries; any other calculator is untouched."""
+    built = _NeedsALattice()
+    MlipLibrary(extra="mlip-mol", package="mol", import_name="mol").calculator("molecular")(
+        lambda _spec: built
+    )
+    assert build_calculator(task_name="molecular", device="cpu") is built
+
+
+def test_a_periodic_only_calculator_asked_about_no_atoms_says_so():
+    """With nothing ever attached, there is nothing to box — ASE's own setup error, named."""
+    _periodic_only()
+    calc = build_calculator(task_name="needs_a_lattice", device="cpu")
+    with pytest.raises(CalculatorSetupError, match="no atoms to evaluate"):
+        calc.get_potential_energy()
+
+
+# ---------------------------------------------------------------------------
+# The ExtOpt adapter hands the library the species the direct path does
+# ---------------------------------------------------------------------------
+
+
+class _SeesTheSpecies(Calculator):
+    """Records the ``atoms.info`` each evaluation is handed; a flat, force-free surface."""
+
+    def __init__(self, seen: list[dict]):
+        Calculator.__init__(self)
+        self.implemented_properties = ["energy", "forces"]
+        self.seen = seen
+
+    def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
+        Calculator.calculate(self, atoms, properties, system_changes)
+        self.seen.append(dict(self.atoms.info))
+        self.results = {"energy": 0.0, "forces": np.zeros((len(self.atoms), 3))}
+
+
+def test_the_extopt_adapter_stamps_the_species_the_direct_path_does():
+    """Both paths reach a charge-aware library through the same ``atoms.info`` keys.
+
+    The direct engine stamps the step's charge and multiplicity; the ExtOpt adapter stamps
+    ORCA's per-call values. Keys spelled apart could drift, and a library reading the other
+    spelling would fit an ion as a neutral singlet without a word.
+    """
+    from chemrefine.engines._backend_server.base import CalculationData
+    from chemrefine.engines.mlip.extopt_calc import MlipExtOptCalculator
+
+    seen: list[dict] = []
+    MlipLibrary(extra="mlip-species", package="species-lib", import_name="species_lib").calculator(
+        "species"
+    )(lambda _spec: _SeesTheSpecies(seen))
+
+    MlipCalculator(task_name="species", device="cpu", charge=1, multiplicity=2).single_point(
+        _h2(0.74)
+    )
+    MlipExtOptCalculator(model_name=None, task_name="species", device="cpu").calc(
+        CalculationData(
+            symbols=("H", "H"),
+            positions_angstrom=_h2(0.74).positions,
+            charge=1,
+            multiplicity=2,
+            nthreads=1,
+            dograd=True,
+            settings={},
+        )
+    )
+
+    direct, extopt = seen
+    assert direct == extopt == {"charge": 1, "spin": 2}

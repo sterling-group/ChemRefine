@@ -8,22 +8,20 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from chemrefine.config import StepConfig
-from chemrefine.engines._input_files import typed_input_references
+from chemrefine.engines._input_files import TypedInputReference, typed_input_references
 from chemrefine.engines._script import ScriptEngine
 from chemrefine.engines._script.contract import SCRIPT_OUTPUT, OutputField
 from chemrefine.engines._script.render import json_placeholder
 from chemrefine.engines.api import ComponentCategory, RunBlock, register
-from chemrefine.engines.qiskit.backend import QiskitBackend
+from chemrefine.engines.qiskit.backend import QiskitBackend, QiskitInputs
 from chemrefine.engines.qiskit.options import QiskitOptions
 from chemrefine.engines.qiskit.workflow import validate_options
+from chemrefine.ids import StepTemplate
 from chemrefine.state import StepContext, StepInputs
 
 
 @register("qiskit")
-class QiskitEngine(
-    QiskitBackend,
-    ScriptEngine[QiskitOptions],
-):
+class QiskitEngine(QiskitInputs, QiskitBackend, ScriptEngine[QiskitOptions]):
     """Direct Qiskit Nature electronic-structure engine."""
 
     name: ClassVar[str] = "qiskit"
@@ -44,8 +42,8 @@ class QiskitEngine(
         "\n"
         "result = run_job(\n"
         '    "$XYZ_PATH",\n'
-        '    charge=int("$CHARGE"),\n'
-        '    multiplicity=int("$MULTIPLICITY"),\n'
+        "    charge=$CHARGE,\n"
+        "    multiplicity=$MULTIPLICITY,\n"
         '    options=json.loads("$OPTIONS_JSON"),\n'
         '    artifact_dir=".",\n'
         ")\n"
@@ -74,37 +72,9 @@ class QiskitEngine(
         """Validate the existing component graph before any pipeline step submits."""
         validate_options(self.options_cls.from_raw(step_cfg.engine_options()))
 
-    def input_file_options(self, options: Mapping[str, Any]) -> tuple[tuple[str | int, ...], ...]:
-        """Declare molecular integral inputs through the shared typed file capability."""
-        return tuple(
-            reference.location
-            for reference in typed_input_references(self.options_cls.from_raw(options))
-        )
-
-    def input_file_dependencies(
-        self, options: Mapping[str, Any], files: Mapping[str, Path]
-    ) -> Mapping[str, Path]:
-        """Include integral bundle payloads in content-sensitive pipeline identity."""
-        from chemrefine.engines.qiskit.bundles import bundle_dependencies
-        from chemrefine.input_files import option_pointer
-
-        references = typed_input_references(self.options_cls.from_raw(options))
-        pointers = {
-            option_pointer(reference.location)
-            for reference in references
-            if reference.file_format == "quantum_bundle"
-        }
-        return {
-            f"{pointer.lstrip('/')}/{key}": payload
-            for pointer, path in files.items()
-            if pointer in pointers
-            for key, payload in bundle_dependencies(path).items()
-        }
-
-    def prepare(self, ctx: StepContext) -> StepInputs:
-        """Repeat the preflight checks for recovery callers, then render the inputs."""
-        self.check_step(ctx.step_cfg, charge=ctx.charge, multiplicity=ctx.multiplicity)
-        return super().prepare(ctx)
+    def input_references(self, options: Mapping[str, Any]) -> tuple[TypedInputReference, ...]:
+        """Locate the selected molecular input files."""
+        return typed_input_references(self.options_cls.from_raw(options))
 
     def validate_outputs(self, inputs: StepInputs, ctx: StepContext) -> None:
         """Validate referenced state bundles locally on completion and recovery."""
@@ -132,7 +102,7 @@ class QiskitEngine(
         self,
         *,
         xyz_path: Path,
-        template_path: Path,
+        template: StepTemplate,
         input_path: Path,
         output_path: Path,
         ctx: StepContext,
@@ -150,7 +120,7 @@ class QiskitEngine(
         )
         super().build_input(
             xyz_path=xyz_path,
-            template_path=template_path,
+            template=template,
             input_path=input_path,
             output_path=output_path,
             ctx=replace(ctx, step_cfg=worker_step),

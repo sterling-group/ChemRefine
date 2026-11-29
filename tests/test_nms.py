@@ -10,7 +10,10 @@ minima, ``random`` fan-out, round-1/round-2 auto-retry, rebuild + reattempt).
 
 from __future__ import annotations
 
+import json
+import os
 from collections import namedtuple
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
@@ -38,6 +41,14 @@ from chemrefine.state import (
 # normal-mode tensor) — the real engine sets ``Structure.imaginary_freqs`` / ``normal_modes``
 # in its single parse pass; NMS reads them off the structure (no ``read_frequencies`` hook).
 _Freq = namedtuple("_Freq", ["imaginary", "modes"])
+
+
+def _table(freq: _Freq) -> dict[int, float] | None:
+    """The vibration table a real parse reports beside a tensor: modes past the six
+    translations and rotations of a non-linear molecule, and the imaginary ones."""
+    if freq.modes is None:
+        return None
+    return {i: 100.0 * i for i in range(6, freq.modes.shape[2])} | (freq.imaginary or {})
 
 
 def _modes(n_modes: int = 6) -> np.ndarray:
@@ -125,13 +136,26 @@ def test_select_displacements_ts_keeps_reaction_coordinate():
 
 def test_select_displacements_random_draws_from_modes():
     out = nms.select_displacements(
-        _h2("0"),
+        replace(_h2("0"), frequencies={6: 600.0, 7: 700.0}),
         {},
         _modes(8),
         nms.NmsOptions(target="random", num_random_displacements=1),
         np.random.default_rng(1),
     )
     assert len(out) == 2  # one ± pair
+
+
+def test_random_sampling_draws_a_linear_molecules_only_vibration():
+    """A diatomic's one vibration sits at index 5, where a non-linear molecule's last
+    rotation does; the parse's table says which, and random draws from it."""
+    out = nms.select_displacements(
+        replace(_h2("0"), frequencies={5: 4400.0}),
+        {},
+        _modes(6),
+        nms.NmsOptions(target="random", num_random_displacements=2),
+        np.random.default_rng(1),
+    )
+    assert [suffix for suffix, _ in out] == ["m5_pos", "m5_neg"]
 
 
 def test_select_displacements_skips_out_of_range_mode():
@@ -203,17 +227,25 @@ def test_select_displacements_random_no_candidates_is_empty():
 
 
 def test_random_never_displaces_along_a_translation():
-    """A molecule with no vibrational modes to draw from yields nothing, not a translation.
+    """A structure with no vibration table yields nothing, not a translation.
 
-    A diatomic has six tensor columns and one vibration, so the non-trivial slice is empty at
-    the ``_TRIVIAL_MODES`` cut. Falling back to the whole range put pure translations in the
-    candidate set — displacing along one moves the molecule and re-computes the same energy,
-    a job spent to learn nothing.
+    ``random`` draws only from the modes the parse named as vibrations. Falling back to the
+    tensor's columns put pure translations in the candidate set — displacing along one
+    moves the molecule and re-computes the same energy, a job spent to learn nothing.
     """
     out = nms.select_displacements(
         _h2("0"), {}, _modes(6), nms.NmsOptions(target="random"), np.random.default_rng(0)
     )
     assert out == []
+
+
+def test_a_random_target_with_no_table_warns_and_resolves_nothing(caplog):
+    """An engine that parses a tensor but no table is named in the log, not left silent."""
+    structure = replace(_h2("0"), normal_modes=_modes(8))
+    with caplog.at_level("WARNING", logger="chemrefine.nms"):
+        children = nms._children_for(structure, nms.NmsOptions(target="random"))
+    assert children == []
+    assert "no frequency table" in caplog.text
 
 
 def test_select_displacements_skips_mode_shape_mismatch():
@@ -391,27 +423,40 @@ def _key_of(cfg: StepConfig, parent: Structure) -> cache.StepKey:
     return cache.StepKey.of(cfg, (parent,), None, resolution=resolution)
 
 
+def _criterion_of(cfg: StepConfig) -> str:
+    """The criterion key a resolution under ``cfg`` is recorded and read under."""
+    return nms.NmsOptions.from_raw(cfg.options).criterion_key()
+
+
 def test_search_params_move_no_row_and_no_criterion():
     """Tuning the hunt re-runs neither round 1 nor the trust in existing resolutions."""
     parent = _structure("0")
-    base = _key_of(_cfg(options={"target": "minimum", "displacement_value": 1.0}), parent)
-    tuned = _key_of(_cfg(options={"target": "minimum", "displacement_value": 2.0}), parent)
-    assert base.row_keys == tuned.row_keys
-    assert base.criterion_key == tuned.criterion_key
-    assert base.fingerprint != tuned.fingerprint  # still a different step
+    base = _cfg(options={"target": "minimum", "displacement_value": 1.0})
+    tuned = _cfg(options={"target": "minimum", "displacement_value": 2.0})
+    assert _key_of(base, parent).row_keys == _key_of(tuned, parent).row_keys
+    assert _criterion_of(base) == _criterion_of(tuned)
+    assert _key_of(base, parent).fingerprint != _key_of(tuned, parent).fingerprint
 
 
 def test_the_criterion_moves_its_key_and_nothing_of_round_1():
     parent = _structure("0")
-    mn = _key_of(_cfg(options={"target": "minimum"}), parent)
-    ts = _key_of(_cfg(options={"target": "ts"}), parent)
-    assert mn.row_keys == ts.row_keys
-    assert mn.criterion_key != ts.criterion_key
+    mn = _cfg(options={"target": "minimum"})
+    ts = _cfg(options={"target": "ts"})
+    assert _key_of(mn, parent).row_keys == _key_of(ts, parent).row_keys
+    assert _criterion_of(mn) != _criterion_of(ts)
+    assert _criterion_of(ts) != _criterion_of(_cfg(options={"target": "ts", "ts_mode_index": 7}))
+
+
+def test_the_criterion_key_is_the_half_the_cache_keys_as_the_criterion():
+    """One derivation: the key a record names is the one the step fingerprint composes."""
+    opts = nms.NmsOptions(target="ts", ts_mode_index=7, displacement_value=0.5, seed=3)
+    _resolution, criterion, search = cache.resolution_keys(opts.resolution_spec())
+    assert opts.criterion_key() == criterion != search
 
 
 def test_a_non_resolving_step_has_no_resolution_identity():
     key = _key_of(_cfg(nms=False), _structure("0"))
-    assert key.criterion_key == "" and key.search_key == ""
+    assert key.search_key == "" and cache.resolution_keys(None) == ("", "", "")
 
 
 # ---------------------------------------------------------------------------
@@ -428,6 +473,7 @@ class _FakeNms:
     """
 
     name = "fake-nms"
+    frequency_request = "a frequency job"
 
     def __init__(
         self,
@@ -489,6 +535,7 @@ class _FakeNms:
                     energy_hartree=-1.0,
                     imaginary_freqs=freq.imaginary,
                     normal_modes=freq.modes,
+                    frequencies=_table(freq),
                 )
             )
         return StepResults(structures=tuple(out))
@@ -515,6 +562,7 @@ def _ctx(tmp_path: Path, structures: tuple[Structure, ...], **over) -> StepConte
         step_dir=(tmp_path / "o" / "step1").resolve(),
         template_dir=cfg.template_dir,
         template=cfg.template_dir / "step1.inp",
+        operation=cfg.steps[0].operation,
         scratch_dir=cfg.scratch_dir,
         prev_state=PipelineState(structures=structures),
         charge=0,
@@ -693,6 +741,68 @@ def test_rebuild_nms_reads_existing_children(tmp_path: Path):
     ]
 
 
+class _ReadingFakeNms(_FakeNms):
+    """:class:`_FakeNms`, reading each output off disk before it answers, as a real engine does."""
+
+    def parse(self, inputs: StepInputs, ctx: StepContext) -> StepResults:
+        for _inp, out, _sid in inputs.files:
+            out.read_text(encoding="utf-8")
+        return super().parse(inputs, ctx)
+
+
+@pytest.mark.parametrize(
+    "child",
+    [
+        "gone",
+        pytest.param(
+            "unreadable",
+            marks=pytest.mark.skipif(os.geteuid() == 0, reason="root reads through any mode"),
+        ),
+    ],
+)
+def test_a_rebuild_leaves_out_a_child_that_is_gone_and_refuses_one_it_cannot_read(
+    tmp_path: Path, child: str
+):
+    """A child whose output is gone is left out; one that cannot be read stops the rebuild.
+
+    The first parses to a failure the rebuild does not keep, so the parent resolves from
+    the children that are there. The second proves nothing either way: left out too, its
+    parent could be ledgered unresolved and displaced again for want of a permission, so
+    the rebuild refuses and names the file. Asked ``Path.is_file`` of every child first, a
+    child directory this account cannot search is a ``PermissionError`` on Python 3.11 to
+    3.13.
+    """
+    engine = _ReadingFakeNms(
+        freqs={
+            "0": _Freq(imaginary={5: -42.0}, modes=_modes(6)),
+            "0_m5_pos": _Freq(imaginary={}, modes=None),
+            "0_m5_neg": _Freq(imaginary={}, modes=None),
+        }
+    )
+    ctx = _ctx(tmp_path, (_h2("0"),))
+    round1 = _seed_round1(engine, ctx)
+    nms.run_nms(engine, round1, [], ctx)
+    winner = ctx.step_dir / "0" / "attempt1" / "0_m5_pos"
+    if child == "gone":
+        (winner / "step1_0_m5_pos.out").unlink()
+    else:
+        winner.chmod(0)
+    if child == "gone":
+        rebuilt = nms.rebuild_nms(engine, round1, [], ctx)
+        assert [(s.id, s.resolved_from) for s in rebuilt.survivors] == [("0", "0_m5_neg")]
+        return
+    try:
+        with pytest.raises(CacheError) as refused:
+            nms.rebuild_nms(engine, round1, [], ctx)
+    finally:
+        winner.chmod(0o755)
+    assert str(refused.value) == (
+        "step 1: cannot read attempt1/0_m5_pos/step1_0_m5_pos.out: Permission denied — so "
+        "whether a child of that attempt reached the target cannot be proven. Restore read "
+        "access, then run the command again."
+    )
+
+
 def test_rebuild_reproduces_the_resolution_after_the_winner_was_promoted(tmp_path: Path):
     """A rebuild of a resolved tree must report the same winner the run did.
 
@@ -766,6 +876,7 @@ def test_random_mode_selection_is_per_structure_not_stream_order():
             id=structure_id,
             atoms=Atoms("H3", positions=np.zeros((3, 3))),
             normal_modes=modes,
+            frequencies={6: 600.0, 7: 700.0, 8: 800.0},
         )
         [first_child, _neg] = nms._children_for(struct, opts)
         return first_child.id.removeprefix(f"{structure_id}_")
@@ -791,7 +902,9 @@ def test_rng_for_is_deterministic_and_distinct_per_structure():
     )
 
 
-def test_rebuilding_does_not_rewrite_the_children_it_reads(tmp_path: Path):
+def test_rebuilding_does_not_rewrite_the_children_it_reads(
+    tmp_path: Path, back_dated: Callable[[Path], Callable[[], bool]]
+):
     """``rebuild_nms`` re-reads round-2 outputs to re-derive a decision, and writes nothing.
 
     It exists to reconstruct a cache from a finished tree. Re-recording each child's parsed
@@ -809,20 +922,12 @@ def test_rebuilding_does_not_rewrite_the_children_it_reads(tmp_path: Path):
     round1 = _seed_round1(engine, ctx)
     nms.run_nms(engine, round1, [], ctx)
 
-    before = {
-        p: (p.read_bytes(), p.stat().st_mtime_ns)
-        for p in sorted(ctx.step_dir.rglob("*"))
-        if p.is_file()
-    }
+    before = {p: back_dated(p) for p in sorted(ctx.step_dir.rglob("*")) if p.is_file()}
     nms.rebuild_nms(engine, round1, [], ctx)
-    after = {
-        p: (p.read_bytes(), p.stat().st_mtime_ns)
-        for p in sorted(ctx.step_dir.rglob("*"))
-        if p.is_file()
-    }
+    after = sorted(p for p in ctx.step_dir.rglob("*") if p.is_file())
 
-    assert after.keys() == before.keys(), "a rebuild must not add or remove files"
-    rewritten = [p.name for p in before if after[p] != before[p]]
+    assert after == list(before), "a rebuild must not add or remove files"
+    rewritten = [p.name for p, written in before.items() if written()]
     assert rewritten == [], f"a rebuild rewrote {rewritten}"
 
 
@@ -949,7 +1054,7 @@ def test_the_round_and_the_loop_agree_about_which_parents_get_an_attempt(tmp_pat
         "displaceable": True,
     }
     # The loop's own two questions, asked independently, must partition the same way.
-    opts = nms._resolved_options(engine, ctx)
+    opts = nms.resolved_options(engine, ctx)
     target = nms.target_imaginary_count(opts)
     for s in round1.structures:
         loop_would_run = not nms._already_at_target(s, target) and bool(nms._children_for(s, opts))
@@ -1084,46 +1189,284 @@ def test_a_resolution_sidecar_without_its_key_is_a_cache_error(tmp_path: Path, b
     (struct_dir / "attempt1" / "resolution.json").write_text(body, encoding="utf-8")
 
     with pytest.raises(CacheError, match="resolved_from"):
-        nms._read_resolution(struct_dir)
+        nms._read_resolution(struct_dir, nms.NmsOptions().criterion_key())
 
 
 def test_an_attempt_that_resolved_nothing_has_no_sidecar_and_is_not_an_error(tmp_path: Path):
     """An attempt directory with no sidecar means the exploration resolved nothing.
 
-    `_write_resolution` runs last, only once a winner's artifacts are in place, so an
-    attempt that found none simply has no file — distinct from one whose file is unreadable.
-    A structure carried through from such an attempt has `resolved_from is None`, which is
-    the same answer it gets for an untouched round-1 result.
+    `_write_resolution` runs only inside a winner's install, so an attempt that found none
+    simply has no file — distinct from one whose file is unreadable. A structure carried
+    through from such an attempt has `resolved_from is None`, which is the same answer it
+    gets for an untouched round-1 result.
     """
     struct_dir = tmp_path / "0"
     (struct_dir / "attempt1").mkdir(parents=True)
 
-    assert nms._read_resolution(struct_dir) is None
+    assert nms._read_resolution(struct_dir, nms.NmsOptions().criterion_key()) is None
 
 
-def test_an_untrusted_passthrough_disowns_its_resolution_sidecar(tmp_path: Path):
-    """A label written under another criterion is cleared on disk, not only in memory.
+def _record_beside(
+    engine: _FakeNms, ctx: StepContext, child_output: bytes | None, *, under: str | None = None
+) -> Path:
+    """Write ``0``'s first attempt as an install leaves it: a record naming ``0_m5_pos``,
+    beside that child's output when ``child_output`` is given. Returns the attempt.
 
-    The resume that distrusts it goes on to stamp the manifest with the criterion it ran
-    under, after which the next resume trusts what it finds — so a sidecar merely skipped
-    would be worn again one resume later. Trusted first, the same sidecar stays and is worn.
+    The record names the criterion ``ctx``'s step resolves under, as an install's does,
+    unless ``under`` gives another."""
+    attempt = ctx.step_dir / "0" / "attempt1"
+    attempt.mkdir(parents=True)
+    criterion = nms.resolved_options(engine, ctx).criterion_key() if under is None else under
+    nms._write_resolution(attempt, "0_m5_pos", criterion)
+    if child_output is not None:
+        named = engine.artifact_paths(replace(ctx, step_dir=attempt), "0_m5_pos")[1]
+        named.parent.mkdir()
+        named.write_bytes(child_output)
+    return attempt
+
+
+@pytest.mark.parametrize("child", ["promoted", "another calculation", "gone"])
+def test_a_resolution_is_worn_only_over_the_output_it_names(tmp_path: Path, child: str):
+    """A record is worn only while the canonical output is the named child's, byte for byte.
+
+    `promote` copies that output verbatim, so the same bytes are what a finished install
+    leaves. Different bytes are another calculation — round 1, left at canonical or run
+    again there after an install that stopped before its promote — and a child whose output
+    is gone leaves nothing to hold the canonical one to.
     """
     engine = _FakeNms(freqs={"0": _Freq(imaginary={}, modes=None)})  # at target: passthrough
     ctx = _ctx(tmp_path, (_h2("0"),))
     round1 = _seed_round1(engine, ctx)
-    attempt = ctx.step_dir / "0" / "attempt1"
-    attempt.mkdir(parents=True)
-    nms._write_resolution(attempt, "0_m5_pos")
+    canonical = engine.artifact_paths(ctx, "0")[1].read_bytes()
+    outputs = {"promoted": canonical, "another calculation": b"E -2.0\n", "gone": None}
+    _record_beside(engine, ctx, outputs[child])
 
-    trusted = nms.resume_nms(engine, round1, [], ctx, trust_resolutions=True)
-    assert trusted.survivors[0].resolved_from == "0_m5_pos"
-    assert (attempt / "resolution.json").is_file()
+    (survivor,) = nms.rebuild_nms(engine, round1, [], ctx).survivors
 
-    disowned = nms.resume_nms(engine, round1, [], ctx, trust_resolutions=False)
-    assert disowned.survivors[0].resolved_from is None
-    assert not (attempt / "resolution.json").exists()
-    # No resurrection: the next trusting resume finds nothing to wear.
-    assert (
-        nms.resume_nms(engine, round1, [], ctx, trust_resolutions=True).survivors[0].resolved_from
-        is None
+    assert survivor.resolved_from == ("0_m5_pos" if child == "promoted" else None)
+
+
+def _directory_in_its_place(child_output: Path) -> Path:
+    child_output.unlink()
+    child_output.mkdir()
+    return child_output
+
+
+def _no_access(child_output: Path) -> Path:
+    child_output.chmod(0)
+    return child_output
+
+
+def _directory_it_cannot_search(child_output: Path) -> Path:
+    child_output.parent.chmod(0)
+    return child_output.parent
+
+
+_UNPRIVILEGED = pytest.mark.skipif(os.geteuid() == 0, reason="root reads through any mode")
+
+
+@pytest.mark.parametrize(
+    ("refuse", "reason"),
+    [
+        pytest.param(_directory_in_its_place, "Is a directory", id="a-directory-in-its-place"),
+        pytest.param(_no_access, "Permission denied", id="no-access", marks=_UNPRIVILEGED),
+        pytest.param(
+            _directory_it_cannot_search,
+            "Permission denied",
+            id="its-directory",
+            marks=_UNPRIVILEGED,
+        ),
+    ],
+)
+def test_a_record_whose_child_output_cannot_be_read_refuses_the_passthrough(
+    tmp_path: Path, refuse, reason: str
+):
+    """A named child that is there and cannot be read is no proof either way, so it stops.
+
+    Worn unproven, the record could name a calculation that never reached the canonical
+    path; dropped, a promoted winner would be cached as an untouched round 1. The refusal
+    names the step, the file and what to do. Asked ``Path.is_file`` first, the child's
+    directory is a traceback on Python 3.11 to 3.13 and a silently dropped label on 3.14.
+    """
+    engine = _FakeNms(freqs={"0": _Freq(imaginary={}, modes=None)})  # at target: passthrough
+    ctx = _ctx(tmp_path, (_h2("0"),))
+    round1 = _seed_round1(engine, ctx)
+    canonical = engine.artifact_paths(ctx, "0")[1]
+    attempt = _record_beside(engine, ctx, canonical.read_bytes())
+    child_output = engine.artifact_paths(replace(ctx, step_dir=attempt), "0_m5_pos")[1]
+    locked = refuse(child_output)
+    try:
+        with pytest.raises(CacheError) as excinfo:
+            nms.rebuild_nms(engine, round1, [], ctx)
+    finally:
+        locked.chmod(0o755)
+    assert str(excinfo.value) == (
+        f"step 1: cannot read {child_output}: {reason} — so which calculation {canonical} "
+        f"holds cannot be proven. Restore read access, then run the command again."
     )
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads through any mode")
+def test_a_structure_whose_attempts_cannot_be_listed_is_not_passed_through_unlabelled(
+    tmp_path: Path,
+):
+    """A directory that can be searched and not listed still gives up its canonical output.
+
+    So the structure parses, and its attempts are the question. Read as "none" — which is
+    what a glob answers — the promoted winner inside would be cached as an untouched
+    round 1, on every Python. The listing is refused by name instead.
+    """
+    engine = _FakeNms(freqs={"0": _Freq(imaginary={}, modes=None)})  # at target: passthrough
+    ctx = _ctx(tmp_path, (_h2("0"),))
+    round1 = _seed_round1(engine, ctx)
+    _record_beside(engine, ctx, engine.artifact_paths(ctx, "0")[1].read_bytes())
+    structure_dir = ctx.step_dir / "0"
+    structure_dir.chmod(0o111)
+    try:
+        with pytest.raises(CacheError) as excinfo:
+            nms.rebuild_nms(engine, round1, [], ctx)
+    finally:
+        structure_dir.chmod(0o755)
+    assert str(excinfo.value) == f"cannot read {structure_dir}: Permission denied"
+
+
+@pytest.mark.parametrize("canonical", ["the winner's own", "round 1's"])
+def test_a_rebuild_credits_a_winner_only_over_the_output_it_names(tmp_path: Path, canonical: str):
+    """A rebuild caches a winner under its parent's id only over that child's own output.
+
+    The survivor is the child's parse wearing the parent's id, so it is true only where
+    the child's output is the canonical one, as `promote` leaves it. A rebuild promotes
+    nothing: over round 1 — an install that stopped, a criterion edited since the children
+    ran — the winner it selects is ledgered, carried as itself for the step's policy, and
+    nothing in the tree moves.
+    """
+    engine = _FakeNms(
+        freqs={
+            "0": _Freq(imaginary={5: -42.0}, modes=_modes(6)),
+            "0_m5_pos": _Freq(imaginary={}, modes=None),
+            "0_m5_neg": _Freq(imaginary={}, modes=None),
+        }
+    )
+    ctx = _ctx(tmp_path, (_h2("0"),))
+    round1 = _seed_round1(engine, ctx)
+    # Round 2 as the queue leaves it: every child's output in attempt1/, nothing installed.
+    lifecycle.run_child_rounds(engine, ctx, round1.structures, nms.child_round(engine, ctx))
+    if canonical == "round 1's":
+        # The fake writes every output alike; round 1's is its own calculation's.
+        engine.artifact_paths(ctx, "0")[1].write_bytes(b"round 1\n")
+    before = {p: p.read_bytes() for p in sorted(ctx.step_dir.rglob("*")) if p.is_file()}
+
+    res = nms.rebuild_nms(engine, round1, [], ctx)
+
+    after = {p: p.read_bytes() for p in sorted(ctx.step_dir.rglob("*")) if p.is_file()}
+    assert after == before, "a rebuild moves no output"
+    if canonical == "the winner's own":
+        assert [(s.id, s.resolved_from) for s in res.survivors] == [("0", "0_m5_pos")]
+        assert res.failures == ()
+    else:
+        assert res.survivors == ()
+        (failure,) = res.failures
+        assert (failure.sid, failure.kind) == ("0", FailureKind.UNPROMOTED_NMS)
+        assert failure.reason == "NMS: winning child not promoted: attempt1/0_m5_pos"
+        assert failure.best is not None and failure.best.id == "0_m5_pos"
+
+
+def test_no_child_is_promoted_over_a_canonical_output_that_is_not_there(tmp_path: Path):
+    """With either output gone there is nothing to compare, and nothing is called promoted."""
+    engine = _FakeNms(freqs={"0": _Freq(imaginary={}, modes=None)})
+    ctx = _ctx(tmp_path, (_h2("0"),))
+    attempt = ctx.step_dir / "0" / "attempt1"
+    child = engine.artifact_paths(replace(ctx, step_dir=attempt), "0_m5_pos")[1]
+    child.parent.mkdir(parents=True)
+    child.write_bytes(b"the child's output\n")
+
+    assert not nms._is_promoted(engine, ctx, "0", attempt, "0_m5_pos")
+
+    canonical = engine.artifact_paths(ctx, "0")[1]
+    canonical.parent.mkdir(parents=True, exist_ok=True)
+    canonical.write_bytes(child.read_bytes())
+    assert nms._is_promoted(engine, ctx, "0", attempt, "0_m5_pos")
+    child.unlink()
+    assert not nms._is_promoted(engine, ctx, "0", attempt, "0_m5_pos")
+
+
+def _resolve(
+    route: str, engine: _FakeNms, round1: StepResults, ctx: StepContext
+) -> nms.NmsResolution:
+    """Resolve ``round1`` the way a run does, or the way a rebuild does."""
+    if route == "a run":
+        return nms.run_nms(engine, round1, [], ctx)
+    return nms.rebuild_nms(engine, round1, [], ctx)
+
+
+@pytest.mark.parametrize("route", ["a run", "a rebuild"])
+@pytest.mark.parametrize("record", ["this criterion", "another criterion", "no criterion"])
+def test_a_resolution_is_worn_only_under_the_criterion_it_names(
+    tmp_path: Path, route: str, record: str
+):
+    """A record is worn under the criterion that judged its child, and under no other.
+
+    What counts as resolved is the criterion's to say, so a child named under another one
+    was never judged by this configuration, and a record naming none was judged by nothing
+    that can be checked. The bytes are the promoted child's in every case, so only the
+    criterion decides. Run and rebuild read through the one loop and so give one answer,
+    and neither touches the record: it is worn again when its criterion is the
+    configuration's.
+    """
+    engine = _FakeNms(freqs={"0": _Freq(imaginary={}, modes=None)})  # at target: passthrough
+    ctx = _ctx(tmp_path, (_h2("0"),), options={"target": "minimum"})
+    round1 = _seed_round1(engine, ctx)
+    mine = nms.resolved_options(engine, ctx).criterion_key()
+    other = nms.NmsOptions(target="minimum", ts_mode_index=5).criterion_key()
+    assert mine != other, "precondition: the two configurations key different criteria"
+    promoted = engine.artifact_paths(ctx, "0")[1].read_bytes()
+    attempt = _record_beside(
+        engine, ctx, promoted, under={"this criterion": mine}.get(record, other)
+    )
+    label = attempt / "resolution.json"
+    if record == "no criterion":
+        label.write_text(json.dumps({"resolved_from": "0_m5_pos"}), encoding="utf-8")
+    before = label.read_bytes()
+
+    (survivor,) = _resolve(route, engine, round1, ctx).survivors
+
+    assert survivor.resolved_from == ("0_m5_pos" if record == "this criterion" else None)
+    assert label.read_bytes() == before, "a record is read, never rewritten or removed"
+    there = _ctx(tmp_path, (_h2("0"),), options={"target": "minimum", "ts_mode_index": 5})
+    (elsewhere,) = _resolve(route, engine, round1, there).survivors
+    assert elsewhere.resolved_from == ("0_m5_pos" if record == "another criterion" else None)
+
+
+@pytest.mark.parametrize(
+    ("is_ts", "target"), [(False, "minimum"), (True, "ts")], ids=["a minimum", "a ts"]
+)
+def test_an_install_names_the_criterion_that_judged_its_winner(
+    tmp_path: Path, is_ts: bool, target: str
+):
+    """The record carries the criterion as the step resolved it, not as the config spells it.
+
+    No ``target`` is set here, so the input implies it. The key the record names is the one
+    the loop judged the winner by: named under the options as written instead, spelling out
+    the target an input already implies would orphan every record on disk.
+    """
+    resolved = _Freq(imaginary={5: -9.0} if is_ts else {}, modes=None)
+    engine = _FakeNms(
+        freqs={
+            "0": _Freq(imaginary={4: -10.0, 5: -99.0} if is_ts else {5: -42.0}, modes=_modes(6)),
+            **{f"0_m{4 if is_ts else 5}_{sign}": resolved for sign in ("pos", "neg")},
+        },
+        is_ts=is_ts,
+    )
+    ctx = _ctx(tmp_path, (_h2("0"),))
+    assert "target" not in ctx.step_cfg.options, "precondition: the input implies the target"
+
+    (survivor,) = nms.run_nms(engine, _seed_round1(engine, ctx), [], ctx).survivors
+
+    record = json.loads(
+        (ctx.step_dir / "0" / "attempt1" / "resolution.json").read_text(encoding="utf-8")
+    )
+    assert record == {
+        "resolved_from": survivor.resolved_from,
+        "criterion_key": nms.NmsOptions(target=target).criterion_key(),
+    }
+    assert survivor.resolved_from is not None

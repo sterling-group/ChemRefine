@@ -1,0 +1,27 @@
+# Prepare H2, export the optimized VQE circuit, then measure alpha-electron parity.
+input: ./h2.xyz
+template_dir: ./templates
+output_dir: ./outputs
+dispatch: local
+max_cores: 1
+steps:
+  - step: 1
+    engine: qiskit
+    operation: sp
+    options:
+      basis: sto-3g
+      algorithm: vqe
+      ansatz: uccsd
+      circuit_export: {max_bytes: 1048576}
+      cores: 1
+  - step: 2
+    engine: qiskit-experiment
+    options:
+      cores: 1
+      experiment:
+        name: pauli_measurement
+        options:
+          circuit_path: ./outputs/step1/0/step1_0_inp.root0.circuit.json
+          observable: {IIZZ: 1.0}
+          measurement: {shots: 128, pilot_shots: 16, seed: 7}
+          sampler: {name: statevector, options: {seed: 7}}

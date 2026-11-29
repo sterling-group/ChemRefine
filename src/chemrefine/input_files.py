@@ -12,6 +12,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any, cast
 
+from chemrefine import io
 from chemrefine.config import StepConfig
 from chemrefine.engines.api import CalculationEngine, InputFileDependencies, InputFileOptions
 from chemrefine.errors import ConfigError
@@ -93,9 +94,10 @@ def resolve_input_file_options(step: StepConfig, engine: CalculationEngine) -> S
             raise ConfigError(
                 f"input file option {option_pointer(location)} must be a nonempty string"
             )
+        expanded = io.expand_home(value)
         old = previous.get(location)
-        written = old[0] if old is not None and old[1] == value else value
-        filename = Path(value)
+        written = old[0] if old is not None and old[1] == value else expanded
+        filename = Path(expanded)
         if not filename.is_absolute():
             filename = step.source_dir / filename
         resolved = str(filename.absolute())
@@ -139,7 +141,7 @@ def declared_input_files(step: StepConfig, engine: CalculationEngine) -> dict[st
     if isinstance(engine, InputFileDependencies):
         dependencies = engine.input_file_dependencies(
             resolved.engine_options(),
-            {name: path for name, path in roots.items() if path.is_file()},
+            {name: path for name, path in roots.items() if io.file_there(path)},
         )
         for name, path in dependencies.items():
             if not isinstance(name, str) or not name or Path(name).is_absolute():

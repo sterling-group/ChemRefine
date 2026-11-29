@@ -15,10 +15,9 @@ ExtOpt ``.extinp.tmp`` / ``.engrad`` round-trip helpers live in
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Protocol
 
 import numpy as np
 from numpy.typing import NDArray
@@ -36,48 +35,64 @@ from chemrefine.errors import OutputParseError, OutputTerminationError
 
 # Operations whose structure comes from the ``.out`` itself (not a sidecar). ``freq`` is an
 # opt+freq run — its geometry/energy parse exactly like opt_sp.
-_DFT_OPERATIONS = frozenset({"opt_sp", "dft", "sp", "freq"})
-TEXT_BASED_OPERATIONS = _DFT_OPERATIONS | {"pes"}
+_DFT_OPERATIONS = frozenset({"opt_sp", "sp", "freq"})
+# A relaxed scan: also read from the ``.out``, but as every point of the path.
+_PES_OPERATION = "pes"
 
 
-def parse_dft(path: str | Path) -> list[ParsedResult]:
-    """Parse a single-structure DFT ``.out`` (``opt_sp`` / ``sp`` / ``freq``)."""
+def parse_dft(path: str | Path, *, src: str | None = None) -> list[ParsedResult]:
+    """Parse a single-structure DFT ``.out`` (``opt_sp`` / ``sp`` / ``freq``).
+
+    ``src`` is what error messages call the output — the path itself unless the caller
+    names it otherwise (an engine names it relative to its step). The job's ``.err`` is
+    read from beside ``path`` either way.
+    """
+    path = Path(path)
     return parse_dft_from_text(
-        Path(path).read_text(encoding="utf-8", errors="replace"), src=str(path)
+        path.read_text(encoding="utf-8", errors="replace"),
+        src=src or str(path),
+        stderr=path.with_suffix(".err"),
     )
 
 
-def parse_dft_from_text(text: str, *, src: str = "<text>") -> list[ParsedResult]:
+def parse_dft_from_text(
+    text: str, *, src: str = "<text>", stderr: Path | None = None
+) -> list[ParsedResult]:
     """Assemble one :class:`ParsedResult` from a single read of an ORCA ``.out``.
 
     Runs every section extractor over the shared ``text`` — energy, geometry, forces,
     thermochemistry, status, and (when a ``VIBRATIONAL FREQUENCIES`` block is present) the
-    imaginary modes + normal-mode tensor — so each value is parsed exactly once. ``src`` only
-    labels error messages. Raises :class:`OutputParseError` if the energy or coordinates are
-    missing / malformed, or :class:`OutputTerminationError` when the reason they are missing
-    is that ORCA died — see :func:`_unreadable`.
+    imaginary modes + normal-mode tensor — so each value is parsed exactly once. The
+    structure is the last evaluation ORCA printed an energy for (:func:`_last_energy`):
+    its geometry, energy, gradient, thermochemistry and frequencies are read from that
+    evaluation alone (:func:`_evaluation_of`), its convergence from every verdict printed
+    by its end — the optimiser judges a geometry before re-printing it for a final energy —
+    and termination from the whole output. ``src`` only labels error messages, and
+    ``stderr`` is the job's ``.err``, quoted when the run died. Raises
+    :class:`OutputParseError` if the energy or coordinates are missing / malformed, or
+    :class:`OutputTerminationError` when the reason they are missing is that ORCA died — see
+    :func:`_unreadable`.
     """
-    electronic = energy.parse_final_energy_from_text(text)
-    if electronic is None:
-        raise _unreadable("no FINAL SINGLE POINT ENERGY", text, src)
+    found = _last_energy(text)
+    if found is None:
+        raise _unreadable("no FINAL SINGLE POINT ENERGY", text, src, stderr)
+    electronic, energy_at = found
+    start, end = _evaluation_of(text, energy_at)
+    evaluation = text[max(start, 0) : end]
     try:
-        coords = geometry.parse_coordinates_from_text(text)
+        coords = geometry.parse_coordinates_from_text(evaluation)
     except ValueError as e:
         # Corrupt token (e.g. a ``*****`` overflow) — a per-file parse failure, not a crash.
         raise OutputParseError(f"malformed coordinate row in {src}: {e}") from e
     if coords is None:
-        raise _unreadable("no CARTESIAN COORDINATES block", text, src)
+        raise _unreadable("no CARTESIAN COORDINATES block", text, src, stderr)
     symbols, positions = coords
     if not symbols:
-        raise _unreadable("CARTESIAN COORDINATES block has no atoms", text, src)
+        raise _unreadable("CARTESIAN COORDINATES block has no atoms", text, src, stderr)
     try:
         # The atom count comes from the coordinates block just read, which is what lets the
         # gradient reader tell a skipped summary line from a lost atom row.
-        force_vectors = (
-            forces.parse_forces_from_text(text, n_atoms=len(symbols))
-            if _gradient_belongs_to_last_geometry(text)
-            else None
-        )
+        force_vectors = forces.parse_forces_from_text(evaluation, n_atoms=len(symbols))
     except ValueError as e:
         # Held to the same rule as the coordinates above. A bare ValueError escaping here
         # would pass straight through `lifecycle._parse_job`, which contains only
@@ -85,8 +100,8 @@ def parse_dft_from_text(text: str, *, src: str = "<text>") -> list[ParsedResult]
         # rather than becoming that structure's ledgered failure.
         raise OutputParseError(f"malformed gradient row in {src}: {e}") from e
 
-    thermo = energy.parse_thermochemistry_from_text(text, electronic_hartree=electronic)
-    imaginary, table, modes = _parse_frequency_block(text, n_atoms=len(symbols))
+    thermo = energy.parse_thermochemistry_from_text(evaluation, electronic_hartree=electronic)
+    imaginary, table, modes = _parse_frequency_block(evaluation, n_atoms=len(symbols))
     return [
         ParsedResult(
             symbols=symbols,
@@ -94,7 +109,7 @@ def parse_dft_from_text(text: str, *, src: str = "<text>") -> list[ParsedResult]
             energy_hartree=electronic,
             forces_ev_per_a=force_vectors,
             terminated_normally=status.parse_terminated_normally(text),
-            converged=status.parse_converged(text),
+            converged=status.parse_converged(text[:end]),
             gibbs_hartree=thermo.gibbs_hartree if thermo else None,
             enthalpy_hartree=thermo.enthalpy_hartree if thermo else None,
             energy_zpe_hartree=thermo.energy_zpe_hartree if thermo else None,
@@ -105,10 +120,18 @@ def parse_dft_from_text(text: str, *, src: str = "<text>") -> list[ParsedResult]
     ]
 
 
+class _SidecarReader(Protocol):
+    """An ensemble reader: the sidecar to read, and what its messages call it."""
+
+    def __call__(self, path: str | Path, *, src: str | None = None) -> list[ParsedResult]:
+        """Read every frame of the sidecar at ``path``."""
+        ...
+
+
 class _Ensemble(NamedTuple):
     """How one multi-frame operation finds and reads its sidecar."""
 
-    parse: Callable[[Path], list[ParsedResult]]
+    parse: _SidecarReader
     names: tuple[str, ...]
     """Sidecar suffixes to try in order; a filename changed across ORCA releases has more
     than one, and the first that exists wins."""
@@ -128,14 +151,24 @@ applies the same termination rule to all of them rather than three that could di
 
 
 def known_operations() -> frozenset[str]:
-    """The canonical ``operation:`` vocabulary — what a config may name, legacy excluded.
+    """The ``operation:`` vocabulary: the dispatch's own sets, read when asked.
 
-    Derived from the two dispatch sets above rather than restated, so a new operation is
-    in the answer the moment its parser exists. ``dft`` stays out: the parser accepts it
-    as a legacy spelling of ``opt_sp``, but nothing should *offer* it — this is what the
-    GUI's operation dropdown and the schema document serve.
+    Derived rather than restated, so a new operation is in the answer the moment its
+    parser exists — this is what the GUI's operation dropdown, the schema document and the
+    run's t=0 check serve.
     """
-    return (frozenset(TEXT_BASED_OPERATIONS) | frozenset(_ENSEMBLE_OPERATIONS)) - {"dft"}
+    return _DFT_OPERATIONS | {_PES_OPERATION} | frozenset(_ENSEMBLE_OPERATIONS)
+
+
+def multi_structure_operations() -> frozenset[str]:
+    """The operations whose output is read as more than one structure.
+
+    Every operation the dispatch knows but the single-structure reads, which share one
+    reader (:func:`parse_dft`) with each other and with a run kind that has no reader of
+    its own yet. Derived like :func:`known_operations`, so a reader that joins the dispatch
+    is in the answer the moment it exists.
+    """
+    return known_operations() - _DFT_OPERATIONS
 
 
 _ERROR_TERMINATION_RE = re.compile(r"^ORCA finished by error termination in .*$", re.MULTILINE)
@@ -145,7 +178,7 @@ _ERR_TAIL_LINES = 5
 """How much of the job's stderr to quote — enough for the message that caused the abort."""
 
 
-def _unreadable(what: str, text: str, src: str) -> OutputParseError:
+def _unreadable(what: str, text: str, src: str, stderr: Path | None) -> OutputParseError:
     """Return the error for a section that is missing, saying *why* it is missing.
 
     A section can be absent because the parser cannot read it, or because the program
@@ -154,7 +187,8 @@ def _unreadable(what: str, text: str, src: str) -> OutputParseError:
     :func:`chemrefine.lifecycle._parse_job` files it as ``NOT_TERMINATED_NORMALLY``.
 
     ORCA's abort banner names the module it died in but not the cause, which it writes to
-    stderr — so the job's ``.err``, which shares the output's stem, is quoted alongside it.
+    stderr — so the job's ``.err`` (``stderr``, which shares the output's stem) is quoted
+    alongside it.
     Without that the message is "error termination in Startup" and the actual reason (a
     missing basis file, a helper binary that is not on ``PATH``) is in a file nothing points
     at.
@@ -162,7 +196,7 @@ def _unreadable(what: str, text: str, src: str) -> OutputParseError:
     if status.parse_terminated_normally(text):
         return OutputParseError(f"{what} in {src}")
     return OutputTerminationError(
-        f"{_termination_detail(text)} — {what} in {src}{_stderr_tail(src)}"
+        f"{_termination_detail(text)} — {what} in {src}{_stderr_tail(stderr)}"
     )
 
 
@@ -172,9 +206,10 @@ def _termination_detail(text: str) -> str:
     return banner.group(0) if banner else "the run did not terminate normally"
 
 
-def _stderr_tail(src: str) -> str:
+def _stderr_tail(err_path: Path | None) -> str:
     """The last few non-empty lines of the job's ``.err``, or ``""`` if there is none."""
-    err_path = Path(src).with_suffix(".err")
+    if err_path is None:
+        return ""
     try:
         text = err_path.read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -184,22 +219,52 @@ def _stderr_tail(src: str) -> str:
     return f"; {err_path.name} ends: " + " | ".join(tail) if tail else ""
 
 
-_GRADIENT_MARKER = "CARTESIAN GRADIENT"
 _COORDINATES_MARKER = "CARTESIAN COORDINATES (ANGSTROEM)"
 
 
-def _gradient_belongs_to_last_geometry(text: str) -> bool:
-    """Whether the last gradient block was evaluated at the last coordinate block.
+def _last_energy(text: str) -> tuple[float, int] | None:
+    """The energy of the last evaluation ORCA printed one for, and the offset it is at.
 
-    ORCA prints the gradient *inside* each optimisation cycle and re-prints the geometry
-    after convergence, so in an ``Opt`` output the last gradient describes the
-    penultimate geometry: taking "the last of each" stored forces beside coordinates they
-    were not computed at, and a dataset fitted to them learned a force at the wrong
-    point. A gradient that *follows* the last geometry (an ``EnGrad`` single point, a
-    ``Freq`` after an optimisation) is that geometry's own. An ``Opt`` therefore carries no
-    forces — label with a single point, which is what the training tutorial does.
+    An evaluation's energy is its ``FINAL SINGLE POINT ENERGY``, except in an ExtOpt
+    optimisation after its first cycle, which prints its energy only as the optimiser's
+    ``Current Energy`` (:func:`~chemrefine.engines.orca.output.energy.find_relaxation_energy`).
+    Every cycle closes with that line, after the full-precision energy where there is one, so
+    it is taken only when it belongs to a later geometry than the last
+    ``FINAL SINGLE POINT ENERGY``. Read from that line alone, an ExtOpt run that stopped
+    before converging — at its cycle limit, or with its external program failing — would be
+    read at its first cycle, the geometry it was submitted with.
     """
-    return text.rfind(_GRADIENT_MARKER) > text.rfind(_COORDINATES_MARKER)
+    final = energy.find_final_energy(text)
+    relaxed = energy.find_relaxation_energy(text)
+    if relaxed is None or (
+        final is not None and text.find(_COORDINATES_MARKER, final[1], relaxed[1]) < 0
+    ):
+        return final
+    return relaxed
+
+
+def _evaluation_of(text: str, energy_at: int) -> tuple[int, int]:
+    """Where the evaluation of the energy printed at ``energy_at`` starts and ends.
+
+    ORCA prints each geometry it evaluates before anything computed there — the SCF and its
+    verdict, the energy, the gradient, a Hessian's frequencies and thermochemistry — and the
+    optimiser's verdict on it before the next geometry. So an evaluation runs from the last
+    geometry printed before its energy to the next geometry printed after it, or to the end
+    of the output, and a value printed outside it describes another geometry.
+
+    Taking "the last of each" instead pairs values from different evaluations whenever the
+    output does not end on a complete one: a run killed mid-cycle has printed its next
+    geometry but no energy for it, and a TS search's initial Hessian is not its result's. A
+    converged native ``Opt`` re-prints its geometry for a final energy with no gradient, so
+    its last gradient belongs to the cycle before and the result carries no forces — label
+    such a step with a single point, which is what the training tutorial does. A gradient
+    inside the evaluation is its own: an ``EnGrad`` single point, an ExtOpt evaluation that
+    prints one (its first and its final), the last cycle of an ``Opt`` that stopped at its
+    cycle limit or was killed.
+    """
+    start = text.rfind(_COORDINATES_MARKER, 0, energy_at)
+    end = text.find(_COORDINATES_MARKER, energy_at)
+    return start, len(text) if end < 0 else end
 
 
 def _parse_frequency_block(
@@ -220,7 +285,7 @@ def _parse_frequency_block(
         # minimum. ``{}`` for the imaginary set is the verdict "counted, and none" —
         # `nms._already_at_target` passes such a structure through as resolved and
         # `get_frequencies` reports it as a minimum — and a table that parsed nothing has
-        # counted nothing. The Q-Chem reader draws the same line.
+        # counted nothing.
         return None, None, None
     try:
         modes: NDArray[np.float64] | None = frequencies.parse_normal_modes_tensor_from_text(
@@ -229,20 +294,6 @@ def _parse_frequency_block(
     except ValueError:
         modes = None
     return imaginary, table, modes
-
-
-def parse_text(text: str, operation: str, *, src: str = "<text>") -> list[ParsedResult]:
-    """Parse a ``.out``-based operation from already-read text (parse-once).
-
-    Only the :data:`TEXT_BASED_OPERATIONS` are handled here; the sidecar ensemble operations
-    use :func:`parse_output`.
-    """
-    op = operation.lower().replace("+", "_")
-    if op in _DFT_OPERATIONS:
-        return parse_dft_from_text(text, src=src)
-    if op == "pes":
-        return ensembles.parse_pes_from_text(text, src=src)
-    raise OutputParseError(f"{operation!r} is not a text-based ORCA operation")
 
 
 def _stamp_run_status(frames: list[ParsedResult], text: str) -> list[ParsedResult]:
@@ -264,27 +315,30 @@ def _stamp_run_status(frames: list[ParsedResult], text: str) -> list[ParsedResul
     return [replace(frame, terminated_normally=normally) for frame in frames]
 
 
-def parse_output(path: str | Path, operation: str) -> list[ParsedResult]:
+def parse_output(path: str | Path, operation: str, *, src: str | None = None) -> list[ParsedResult]:
     """Pick the right parser based on the YAML ``operation`` string.
 
     ``opt_sp`` / ``sp`` / ``freq`` / ``pes`` read the ``.out`` directly; the multi-frame
     ensemble operations read their ``<base>.<suffix>`` sidecar (via :mod:`ensembles`) and
     then take their run status from the ``.out`` beside it (:func:`_stamp_run_status`).
+    ``src`` is what error messages call the output, as for :func:`parse_dft`; a sidecar is
+    called by its own name beside it.
     """
-    op = operation.lower().replace("+", "_")
-    if op in _DFT_OPERATIONS:
-        return parse_dft(path)
-    if op not in _ENSEMBLE_OPERATIONS and op != "pes":
+    if operation in _DFT_OPERATIONS:
+        return parse_dft(path, src=src)
+    if operation not in _ENSEMBLE_OPERATIONS and operation != _PES_OPERATION:
         # A name no engine offers is a config mistake, not a job that died — it must not
         # be reported as one, so it is raised before the termination check below.
         raise OutputParseError(f"unknown ORCA operation: {operation!r}")
     out_path = Path(path)
+    label = Path(src) if src else out_path
     text = out_path.read_text(encoding="utf-8", errors="replace")
     try:
-        if op == "pes":
-            return ensembles.parse_pes_from_text(text, src=str(out_path))
-        suffixes = _ENSEMBLE_OPERATIONS[op]
-        frames = suffixes.parse(ensembles.ensemble_sidecar(out_path, *suffixes.names))
+        if operation == _PES_OPERATION:
+            return ensembles.parse_pes_from_text(text, src=str(label))
+        suffixes = _ENSEMBLE_OPERATIONS[operation]
+        sidecar = ensembles.ensemble_sidecar(out_path, *suffixes.names)
+        frames = suffixes.parse(sidecar, src=str(label.with_name(sidecar.name)))
     except OutputParseError as e:
         # A sidecar that is absent, empty or frameless usually means the job never wrote
         # one, and the `.out` beside it says whether that is what happened. Reporting the
@@ -292,6 +346,6 @@ def parse_output(path: str | Path, operation: str) -> list[ParsedResult]:
         if status.parse_terminated_normally(text):
             raise
         raise OutputTerminationError(
-            f"{_termination_detail(text)} — {e}{_stderr_tail(str(out_path))}"
+            f"{_termination_detail(text)} — {e}{_stderr_tail(out_path.with_suffix('.err'))}"
         ) from e
     return _stamp_run_status(frames, text)

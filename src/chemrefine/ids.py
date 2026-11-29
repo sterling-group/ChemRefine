@@ -18,22 +18,32 @@ The functions here own three concerns:
    (:func:`structure_artifact_path`, :func:`input_geometry_path`) — each
    structure gets its own ``step_dir/{ID}/`` directory holding
    ``step{N}_{ID}.{ext}`` (and ``step{N}_{ID}_inp.xyz`` for the input
-   geometry). (IDs travel in the step manifest, never re-parsed out of
+   geometry) — and spell one relative to its step (:func:`step_relative`).
+   (IDs travel in the step manifest, never re-parsed out of
    filenames — note that NMS child IDs like ``0_m5_pos`` contain letters,
    so a filename is not a reliable place to recover an ID from.)
 3. Resolve a step's input *template* path (:func:`step_template_path`,
-   :func:`default_template_name`) and refuse a step that has none
-   (:func:`require_template`) — the ``step{N}.{ext}`` template-naming
+   :func:`default_template_name`) and read it, or refuse a step that has none or cannot
+   be read (:func:`require_template`) — the ``step{N}.{ext}`` template-naming
    convention, kept here beside the artifact-path convention so every
-   canonical ChemRefine filename lives in one module.
+   canonical ChemRefine filename lives in one module. Whatever consumes the text asks
+   :func:`require_template` (the t=0 walk, validate, the engine rendering or inspecting
+   it); the cache never does, because it digests bytes and must answer for an absent
+   template.
+4. Name the output tree's bookkeeping: a step's ``_cache/`` (:func:`cache_dir`), the
+   cumulative report every step appends to (:func:`steps_report_path`), and where a run
+   started for an agent or the GUI logs (:func:`agent_runs_dir`) — each spelled once, so
+   a reader cannot look for a name its writer no longer uses.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
+from chemrefine import io
 from chemrefine.errors import ConfigError
 
 _ATTEMPT_DIR_RE = re.compile(r"attempt(\d+)$")
@@ -93,12 +103,26 @@ def structure_artifact_path(step_dir: Path, step: int, structure_id: str, ext: s
     """Canonical per-structure artifact path.
 
     Each structure gets its **own directory** under the step dir, so a
-    calculation's files (input, output, optimized geometry, ORCA scratch
-    copied back, pyscf tensors) sit together and never collide across
+    calculation's files (input, output, optimized geometry, whatever the
+    engine copies back from scratch) sit together and never collide across
     structures: ``step_dir/{structure_id}/step{step}_{structure_id}.{ext}``.
     Keeping the naming convention here means a layout change touches one file.
     """
     return step_dir / structure_id / f"{structure_stem(step, structure_id)}.{ext}"
+
+
+def step_relative(path: Path, step_dir: Path) -> str:
+    """How a step's file is spelled wherever it is named: relative to the step directory.
+
+    Everything about a tree is addressed relatively — ``Config.step_dir`` derives from
+    ``output_dir``, which resolves against the config file's own directory, and no key holds
+    a path — so a tree copied off a cluster or moved to another directory keeps working
+    everywhere. A file spelled absolute would name the machine the step ran on, and
+    ``rebuild-cache``, a ledgered ``rerun`` or a failure reason on a copy would point at paths
+    that are not there. Every shipped engine writes its jobs under the step directory, so this
+    is the normal spelling (``0/step1_0.out``); a file elsewhere stays absolute.
+    """
+    return str(path.relative_to(step_dir)) if path.is_relative_to(step_dir) else str(path)
 
 
 def step_ensemble_path(step_dir: Path, step: int) -> Path:
@@ -135,27 +159,70 @@ def result_record_path(job_dir: Path, step: int, structure_id: str) -> Path:
     return job_dir / f"{structure_stem(step, structure_id)}.result.json"
 
 
+def cache_dir(step_dir: Path) -> Path:
+    """A step's ``_cache/``: its results, manifest, failure ledger and lease ledger."""
+    return step_dir / "_cache"
+
+
+def steps_report_path(output_dir: Path) -> Path:
+    """The cumulative per-step report every step appends to."""
+    return output_dir / "steps.csv"
+
+
+def agent_runs_dir(output_dir: Path) -> Path:
+    """Where a run started for an agent or the GUI writes its log."""
+    return output_dir / "agent_runs"
+
+
 def input_geometry_path(step_dir: Path, step: int, structure_id: str) -> Path:
     """Path of a structure's **input** geometry, distinct from any output xyz.
 
     Named ``step{step}_{structure_id}_inp.xyz`` (an ``_inp`` stem) so it never
-    shares a name with an engine's *output* geometry (e.g. ORCA writes the
+    shares a name with an engine's *output* geometry (an engine may write its
     optimized geometry to ``step{step}_{structure_id}.xyz``); both survive the
     copy-back into the structure's directory.
     """
     return step_dir / structure_id / f"{structure_stem(step, structure_id)}_inp.xyz"
 
 
-def _attempt_numbers(structure_dir: Path) -> list[tuple[int, Path]]:
-    """Every ``attempt<n>/`` under a structure's dir as ``(n, path)``, unordered.
+def _attempt_number(entry: Path, is_dir: bool) -> int | None:
+    """The ``n`` of an ``attempt<n>/`` directory of the resolution model, else ``None``.
 
-    Shared by the next-free and most-recent lookups so one scan defines what counts.
-    A non-matching ``attempt*`` entry — a stray file, say — is ignored.
+    The membership test behind every question asked of a structure's directory, so "what
+    counts as an attempt" is decided in one place: the lookups below number the attempts by
+    it, and :func:`canonical_entries` is everything it turns away. A non-matching
+    ``attempt*`` entry — a stray file, say — is no attempt.
+    """
+    match = _ATTEMPT_DIR_RE.fullmatch(entry.name) if is_dir else None
+    return None if match is None else int(match.group(1))
+
+
+def _attempt_numbers(structure_dir: Path) -> list[tuple[int, Path]]:
+    """Every ``attempt<n>/`` under a structure's dir as ``(n, path)``.
+
+    Shared by the next-free and most-recent lookups so one scan defines what counts. The
+    scan is :func:`chemrefine.io.tree_entries`: a structure with no directory yet has no
+    attempts, and a directory that cannot be listed is refused rather than read as one.
     """
     return [
-        (int(m.group(1)), d)
-        for d in structure_dir.glob("attempt*")
-        if d.is_dir() and (m := _ATTEMPT_DIR_RE.fullmatch(d.name))
+        (number, entry)
+        for entry, is_dir in io.tree_entries(structure_dir)
+        if (number := _attempt_number(entry, is_dir)) is not None
+    ]
+
+
+def canonical_entries(structure_dir: Path) -> list[tuple[Path, bool]]:
+    """What a structure's directory holds besides its attempts, each with whether it is a directory.
+
+    Its canonical state — loose files and any engine-written sub-directory — which is what
+    :func:`chemrefine.attempts.seal` moves, :func:`chemrefine.attempts.archive_previous`
+    asks about and :func:`chemrefine.attempts.promote` copies. ``attempt*/`` directories
+    are left out: folding one attempt into another would lose a run's history.
+    """
+    return [
+        (entry, is_dir)
+        for entry, is_dir in io.tree_entries(structure_dir)
+        if _attempt_number(entry, is_dir) is None
     ]
 
 
@@ -171,17 +238,6 @@ def next_attempt_dir(structure_dir: Path) -> Path:
     """
     numbered = _attempt_numbers(structure_dir)
     return structure_dir / f"attempt{max((n for n, _ in numbered), default=0) + 1}"
-
-
-def is_attempt_dir(path: Path) -> bool:
-    """Whether ``path`` is an ``attempt<n>/`` directory of the resolution model.
-
-    The membership test behind the two lookups above, so "what counts as an attempt" is
-    decided in one place. :func:`chemrefine.attempts.seal` asks it to
-    know what *not* to move: everything else in a structure dir is that attempt's output and
-    goes with it, but folding one attempt into another would lose a run's history.
-    """
-    return path.is_dir() and _ATTEMPT_DIR_RE.fullmatch(path.name) is not None
 
 
 def attempt_dirs_newest_first(structure_dir: Path) -> list[Path]:
@@ -231,28 +287,37 @@ def step_template_path(
     template and they belong to different callers, so they are two functions. *Where is it*
     is this one, and :func:`chemrefine.step.build_context` asks it once per step so the
     answer travels on the :class:`~chemrefine.state.StepContext` instead of being re-derived.
-    *May I run without it* is :func:`require_template`, and only an engine about to render
-    the template asks that — the cache, which merely digests it, must not, or a step whose
-    template is absent could never be re-fingerprinted at all.
+    *Read it, or refuse* is :func:`require_template`, and only a consumer of the text asks
+    that — the cache, which merely digests it, must not, or a step whose template is absent
+    could never be re-fingerprinted at all.
     """
     return template_dir / (template or default_template_name(step, suffix))
 
 
-def require_template(template: Path | None, *, label: str) -> Path:
-    """Return ``template``, or raise :class:`~chemrefine.errors.ConfigError` if it is unusable.
+@dataclass(frozen=True)
+class StepTemplate:
+    """A step's input template as :func:`require_template` read it: where it is, and its text.
+
+    Read once and handed on, so a consumer renders or inspects the text the read accepted;
+    the path stays beside it for what is relative to the template and for a refusal to name
+    the file.
+    """
+
+    path: Path
+    text: str
+
+
+def require_template(template: Path | None, *, label: str) -> StepTemplate:
+    """Read ``template``, or raise :class:`~chemrefine.errors.ConfigError` if it is unusable.
 
     The one home for "this engine cannot run without its input". ``None`` means the engine
     declared no template at all (it is not
-    :class:`~chemrefine.engines.api.TemplateDriven`); a path that is not a file means the
-    template was named but is missing — the likeliest error of a first run.
-
-    :class:`~chemrefine.errors.ConfigError` rather than a bare ``OSError`` because
-    :mod:`chemrefine.errors` promises every exception carries an ``exit_code`` the CLI maps
-    to a deterministic status, and ``cli._dispatch`` catches only
-    :class:`~chemrefine.errors.ChemRefineError`.
+    :class:`~chemrefine.engines.api.TemplateDriven`). Otherwise the template is read by the
+    reader every user file goes through (:func:`chemrefine.io.read_utf8`), which refuses one
+    that is missing — the likeliest error of a first run — unreadable, or not UTF-8 text, so
+    the run's t=0 walk refuses the template its ``prepare`` would. Returns what it read, so a
+    consumer hands the text on instead of reading the file again.
     """
     if template is None:
         raise ConfigError(f"{label} needs an input template, but this engine declares none")
-    if not template.is_file():
-        raise ConfigError(f"{label} template not found: {template}")
-    return template
+    return StepTemplate(template, io.read_utf8(template, what=f"{label} template"))

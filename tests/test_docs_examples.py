@@ -35,16 +35,9 @@ _YAML_FENCE_RE = re.compile(r"```yaml\n(.*?)```", re.DOTALL)
 
 
 def _config_blocks() -> list[object]:
-    """Every YAML block with top-level pipeline steps, id'd by file and block number.
-
-    ``docs/`` ships in the repository but not in the sdist, so a distro packager's run
-    validates the README's block alone rather than failing on a directory that was never
-    promised to be there.
-    """
+    """Every ``steps:``-carrying YAML block, id'd by file and block number."""
     blocks: list[object] = []
     for path in [_REPO_ROOT / "README.md", *sorted((_REPO_ROOT / "docs").rglob("*.md"))]:
-        if not path.is_file():
-            continue
         text = path.read_text(encoding="utf-8")
         for n, match in enumerate(_YAML_FENCE_RE.finditer(text), 1):
             if re.search(r"^steps\s*:", dedent(match.group(1)), re.MULTILINE):
@@ -54,9 +47,15 @@ def _config_blocks() -> list[object]:
     return blocks
 
 
-def test_the_scanner_still_finds_the_readme_quickstart():
-    """Guards the fence regex itself: a scanner that finds nothing passes everything."""
-    assert any("README.md" in str(getattr(p, "id", "")) for p in _config_blocks())
+def test_the_scanner_finds_the_readme_and_the_docs_configs():
+    """Guards the fence regex and both roots: a scanner that finds nothing passes everything.
+
+    ``docs/`` ships wherever this suite runs, so a docs page contributing no block means
+    the scan broke, not that the pages went missing — the README alone would be validated.
+    """
+    files = {str(getattr(p, "id", "")).rsplit(":", 1)[0] for p in _config_blocks()}
+    assert "README.md" in files
+    assert any(name.startswith("docs/") for name in files)
 
 
 @pytest.mark.parametrize("block", _config_blocks())
@@ -73,11 +72,34 @@ def test_the_documented_config_validates(block: str):
 _FIRST_RUN = _REPO_ROOT / "examples" / "first_run"
 
 
-@pytest.mark.parametrize(
-    ("relative", "lang"),
-    [("input.yaml", "yaml"), ("templates/screen.inp", ""), ("templates/dft_opt.inp", "")],
-)
-def test_the_readme_quickstart_is_the_shipped_example(relative: str, lang: str):
+def _first_run_files() -> list[str]:
+    """What a reader pastes: the config, each template its steps read, each header they run under.
+
+    Read off the loaded config as the run reads it, not listed by hand: a file the run needs
+    and the README leaves out is the paste path's failure, so a hand-kept list was the one
+    place it could hide — and not off the directory either, where the output of running
+    the example in place would become a case. The seed is the reader's own.
+    """
+    from chemrefine.config import load_config
+    from chemrefine.engines.api import JobExecutable, get_engine
+    from chemrefine.state import PipelineState
+    from chemrefine.step import build_context
+    from chemrefine.validate import effective_header
+
+    config = load_config(_FIRST_RUN / "input.yaml")
+    read = {_FIRST_RUN / "input.yaml"}
+    for step in config.steps:
+        engine = get_engine(step.engine)
+        template = build_context(config, step, PipelineState(), engine).template
+        if template is not None:
+            read.add(template)
+        if isinstance(engine, JobExecutable):
+            read.add(config.template_dir / effective_header(config, step, engine))
+    return sorted(str(path.resolve().relative_to(_FIRST_RUN.resolve())) for path in read)
+
+
+@pytest.mark.parametrize("relative", _first_run_files())
+def test_the_readme_quickstart_is_the_shipped_example(relative: str):
     """The README's quickstart fences and ``examples/first_run/`` are one text, not two.
 
     The README teaches the pipeline and the example directory runs it (``test_examples``
@@ -87,7 +109,9 @@ def test_the_readme_quickstart_is_the_shipped_example(relative: str, lang: str):
     """
     text = (_FIRST_RUN / relative).read_text(encoding="utf-8")
     readme = (_REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    assert f"```{lang}\n{text}```" in readme, f"{relative} is not a README quickstart fence"
+    assert re.search(rf"```[a-z]*\n{re.escape(text)}```", readme), (
+        f"{relative} is not a README quickstart fence"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -105,8 +129,6 @@ def _engine_guide_python() -> list[str]:
     the file you create rather than one that exists — so it is not held to compiling. Every
     other fence is the worked engine, which is copied verbatim by whoever writes the next one.
     """
-    if not _ENGINE_GUIDE.is_file():  # pragma: no cover - docs/ is absent from the sdist
-        pytest.skip("docs/ not shipped in this tree")
     fences = _PY_FENCE_RE.findall(_ENGINE_GUIDE.read_text(encoding="utf-8"))
     return [f for f in fences if "<name>" not in f]
 
@@ -119,6 +141,19 @@ def test_the_engine_guides_python_parses():
     )
     for fence in fences:
         compile(fence, str(_ENGINE_GUIDE), "exec")
+
+
+def test_the_engine_guides_parse_vouches_for_nothing_it_did_not_read():
+    """The worked ``parse_one`` sets no success flag it did not read off the output.
+
+    A structure whose engine leaves ``terminated_normally`` unset is held to its job's own
+    account; one that sets it ``True`` unconditionally opts out, and its job that died
+    after printing an energy and a geometry is cached as a success. The page is copied by
+    whoever writes the next engine, so the example must not carry the opt-out.
+    """
+    guide = "\n".join(_engine_guide_python())
+    assert "def parse_one(" in guide
+    assert "terminated_normally=True" not in guide and "converged=True" not in guide
 
 
 @pytest.mark.parametrize(
@@ -145,3 +180,74 @@ def test_the_engine_guides_primitives_return_what_the_base_declares(method: str,
     assert f"-> {returns}:" in guide, (
         f"the guide's {method} does not return {returns}, which JobEngine declares"
     )
+
+
+@pytest.mark.parametrize("method", ["build_input", "run_block", "parse_one"])
+def test_the_engine_guides_primitives_take_what_the_base_passes(method: str):
+    """Each primitive the guide defines takes the base's parameters, by name and in order.
+
+    ``prepare`` hands ``build_input`` every argument by keyword, so a copied primitive that
+    still spells a parameter the base renamed fails with ``TypeError: unexpected keyword
+    argument`` at the step's first structure, after every earlier step has run.
+    """
+    import ast
+    import inspect
+
+    from chemrefine.engines._job import JobEngine
+
+    base = list(inspect.signature(getattr(JobEngine, method)).parameters)
+    defined = [
+        node
+        for fence in _engine_guide_python()
+        for node in ast.walk(ast.parse(fence))
+        if isinstance(node, ast.FunctionDef) and node.name == method
+    ]
+    assert defined, f"the guide's worked engine no longer defines {method}"
+    for node in defined:
+        spelled = [a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)]
+        assert spelled == base, f"the guide's {method} takes {spelled}; JobEngine's takes {base}"
+
+
+def test_the_engine_guides_imports_resolve():
+    """Every name the worked engine imports from the package is one the package has.
+
+    Compiling cannot tell: an import is checked only when it runs, and the next engine is
+    written by copying this one. The engine the guide has its reader create is the one name
+    it may import that does not exist yet; it is read off the fences' ``@register`` lines.
+    """
+    import ast
+    import importlib
+
+    fences = _engine_guide_python()
+    created = {
+        f"chemrefine.engines.{name}"
+        for fence in fences
+        for name in re.findall(r'@register\("([^"]+)"\)', fence)
+    }
+    # `(module, name)` per imported name; a plain `import a.b` has no name beside its module.
+    imports = [
+        (node.module or "", alias.name) if isinstance(node, ast.ImportFrom) else (alias.name, None)
+        for fence in fences
+        for node in ast.walk(ast.parse(fence))
+        if isinstance(node, (ast.Import, ast.ImportFrom))
+        for alias in node.names
+    ]
+    ours = [
+        (module, name)
+        for module, name in imports
+        if (module == "chemrefine" or module.startswith("chemrefine."))
+        and not any(module == c or module.startswith(f"{c}.") for c in created)
+    ]
+    assert created and ours, "the scanner found no engine or no import — renamed fences?"
+
+    def resolves(module: str, name: str | None) -> bool:
+        try:
+            imported = importlib.import_module(module)
+            if name is not None and not hasattr(imported, name):
+                importlib.import_module(f"{module}.{name}")  # a submodule, until imported
+        except ImportError:
+            return False
+        return True
+
+    missing = [f"{m}.{n}" if n else m for m, n in ours if not resolves(m, n)]
+    assert not missing, f"the guide imports names the package does not have: {missing}"

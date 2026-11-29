@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import tempfile
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -20,7 +19,8 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from chemrefine.errors import ConfigError
+from chemrefine import io
+from chemrefine.errors import ConfigError, OutputTreeError
 
 JournalKind = Literal["estimator", "sampler", "noise_learner", "session", "batch"]
 JournalState = Literal[
@@ -84,7 +84,7 @@ def read_journal(directory: str | Path, *, max_records: int = 10000) -> tuple[Jo
     """Validate local records only, with no service import, polling or submission."""
     if max_records < 1:
         raise ConfigError("provider journal max_records must be positive")
-    paths = sorted(Path(directory).glob("*.json"))
+    paths = [path for path, _ in io.tree_entries(Path(directory)) if path.suffix == ".json"]
     if len(paths) > max_records:
         raise ConfigError("provider journal exceeds max_records")
     records = []
@@ -126,7 +126,8 @@ class RequestJournal:
         if any(not Path(value).expanduser().is_absolute() for value in history_directories):
             raise ConfigError("provider journal history directories must be absolute")
         self.directory = path.resolve()
-        self.directory.mkdir(parents=True, exist_ok=True)
+        with io.tree_write(self.directory):
+            self.directory.mkdir(parents=True, exist_ok=True)
         self.history_directories = tuple(
             dict.fromkeys(
                 Path(value).expanduser().resolve()
@@ -148,19 +149,20 @@ class RequestJournal:
         expected to be quiescent; independent current directories are not coordinated.
         """
         claim = self.directory / ".submission.lock"
+        with io.tree_write(claim):
+            try:
+                stream = claim.open("x", encoding="utf-8")
+            except FileExistsError as exc:
+                raise ConfigError(
+                    "provider journal submission is claimed by another writer or an interrupted "
+                    f"process; inspect {claim} and remove it only after all writers have stopped"
+                ) from exc
         try:
-            stream = claim.open("x", encoding="utf-8")
-        except FileExistsError as exc:
-            raise ConfigError(
-                "provider journal submission is claimed by another writer or an interrupted "
-                f"process; inspect {claim} and remove it only after all writers have stopped"
-            ) from exc
-        try:
-            with stream:
+            with io.tree_write(claim), stream:
                 stream.write("scan-and-intent publication in progress\n")
             yield
         finally:
-            claim.unlink()
+            io.remove_tree_file(claim)
 
     def _records(self) -> tuple[JournalRecord, ...]:
         """Read a bounded current/history snapshot without making provider calls."""
@@ -194,21 +196,15 @@ class RequestJournal:
     def _write(self, record: JournalRecord) -> None:
         """Flush the temporary file before atomic replacement and directory synchronization."""
         data = record.model_dump_json().encode("utf-8")
-        descriptor, temporary = tempfile.mkstemp(prefix=".request-", dir=self.directory)
-        try:
-            with os.fdopen(descriptor, "wb") as stream:
-                stream.write(data)
-                stream.flush()
-                os.fsync(stream.fileno())
-            Path(temporary).replace(self.directory / f"{record.request_id}.json")
+        path = self.directory / f"{record.request_id}.json"
+        with io.tree_write(path):
+            io.atomic_write(path, data, mode=0o600)
             if os.name != "nt":
-                directory_descriptor = os.open(self.directory, os.O_RDONLY)
+                descriptor = os.open(self.directory, os.O_RDONLY)
                 try:
-                    os.fsync(directory_descriptor)
+                    os.fsync(descriptor)
                 finally:
-                    os.close(directory_descriptor)
-        finally:
-            Path(temporary).unlink(missing_ok=True)
+                    os.close(descriptor)
 
     def begin(
         self,
@@ -289,7 +285,7 @@ class RequestJournal:
             raise
         try:
             record = self.update(record, "submitted", job_id=checked.job_id)
-        except OSError as exc:
+        except (OSError, OutputTreeError) as exc:
             raise ConfigError(
                 f"provider returned job {identifier!r}, but its journal update failed; "
                 "retain this ID for explicit recovery"

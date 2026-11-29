@@ -20,12 +20,12 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, m
 
 from chemrefine.config import StepConfig
 from chemrefine.engines import _provision
-from chemrefine.engines._input_files import typed_input_references
+from chemrefine.engines._input_files import TypedInputReference, typed_input_references
 from chemrefine.engines._options import EngineOptions
 from chemrefine.engines.api import BackendRequirement, ComponentCategory, RunBlock, register
+from chemrefine.engines.qiskit.backend import QiskitInputs
 from chemrefine.engines.qiskit.bundles import (
     DEFAULT_MAX_BYTES,
-    bundle_dependencies,
     read_bundle,
     write_bundle,
 )
@@ -37,9 +37,10 @@ from chemrefine.engines.qiskit.lattice import (
 )
 from chemrefine.engines.qiskit.options import ComponentSelection
 from chemrefine.engines.qiskit.profiles import BACKEND_PROFILES
-from chemrefine.engines.qiskit.provenance import experiment_provenance
+from chemrefine.engines.qiskit.provenance import ScientificInput, experiment_provenance
 from chemrefine.engines.qiskit.registry import REGISTRIES, ComponentRegistry
 from chemrefine.errors import ConfigError
+from chemrefine.io import write_tree_file
 from chemrefine.state import JobBatch, StepContext, StepInputs, StepResults
 
 EXPERIMENTS = ComponentRegistry("experiment")
@@ -67,6 +68,27 @@ class QiskitExperimentOptions(EngineOptions):
     def _short_name(cls, value: Any) -> Any:
         """Accept the same named-component shorthand as molecular Qiskit steps."""
         return {"name": value} if isinstance(value, str) else value
+
+    def input_references(self) -> tuple[TypedInputReference, ...]:
+        """Locate the files declared by the selected experiment."""
+        component = EXPERIMENTS.options_for(self.experiment)
+        return typed_input_references(component, prefix=("experiment", "options"))
+
+    def recorded_options(self) -> tuple[dict[str, Any], dict[str, ScientificInput]]:
+        """Record scientific inputs by content so their identities survive relocation."""
+        from chemrefine.input_files import option_pointer
+
+        recorded = self.model_dump(mode="json", exclude={"backend_python"})
+        inputs = {}
+        for reference in self.input_references():
+            parent: Any = recorded
+            for part in reference.location[:-1]:
+                parent = parent[part]
+            leaf = reference.location[-1]
+            source = ScientificInput.capture(Path(parent[leaf]), reference.file_format)
+            inputs[option_pointer(reference.location).removeprefix("/")] = source
+            parent[leaf] = source.path.name
+        return recorded, inputs
 
 
 class LatticeExperimentOptions(BaseModel):
@@ -164,6 +186,7 @@ def run_experiment(options: Mapping[str, Any], output_path: Path) -> Path:
     """Execute a configured experiment and atomically publish its native bundle."""
     resolved = QiskitExperimentOptions.from_raw(options)
     validate_experiment(resolved)
+    recorded, inputs = resolved.recorded_options()
     result: ExperimentResult = EXPERIMENTS.build(
         resolved.experiment,
         cores=resolved.cores,
@@ -176,7 +199,8 @@ def run_experiment(options: Mapping[str, Any], output_path: Path) -> Path:
         arrays=result.arrays,
         metadata={
             **result.metadata,
-            "resolved_options": resolved.model_dump(mode="json"),
+            "resolved_options": recorded,
+            "input_files": {name: source.identity() for name, source in inputs.items()},
             "execution_provenance": experiment_provenance(resolved.experiment),
         },
         max_bytes=resolved.max_output_bytes,
@@ -184,7 +208,7 @@ def run_experiment(options: Mapping[str, Any], output_path: Path) -> Path:
 
 
 @register("qiskit-experiment")
-class QiskitExperimentEngine:
+class QiskitExperimentEngine(QiskitInputs):
     """Run one artifact-producing quantum experiment through the shared scheduler."""
 
     name: ClassVar[str] = "qiskit-experiment"
@@ -224,40 +248,9 @@ class QiskitExperimentEngine:
             }
         )
 
-    def input_file_options(self, options: Mapping[str, Any]) -> tuple[tuple[str | int, ...], ...]:
-        """Discover all nested input leaves of the selected typed experiment."""
-        component = EXPERIMENTS.options_for(self.options_cls.from_raw(options).experiment)
-        return tuple(
-            reference.location
-            for reference in typed_input_references(component, prefix=("experiment", "options"))
-        )
-
-    def input_file_dependencies(
-        self, options: Mapping[str, Any], files: Mapping[str, Path]
-    ) -> Mapping[str, Path]:
-        """Interpret manifest payloads using only selected-component format declarations."""
-        from chemrefine.input_files import option_pointer
-
-        component = EXPERIMENTS.options_for(self.options_cls.from_raw(options).experiment)
-        references = typed_input_references(component, prefix=("experiment", "options"))
-        from chemrefine.engines.qiskit.circuit_io import circuit_input_dependencies
-
-        formats = {
-            option_pointer(reference.location): reference.file_format for reference in references
-        }
-        dependencies = {}
-        for pointer, path in files.items():
-            file_format = formats.get(pointer)
-            if file_format == "quantum_bundle":
-                payloads = bundle_dependencies(path)
-            elif file_format == "quantum_circuit":
-                payloads = circuit_input_dependencies(path)
-            else:
-                continue
-            dependencies.update(
-                {f"{pointer.lstrip('/')}/{key}": payload for key, payload in payloads.items()}
-            )
-        return dependencies
+    def input_references(self, options: Mapping[str, Any]) -> tuple[TypedInputReference, ...]:
+        """Locate files declared by the selected experiment's option model."""
+        return self.options_cls.from_raw(options).input_references()
 
     def check_step(self, step_cfg: StepConfig, *, charge: int, multiplicity: int) -> None:
         """Refuse invalid science before any upstream step submits work."""
@@ -275,17 +268,14 @@ class QiskitExperimentEngine:
 
     def prepare(self, ctx: StepContext) -> StepInputs:
         """Render a thin worker with the scheduler's granted CPU budget."""
-        self.check_step(ctx.step_cfg, charge=ctx.charge, multiplicity=ctx.multiplicity)
         options = self._options(ctx).model_copy(update={"cores": self.slurm_layout(ctx)[1]})
-        directory = self.run_dir(ctx)
-        directory.mkdir(parents=True, exist_ok=True)
-        script = directory / "experiment.py"
+        script = self.run_dir(ctx) / "experiment.py"
         serialized = json.dumps(options.model_dump(mode="json"), allow_nan=False)
-        script.write_text(
+        write_tree_file(
+            script,
             "from pathlib import Path\nimport json\n"
             "from chemrefine.engines.qiskit.experiment import run_experiment\n"
             f"run_experiment(json.loads({serialized!r}), Path('artifact.json'))\n",
-            encoding="utf-8",
         )
         return StepInputs(files=((script, self.artifact(ctx), "experiment"),))
 

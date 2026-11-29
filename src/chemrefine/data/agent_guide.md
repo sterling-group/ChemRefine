@@ -46,7 +46,8 @@ The ORCA-family `operation:` vocabulary (each engine's own list is in `get_schem
 generators `goat` (conformers), `docker` (poses), `solvator` (explicit solvent).
 
 **Conformer funnel** (the canonical ChemRefine job): step 1 generates/screens cheaply
-(`operation: goat` on an xtb-keyword ORCA template, or an MLIP step), sampling
+(`operation: goat` on an xtb-keyword ORCA template, or an MLIP step — `mlip`, the direct
+engine, runs the model from a Python template with no ORCA, the cheapest screen), sampling
 `{method: boltzmann, percent_cumulative: 99}`; step 2 refines the survivors at DFT
 (`operation: opt_sp`) with `{method: min, window_kcalmol: 3}`; a final `sp` or `freq`
 step does the high-level energies. Sample on `gibbs` instead of `electronic` when a
@@ -82,6 +83,12 @@ ground-state guess, then score the same survivors at each multiplicity with per-
 *everything*, because a ladder compares energies rather than filtering. Check electron
 parity on every rung.
 
+**Quantum computing.** Use `qiskit` for a molecular single point. The step returns
+an energy in hartree for each surviving geometry. Select a solver and its components
+from the engine's `component_catalog`. Use `qiskit-experiment` for a measurement,
+simulation, or resource estimate. It writes an artifact bundle and passes the
+incoming structures to the next step.
+
 **Redox ladders** (the redox tutorial's shape): per-step `charge:` overrides
 (−1 / 0 / +1 with multiplicities 2 / 1 / 2 for a closed-shell parent), `count: 0`
 throughout; potentials come from energy differences between the charge-state steps.
@@ -101,9 +108,11 @@ templates.
 |---|---|---|
 | `output missing` | crashed, killed, or never started (OOM and walltime look like this) | fix resources, then `rerun-errors` |
 | `unparseable` | an output exists but is truncated/corrupt | inspect the file, then `rerun-errors` |
-| `did not terminate normally` | the program aborted with its own error | read the log tail via `run_status`, fix the input/template, `rerun-errors` |
+| `unreadable` | an output is there but the account running ChemRefine cannot read it; the reason names the file and the system's error | never re-run while it is unreadable: have read access restored, then `resume` (a `stop` step) or `rebuild-cache` |
+| `did not terminate normally` | the program did not end cleanly: it aborted with its own error, or its job was stopped or killed — the reason then names the job's `.runlog` and how it ended | read the reason first: `exit_code=143` or `130`, or a run that left no footer, is a job that was stopped (a walltime, a `scancel`, an interrupt) and needs resources, not an edit; otherwise read the log tail via `run_status` and fix the input/template; then `rerun-errors` |
 | `did not converge` | SCF or geometry unconverged | `rerun-errors` retries from the best geometry; consider a better start or looser thresholds |
 | `NMS: target stationary point not reached` | displacing + rerunning never hit the target imaginary count | inspect with `get_frequencies`/`analyze_mode`; adjust `displacement_value` or the template, then `rebuild-nms` or `rerun-errors` |
+| `NMS: winning child not promoted` | a displaced child reached the target, but the structure's canonical path holds another calculation: a run stopped before promoting it, or `target` was edited since the children ran; a rebuild reports it and moves no output | nothing to adjust: `rerun-errors` re-attempts the structure and promotes a winner |
 | `failed` | a generic engine-reported failure | read the step's output via `run_status`'s log tail, then `rerun-errors` |
 
 Two situations that look like they need a recompute and do not:
@@ -112,7 +121,7 @@ Two situations that look like they need a recompute and do not:
   frequencies): edit the config, `start_run(action="resume")` — round 1 is adopted from
   disk and only the imaginary parents' displacement children are submitted; follow-up
   steps recompute only the rows whose parent the resolution changed.
-- **`resume` refuses naming `rebuild-cache`**: the tree predates per-row provenance.
+- **`resume` refuses naming `rebuild-cache`**: the tree's manifest carries no provenance.
   Run `start_run(action="rebuild-cache")` once (re-parses, submits nothing), then
   resume as usual.
 

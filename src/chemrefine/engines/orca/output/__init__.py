@@ -6,22 +6,23 @@ The per-section extractors live in sibling modules — :mod:`.geometry`, :mod:`.
 every extractor over the shared text to assemble one
 :class:`~chemrefine.engines.api.ParsedResult`. This package re-exports the coordinator's entry
 points, so ``from chemrefine.engines.orca import output`` then ``output.parse_output(...)`` works.
+
+ORCA prints with CODATA 2018, the digits :mod:`chemrefine.quantities` keeps, so a value
+converted from this output round-trips with it.
 """
 
 from chemrefine.engines.orca.output.coordinator import (
-    TEXT_BASED_OPERATIONS,
     known_operations,
+    multi_structure_operations,
     parse_dft,
     parse_dft_from_text,
     parse_output,
-    parse_text,
 )
 
 __all__ = [
-    "TEXT_BASED_OPERATIONS",
     "known_operations",
+    "multi_structure_operations",
     "parse_dft",
     "parse_dft_from_text",
     "parse_output",
-    "parse_text",
 ]

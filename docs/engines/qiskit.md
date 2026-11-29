@@ -131,8 +131,8 @@ from chemrefine.engines.qiskit.workflow import run_job
 
 result = run_job(
     "$XYZ_PATH",
-    charge=int("$CHARGE"),
-    multiplicity=int("$MULTIPLICITY"),
+    charge=$CHARGE,
+    multiplicity=$MULTIPLICITY,
     options=json.loads("$OPTIONS_JSON"),
     artifact_dir=".",
 )
@@ -1279,8 +1279,9 @@ Then YAML can select it with `ansatz: custom_real_amplitudes` for VQE. The exist
 
     ChemRefine validates Qiskit component names in the orchestrator and builds
     them in the backend worker. A component module must therefore be imported in
-    both processes. For an in-tree extension, add its import to
-    `chemrefine.engines.qiskit.components.__init__` and install that source. A
+    both processes. Both discover public modules in `chemrefine.engines.qiskit.components`
+    automatically. Add an in-tree builder to its category module and install the
+    same source in the orchestrator and worker environments. A
     third-party module must arrange equivalent early imports in both processes;
     automatic entry-point discovery is not currently implemented. Importing a
     custom module only from `templates/step1.py` is too late for the

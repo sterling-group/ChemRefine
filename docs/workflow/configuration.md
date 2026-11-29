@@ -39,8 +39,9 @@ steps:
     `template_dir`, `output_dir`, `scratch_dir`, and `input` — when given as
     relative paths — resolve against the **directory containing the YAML file**,
     not the process working directory. So `chemrefine run proj/input.yaml` from
-    anywhere finds `proj/templates` and writes `proj/outputs`. Absolute paths are
-    used as-is.
+    anywhere finds `proj/templates` and writes `proj/outputs`. A leading `~` in any
+    path is your home directory, as in a shell (`./~` names a folder called `~`), and
+    absolute paths are used as-is.
 
     Declared quantum file inputs follow the same rule, including
     `options.problem.path` and nested experiment `circuit_path` or integral-bundle
@@ -54,8 +55,9 @@ steps:
     **not** a quotable field — it truncates the path at the first space — and it runs an
     ExtOpt wrapper through `sh`, which splits on one. Both paths are derived from
     `output_dir`, so an `orca`, `mlip-extopt` or `pyscf-extopt` step whose `output_dir`
-    resolves under a directory with whitespace in it **refuses to prepare**, with an error
-    naming the cause. `chemrefine validate` warns about it before you run.
+    resolves under a directory with whitespace in it is **refused when the run starts**,
+    before any step runs, with an error naming the cause. `chemrefine validate` warns about
+    it before you run.
 
     A **relative** `output_dir` inherits the config file's own directory, so this can come
     from where the project lives — `~/My Drive/...` is the usual way to meet it. It can also
@@ -70,7 +72,7 @@ steps:
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `template_dir` | path | `./templates` | Directory holding the per-step engine templates and SLURM headers. |
-| `scratch_dir` | path | `None` | Fast node-local working directory base. Unset ⇒ a per-calc `_work_…` dir is derived under `output_dir`; on HPC point it at node scratch (e.g. `/scratch/$USER`). Must differ from `output_dir`. |
+| `scratch_dir` | path | `None` | Fast node-local working directory base. Unset ⇒ a per-calc `_work_…` dir is derived under `output_dir`; on HPC point it at node scratch (e.g. `/scratch/<user>`, written out: `$USER` is not expanded, and a `$` is refused). Must differ from `output_dir`. |
 | `output_dir` | path | `./outputs` | Where per-step results, caches, and `steps.csv` are written. ORCA-family steps additionally require it to resolve to a path without whitespace — see the warning above. |
 | `input` | path | `None` | Seed structures: an `.xyz` (one structure per frame), a directory of `.xyz`, or a `.csv` of SMILES (column `smiles`). Unset falls back to `<template_dir>/step1.xyz`. |
 | `charge` | int | `0` | Global molecular charge (per-step `charge` overrides). |
@@ -90,14 +92,14 @@ steps:
 |-----|------|---------|-------------|
 | `step` | int ≥ 1 | — | **Required.** 1-based step number; drives directory naming and order. |
 | `name` | str | `None` | Optional filesystem-safe label (letters/digits/`_`/`-`, not all-digits). Directory becomes `stepN_name/`; usable as a CLI target. |
-| `engine` | str | — | **Required.** Any name in the [engine table](../engines/index.md) below. |
-| `operation` | str | `None` | Engine-defined — the [engine table](../engines/index.md) lists each engine's vocabulary, and an engine with none treats this as a free label. (`mlip_train` is a legacy spelling: it named a step *kind*, which `engine: mlip-train` already says. Old configs are still translated.) **Optional** — when omitted, an engine that can read the run type from its template infers it (what each engine reads is in its section of the [engines page](../engines/index.md)), defaulting to a single point when the template names no run type. An explicit value always wins — give it when inspection can't decide. |
+| `engine` | str | — | **Required.** Any name in the [engine table](../engines/index.md), read in any case: `ORCA`, `Orca` and `orca` are one engine, stored as `orca`. |
+| `operation` | str | `None` | Engine-defined — the [engine table](../engines/index.md) lists each engine's vocabulary, and an engine with none treats this as a free label. Read in any case, with `+` for `_`: `OPT+SP`, `Opt_SP` and `opt_sp` are one operation, stored as `opt_sp`. An engine that declares a vocabulary refuses any other value before the run starts and names the ones it reads. (`mlff_train`, or `mlip_train` on another engine, is the v1 way to ask for the trainer; it is translated to `engine: mlip-train`, with a deprecation warning.) **Optional** — when omitted, an engine that can read the run type from its template infers it (what each engine reads is in its section of the [engines page](../engines/index.md)), defaulting to a single point when the template names no run type. An explicit value always wins — give it when inspection can't decide; one that reads the outputs unlike what the template runs draws a warning when the run starts and from `chemrefine validate`. |
 | `template` | str |  `stepN.<suffix>` | Engine input template basename (relative to `template_dir` if not absolute); each engine's suffix is in the [engine table](../engines/index.md). Engines without a template, such as `qiskit-experiment`, generate their worker instead. |
 | `slurm_template` | str | global | Per-step SLURM header override. |
 | `charge` / `multiplicity` | int / int ≥ 1 | global | Per-step overrides of the global values, held to the same bounds. |
 | `options` | map | `{}` | Engine-specific knobs from the [engine guides](../engines/index.md). Molecular Qiskit choices and experiment selections are nested named components; their options are validated against their own schemas. |
 | `sample` | map | `None` | Survivor filter (see below). `None` keeps every structure. |
-| `nms` | bool | `False` | Opt-in normal-mode sampling (honoured only for an NMS-capable engine — the `NMS` column of the [engine table](../engines/index.md) says which). Requires a frequency calc: an NMS step whose template computes no frequencies is rejected before any job is submitted — and an explicit `operation` does not bypass the check, since `operation` never changes the generated input (it only picks the parser). The `target` (`minimum`/`ts`) is inferred from the template — `OptTS` → `ts`, else `minimum` — unless `options.target` is set. |
+| `nms` | bool | `False` | Opt-in normal-mode sampling (honoured only for an NMS-capable engine — the `NMS` column of the [engine table](../engines/index.md) says which). Requires a frequency calc: an NMS step whose template computes no frequencies is refused when the run starts, and reported by `chemrefine validate` on the step's `nms` field — and an explicit `operation` does not bypass the check, since `operation` never changes the generated input (it only picks the parser). The `target` (`minimum`/`ts`) is inferred from the template — a run that optimises a transition state (`OptTS`, `ScanTS`, `NEB-TS`) → `ts`, else `minimum` — unless `options.target` is set. |
 | `on_failure` | `stop`/`skip`/`best` | `stop` | What to do when some structures fail (after the convergence auto-retry below): `stop` (default) caches the successes then halts so failures are never silently dropped; `skip` drops them and continues; `best` keeps all, backfilling a failed structure with the best geometry obtained for it or, failing that, the input it was submitted with — as a geometry alone, carrying no energy from the step that produced it, so it is never ranked or reported on a number this step did not compute (a step-1 seed arrives the same way). A structure that *did not converge* is first retried once from its best geometry — the failed attempt is archived under `stepN/<id>/attemptK/` — before this policy applies. An `mlip-train` step refuses `skip`/`best` outright: a training step has no per-structure failures for either to act on. |
 
 Single-artifact engines (`mlip-train`, `qiskit-experiment`) require `on_failure: stop`;
@@ -129,7 +131,7 @@ raises a clear error if the chosen energy wasn't computed.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `target` | inferred | `minimum` removes every imaginary mode; `ts` keeps the reaction coordinate and removes the rest; `random` explores. Default: **inferred** from the template (`OptTS` → `ts`, else `minimum`); set this to override. |
+| `target` | inferred | `minimum` removes every imaginary mode; `ts` keeps the reaction coordinate and removes the rest; `random` explores. Default: **inferred** from the template (a run that optimises a transition state — `OptTS`, `ScanTS`, `NEB-TS` — → `ts`, else `minimum`); set this to override. |
 | `displacement_value` | `1.0` | ± displacement (Å) per selected mode. |
 | `num_random_displacements` | `1` | `random` only: how many modes to draw. |
 | `ts_mode_index` | `None` | `ts` only: which imaginary mode to keep (default: the largest-magnitude one). Must name a mode the structure's frequency calculation flagged imaginary — an index that matches none is rejected per structure, since which modes are imaginary is a property of the result rather than of the config. |
@@ -174,8 +176,8 @@ sampling](nms.md).
 
 ## Legacy (v1.3.1) configs
 
-Old keys are auto-translated with one deprecation warning each
+Old keys are auto-translated, each rewrite reported as a deprecation warning
 (`initial_xyz`→`input`, `orca_executable`→`executables`, `sample_type`→`sample`,
-the `mlff:`/`pyscf:` engine blocks → `options:`, `normal_mode_sampling`→`nms`, …).
-Only `calculation_type` is a hard error. See
-[Migrating from v1 to v2](../get-started/upgrading-from-v1.md).
+the `mlff:`/`mlip:`/`trainer:` blocks → `options:`, `normal_mode_sampling`→`nms`, …).
+`calculation_type`, a step with no `engine:` and a training step's template are
+edited by hand. See [Migrating from v1 to v2](../get-started/upgrading-from-v1.md).

@@ -30,7 +30,9 @@ ChemRefine does not run anything through it:
 A cluster whose users live in `zsh`, `fish`, or anything else is fine. The one
 requirement: **`bash` must exist on the compute nodes** (universal on Linux clusters).
 Your SLURM header files (`*.slurm.header`) contribute `#SBATCH` directives and
-environment lines; they do not need their own shebang.
+environment lines; they do not need their own shebang. A batch reads its header once,
+when it starts: every job script of the batch carries that reading, and an edit reaches
+the step's next batch or the next run.
 
 ## Provision on a login node, run anywhere
 
@@ -65,6 +67,37 @@ in one process — so its script also carries `#SBATCH --nodes=1`. In every case
 needs no `--nodes` line of its own to keep a job on one machine, and a `--ntasks`,
 `--cpus-per-task` or (for an ExtOpt step) `--nodes` it does carry is replaced rather than
 honoured.
+
+## How a job's memory is requested
+
+An input that declares its memory shapes the request: ORCA's `%maxcore` asks for
+`ceil(maxcore × pal ÷ 0.75)` MB, Q-Chem's `mem_total` for its declared peak. A header
+whose own `--mem` or `--mem-per-cpu` already covers that stands untouched; a short or
+absent one is replaced by the `--mem-per-cpu` that covers it, and the log names both
+numbers. An input that declares nothing keeps the header's memory as written.
+
+A header that grants its memory per GPU (`--mem-per-gpu`) stands as written too, whatever
+the input declares: `sbatch` accepts one of `--mem`, `--mem-per-cpu` and `--mem-per-gpu`
+and refuses a script that carries two. What such a grant comes to depends on the GPU
+count, so the declared requirement is not held against it, and a warning in the log says
+so with both values — size `--mem-per-gpu` for the job yourself.
+
+## Where a job's output goes
+
+Every job leaves two files beside its input: `<name>.runlog`, the job's own account of
+how it ran, and `<name>.err`. A step reads the runlog to learn how its job ended, so the
+file has to be where the step looks for it. ChemRefine therefore decides both itself: on
+the `sbatch` command line, which `sbatch` reads ahead of its environment, and for the
+tasks of a [job array](#job-arrays) inside the script, where each task redirects its own
+output. An exported `SBATCH_OUTPUT` moves no runlog and an exported `SBATCH_ERROR` no
+`.err`; the job's name is on the command line too, so `SBATCH_JOB_NAME` does not rename
+it.
+
+What the command line does not name is read as `sbatch` documents it, the environment
+ahead of the header: an exported `SBATCH_PARTITION` or `SBATCH_ACCOUNT` replaces the
+header's. Memory follows the same order, kind by kind: `SBATCH_MEM_PER_CPU` replaces a
+script's `--mem-per-cpu`, the one ChemRefine derived included, and `SBATCH_MEM_PER_NODE`
+a header's `--mem`.
 
 ## Job arrays
 

@@ -91,7 +91,11 @@ validates with — so every knob, enum and default is current by construction:
 
 - **Steps**: add/remove/reorder (numbering stays contiguous automatically), engine
   dropdown from the live registry, operation, template override, `on_failure`,
-  per-step charge/multiplicity.
+  per-step charge/multiplicity. A new step takes the previous step's engine, and the
+  first one waits for you to choose. An engine name is read in any case, as the config
+  reads it, so a loaded `ORCA` step shows `orca`'s operations and fields.
+- **Executables**: the program-name field suggests the keys the registered engines read
+  from `executables:`, the ones the engine table lists.
 - **Engine options**: a subform from the engine's own declared options model. Engines
   configured through their template (ORCA) say so instead of showing an invented form.
 - **Quantum components**: `qiskit` exposes mapper, algorithm, ansatz, reference,
@@ -204,8 +208,8 @@ three- or four-character label is scaled down rather than sprawling over its nei
 Each number is sized from **its own atom's distance from the camera**, so it keeps the same
 proportion to the atom it names wherever that atom sits in the structure. The spheres are
 perspective-projected — a hydrogen at the front of an 8 Å-deep molecule is drawn about 1.4×
-the size of an identical one at the back — and a label that ignored that fitted its blob at
-one depth and overflowed it at another. A number whose atom passes behind the camera
+the size of an identical one at the back — and a label that ignored that would fit its blob
+at one depth and overflow it at another. A number whose atom passes behind the camera
 disappears with it.
 
 Each number's texture is **re-drawn at the resolution it is being shown at**, so a label
@@ -280,10 +284,15 @@ the tab for as long as the tab does, and is gone on reload. Set
 Then talk:
 the agent uses the same tools as everywhere else. Mutating actions **suspend** the
 agent and appear as allow/deny cards naming the exact call and its arguments; nothing
-touches disk or starts compute until you click *allow*. The panel needs the local
-server, so the online playground shows a note instead.
+touches disk or starts compute until you click *allow*. If the turn fails after your
+verdicts were applied — the model endpoint dropping, say — the cards do not come back:
+the calls you allowed have already run, and nothing is left for them to answer. The
+conversation keeps them, though: your message and the changes that ran, with what they
+returned, are there for the agent's next turn, so it knows what already happened. The
+panel needs the local server, so the online playground shows a note instead.
 
-When the agent saves the config, **the builder loads it** — the form and the YAML pane
+When the agent saves the config, **the builder loads it** — even on a turn that fails
+after the save — the form and the YAML pane
 update, and the right column switches back to `input.yaml` so you see what changed. The
 agent is told about whichever file the builder currently has open, so *"add a freq step
 to that"* means the one on your screen. If you have unsaved edits of your own, nothing is

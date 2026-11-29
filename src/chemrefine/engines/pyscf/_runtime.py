@@ -27,12 +27,11 @@ def _host(array: Any) -> NDArray[Any]:
 
     The one seam through which an array leaves the SCF object. gpu4pyscf keeps its orbital
     coefficients and occupations as CuPy arrays, whose documented way home is ``.get()``;
-    numpy and pyscf refuse a CuPy operand, so every downstream ``@``, ``ao2mo`` and Boys
-    localisation fails after the SCF and gradient have already succeeded — with the CPU
-    fallback the only reason ``device: cuda`` and ``save_tensors`` ever worked together.
-    Applied to every array read off ``mf`` or its kernels rather than at the one site that
-    happened to fail, so the rule is "arrays leaving the SCF are host arrays" and a future
-    reader inherits it. A numpy array has no ``.get`` and passes straight through.
+    numpy and pyscf refuse a CuPy operand, so without this every downstream ``@``,
+    ``ao2mo`` and Boys localisation would fail after the SCF and gradient had already
+    succeeded. Applied to every array read off ``mf`` or its kernels rather than at
+    whichever site fails first, so the rule is "arrays leaving the SCF are host arrays"
+    and a future reader inherits it. A numpy array has no ``.get`` and passes straight through.
     """
     transfer = getattr(array, "get", None)
     if callable(transfer) and not isinstance(array, np.ndarray):
@@ -56,8 +55,8 @@ def build_mol(
     """Return a ``pyscf.gto.Mole`` built from Cartesian coordinates.
 
     Coordinates are converted to Bohr internally so ``mol.unit = "Bohr"``
-    and downstream gradients come out in Hartree/Bohr (matching ORCA's
-    ``.engrad`` convention).
+    and downstream gradients come out in Hartree/Bohr (the unit every
+    gradient channel here carries).
     """
     from pyscf import gto
 
@@ -115,10 +114,10 @@ def _build_scf(
 def run_dft(
     mol: Any,
     *,
-    method: str = "dft",
+    method: str,
     xc: str | None,
     use_df: bool,
-    want_gpu: bool = False,
+    want_gpu: bool,
     nthreads: int = 1,
     dograd: bool = True,
 ) -> tuple[float, list[list[float]], dict[str, Any], Any]:
@@ -128,18 +127,12 @@ def run_dft(
     GPU path uses :mod:`gpu4pyscf.dft` when ``want_gpu`` is true and the
     import succeeds; otherwise the calculation runs on CPU.
 
-    ``use_df`` and ``xc`` have **no default here on purpose** — the caller must say.
-    What "unspecified" means belongs to
-    :class:`~chemrefine.engines.pyscf.options.PyscfOptions` alone: ``use_df``'s old
-    ``False`` was a fourth spelling of that decision, sitting on the off state after
-    the model flipped on — exactly the drift that shipped twice (the
-    model-vs-calculator split the comment in ``extopt_calc`` recounts), latent only
-    because the one caller passes explicitly. ``xc``'s old ``"pbe"`` was the same
-    shape one release later: once the model stopped defaulting the level of theory,
-    a literal here would have been the last silent spelling of it. A ``dft`` call
+    The SCF knobs — ``method``, ``xc``, ``use_df``, ``want_gpu`` — have **no default
+    here**: what an unspecified knob means belongs to
+    :class:`~chemrefine.engines.pyscf.options.PyscfOptions` alone, and a default here
+    would be a second spelling of it, free to drift from the model's. A ``dft`` call
     with ``xc=None`` is refused by name — the API-boundary half of
-    ``PyscfOptions.require_level_of_theory``'s rule. Knobs with no default cannot
-    drift.
+    ``PyscfOptions.require_level_of_theory``'s rule.
 
     ``gradient`` is returned as a list of ``[gx, gy, gz]`` rows when
     ``dograd`` is true, otherwise as an empty list. ``mf`` is returned
@@ -259,14 +252,10 @@ def save_tensors(
     one-electron tensor, ``h2e`` for the two-electron tensor) name the
     format for whatever reads the file — chemrefine only writes it.
 
-    There is deliberately no reader here. A ``print_tensors_file`` pretty-printer sat
-    beside this for a long time with no caller in the package, which cost more than the
-    lines: it was the one ``np.load`` in ChemRefine without ``allow_pickle=False`` (see
-    :func:`chemrefine.cache._read_arrays`, where that flag is the stated reason a cache
-    load cannot execute code), so a reader comparing the two learned the wrong rule from
-    code nothing ran. Anything consuming these tensors is downstream analysis, and it
-    should load them with ``allow_pickle=False`` like every other ``.npz`` this package
-    reads.
+    There is deliberately no reader here: anything consuming these tensors is downstream
+    analysis, and it should load them with ``allow_pickle=False`` like every other ``.npz``
+    this package reads (:func:`chemrefine.cache._read_arrays` gives that flag as the reason
+    a cache load cannot execute code).
     """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)

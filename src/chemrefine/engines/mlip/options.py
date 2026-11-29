@@ -1,8 +1,6 @@
 """Pydantic validator for MLIP engine YAML options.
 
-Mirrors :class:`chemrefine.engines.pyscf.options.PyscfOptions` so a
-new engine implementer adds an ``options.py`` per backend by the
-same pattern. Both the direct (:class:`~chemrefine.engines.mlip.engine.MlipEngine`)
+Both the direct (:class:`~chemrefine.engines.mlip.engine.MlipEngine`)
 and ExtOpt (:class:`~chemrefine.engines.mlip.extopt_engine.MlipExtOptEngine`)
 engines route ``step.options`` through this validator instead of
 reading the raw YAML dict.
@@ -15,7 +13,8 @@ from typing import Any, Self
 from pydantic import AliasChoices, ConfigDict, Field, field_validator, model_validator
 
 from chemrefine.config import reject_shell_unsafe
-from chemrefine.engines._options import EngineOptions, ExtOptOptions, refuse_template_knobs
+from chemrefine.engines._options import EngineOptions, refuse_template_knobs
+from chemrefine.engines.orca.extopt.engine import ExtOptOptions
 
 
 class MlipOptions(EngineOptions):
@@ -36,18 +35,22 @@ class MlipOptions(EngineOptions):
         "",
         validation_alias=AliasChoices("model_name", "model", "size"),
     )
-    """The model *weights* for the chosen backend, in that library's own spelling.
+    """The model *weights* for the chosen backend: a release of the chosen library, in its
+    own spelling (:attr:`~chemrefine.engines.mlip.registry.MlipLibrary.releases`; the backend
+    table in the docs lists each library's). YAML aliases: ``model``, ``size``.
 
-    A MACE size (``small``/``medium``/``large``), a FAIRChem checkpoint
-    (``uma-s-1p2``/``uma-s-1p1``/``esen-…``), a SevenNet id (``7net-0``), an ORB
-    loader (``orb_v3_…``). YAML aliases: ``model``, ``size``.
+    Under a ``task_name`` whose library declares its releases
+    (:attr:`~chemrefine.engines.mlip.registry.MlipLibrary.releases`), any other name is
+    refused before the run starts, whatever the step's template does with it: a template's
+    own knobs belong in ``extra``, and a checkpoint in ``model_path``.
 
-    Unset means **the chosen library's own default** — FAIRChem's builder fills in
-    ``uma-s-1p2``, MACE's and SevenNet's loaders theirs — because a default spelled
-    *here* would have to be right for every library at once, and the old ``uma-s-1p2``
-    was not: it reached every non-FAIRChem step's template too, surviving only because a
-    buggy builder happened to drop it. For a training step, unset means training from
-    scratch (``started_from: scratch`` in the runlog).
+    Unset means **the chosen library's own default** — its builder's — because a default
+    spelled *here* would have to be right for every library at once, and no release name
+    is. For a training step, unset means where the library's own training starts when told
+    nothing: the trainer's declared release
+    (:attr:`~chemrefine.engines.mlip.train.base.TrainerBase.default_foundation`), named
+    as ``started_from`` in the runlog and in the sidecar, or from scratch (``scratch`` in
+    the runlog, ``null`` in the sidecar).
     """
 
     task_name: str = Field(
@@ -56,9 +59,9 @@ class MlipOptions(EngineOptions):
     )
     """The method / head / family — **the only key that selects a builder**.
 
-    A FAIRChem head (``omol``/``omat``/``odac``/``oc20``/``oc22``/``oc25``/``omc``),
-    ``mace_off``/``mace_mp``/``mace_omol``, ``chgnet``, ``sevenn``, or ``orb``. YAML alias:
-    ``task``.
+    A task name a registered library answers to
+    (:func:`~chemrefine.engines.mlip.registry.registered_backends`; the backend table in the
+    docs lists them). YAML alias: ``task``.
     """
 
     model_path: str | None = None
@@ -82,10 +85,11 @@ class MlipOptions(EngineOptions):
     def _shell_safe(cls, v: str | None) -> str | None:
         """Hold both selection strings to the shell rule the other bash-bound values obey.
 
-        ``mlip-train`` records ``model_path or model_name`` as the runlog's
-        ``started_from`` row, which lands in the unquoted header heredoc — the same
-        channel ``operation`` and ``executables`` are refused metacharacters for, and
-        the one through which ``model_name: 'x$(…)'`` executed on the compute node.
+        ``mlip-train`` records ``model_path`` or ``model_name`` (unset, its trainer's
+        declared default) as the runlog's ``started_from`` row, which lands in the
+        unquoted header heredoc — the same channel ``operation`` and ``executables``
+        are refused metacharacters for, and the one through which
+        ``model_name: 'x$(…)'`` executed on the compute node.
         :func:`chemrefine.job_log.bash_header` refuses the value again at emission;
         this is the boundary half of the same rule, so the mistake is named at config
         load with the knob that carries it. Real model names and checkpoint paths never
@@ -179,7 +183,8 @@ class MlipTrainOptions(MlipOptions):
     """Seed for the train/validation/test split, so a re-run reproduces the same partition.
 
     Non-negative because ``numpy.random.default_rng`` refuses anything else with a bare
-    ``ValueError`` — raised in ``prepare``, after every labelling step upstream had run."""
+    ``ValueError`` — which would be raised in ``prepare``, after every labelling step
+    upstream has run."""
 
     valid_fraction: float = Field(0.1, ge=0, lt=1)
     """Share of the structures held out to validate on.

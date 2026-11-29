@@ -4,8 +4,8 @@ from chemrefine.engines.qiskit.workflow import run_job
 
 result = run_job(
     "$XYZ_PATH",
-    charge=int("$CHARGE"),
-    multiplicity=int("$MULTIPLICITY"),
+    charge=$CHARGE,
+    multiplicity=$MULTIPLICITY,
     options=json.loads("$OPTIONS_JSON"),
     artifact_dir=".",
 )

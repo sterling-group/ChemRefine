@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import errno
+import os
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -10,7 +13,8 @@ from ase import Atoms
 
 from chemrefine import io, pipeline
 from chemrefine.config import Config, StepConfig
-from chemrefine.errors import ChemRefineError, ConfigError
+from chemrefine.errors import ChemRefineError, ConfigError, OutputTreeError
+from chemrefine.quantities import DEFAULT_TEMPERATURE_K
 from chemrefine.step import RunPlan, StepMode
 
 
@@ -35,8 +39,8 @@ def _config(tmp_path: Path, **overrides) -> Config:
 
 
 def test_bootstrap_from_xyz_file(tmp_path: Path):
-    io.write_xyz([_h2()], ["seed"], step_number=0, output_dir=tmp_path)
     seed = tmp_path / "step0_seed.xyz"
+    io.write_single_xyz(_h2(), seed)
     cfg = _config(tmp_path, input=seed)
     state = pipeline.bootstrap(cfg)
     assert len(state.structures) == 1
@@ -79,7 +83,8 @@ def test_bootstrap_from_xyz_with_trailing_blank_lines(tmp_path: Path):
 
 def test_bootstrap_from_directory(tmp_path: Path):
     seed_dir = tmp_path / "seeds"
-    io.write_xyz([_h2(), _h2()], ["a", "b"], step_number=0, output_dir=seed_dir)
+    for sid in ("a", "b"):
+        io.write_single_xyz(_h2(), seed_dir / f"step0_{sid}.xyz")
     cfg = _config(tmp_path, input=seed_dir)
     state = pipeline.bootstrap(cfg)
     assert len(state.structures) == 2
@@ -139,6 +144,7 @@ def test_bootstrap_unsupported_format_raises(tmp_path: Path):
     [
         ("missing.xyz", None),
         ("short.xyz", "3\n\nH 0 0 0\nH 0.7 0 0\n"),
+        ("count.xyz", "3\n"),
         ("header.xyz", "abc\n\nH 0 0 0\n"),
         ("words.xyz", "1\n\nH x y z\n"),
         ("binary.xyz", b"\xff\xfe\x00garbage\n"),
@@ -173,6 +179,44 @@ def test_bootstrap_refuses_a_seed_directory_whose_files_hold_no_frames(tmp_path:
     (seeds / "a.xyz").write_text("", encoding="utf-8")
     with pytest.raises(ConfigError, match="holds no structures"):
         pipeline.bootstrap(_config(tmp_path, input=seeds))
+
+
+@pytest.mark.parametrize("seed", ["seed.xyz", "seeds", "smiles.csv", "the default"])
+def test_bootstrap_refuses_a_seed_it_cannot_reach_with_the_systems_reason(
+    tmp_path: Path, unsearchable: Callable[[Path], Path], seed: str
+):
+    """A seed under a directory this account cannot search is one refusal on every Python.
+
+    ``Path.is_dir`` and ``Path.is_file`` raise there on Python 3.11 to 3.13 and answer
+    ``False`` on 3.14: the default seed was a traceback on the one and "does not exist" on
+    the other, and a seed *directory* was dispatched on its name alone and refused as an
+    unsupported format. The path cannot be told a directory from a file, so the
+    filesystem's own reason is the answer.
+    """
+    private = tmp_path / "private"
+    (private / "seeds").mkdir(parents=True)
+    for xyz in (private / "seed.xyz", private / "seeds" / "a.xyz", private / "step1.xyz"):
+        xyz.write_text("1\n\nH 0 0 0\n", encoding="utf-8")
+    (private / "smiles.csv").write_text("smiles\nO\n", encoding="utf-8")
+    unsearchable(private)
+    if seed == "the default":
+        path = private / "step1.xyz"
+        cfg = _config(tmp_path, input=None, template_dir=private)
+    else:
+        path = private / seed
+        cfg = _config(tmp_path, input=path)
+
+    with pytest.raises(ConfigError) as refused:
+        pipeline.bootstrap(cfg)
+
+    assert str(refused.value) == f"cannot seed from {path}: Permission denied"
+
+
+def test_a_default_seed_that_is_no_file_is_refused_as_one_that_does_not_exist(tmp_path: Path):
+    """The default is a file's name: a directory there is not seeded from, on any Python."""
+    (tmp_path / "templates" / "step1.xyz").mkdir(parents=True)
+    with pytest.raises(ConfigError, match="no 'input' declared and default"):
+        pipeline.bootstrap(_config(tmp_path, input=None))
 
 
 @pytest.mark.parametrize("literal", ["nan", "inf", "-inf"])
@@ -210,6 +254,30 @@ def test_bootstrap_from_smiles_csv_empty_raises(tmp_path: Path):
         pipeline.bootstrap(cfg)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode")
+def test_a_seed_the_output_tree_will_not_take_is_its_refusal_not_a_bad_seed(tmp_path: Path):
+    """A ``_seed/`` the run cannot write is the output tree's refusal, not the seed file's.
+
+    The seed reader's net turns what reading the CSV raises into a ``ConfigError`` naming
+    that file. A ``_seed/`` the run cannot create is no fault of the file, and leaves as
+    ``OutputTreeError`` naming the structure it was writing and the directory refused.
+    """
+    csv = tmp_path / "smiles.csv"
+    csv.write_text("smiles\nC\n", encoding="utf-8")
+    cfg = _config(tmp_path, input=csv)
+    cfg.output_dir.mkdir()
+    cfg.output_dir.chmod(0o555)
+    try:
+        with pytest.raises(OutputTreeError) as excinfo:
+            pipeline.bootstrap(cfg)
+    finally:
+        cfg.output_dir.chmod(0o755)
+    seeds = cfg.output_dir / "_seed"
+    assert str(excinfo.value) == (
+        f"cannot write {seeds / 'structure_0.xyz'}: {seeds}: Permission denied"
+    )
+
+
 def test_run_stops_early_when_a_step_produces_no_survivors(tmp_path: Path):
     """A step whose sample method filters every survivor must halt the pipeline."""
     from chemrefine.engines.api import ENGINES, register
@@ -235,7 +303,7 @@ def test_run_stops_early_when_a_step_produces_no_survivors(tmp_path: Path):
 
     try:
         seed_dir = tmp_path / "seeds"
-        io.write_xyz([_h2()], ["a"], step_number=0, output_dir=seed_dir)
+        io.write_single_xyz(_h2(), seed_dir / "step0_a.xyz")
         cfg = _config(
             tmp_path,
             input=seed_dir,
@@ -259,7 +327,7 @@ def test_run_stops_early_when_a_step_produces_no_survivors(tmp_path: Path):
 
 def test_run_executes_each_step_in_order(tmp_path: Path):
     seed = tmp_path / "step0_seed.xyz"
-    io.write_xyz([_h2()], ["seed"], step_number=0, output_dir=tmp_path)
+    io.write_single_xyz(_h2(), seed)
     cfg = _config(
         tmp_path,
         input=seed,
@@ -276,7 +344,7 @@ def test_run_executes_each_step_in_order(tmp_path: Path):
 def test_run_writes_steps_csv(tmp_path: Path):
     """A full run emits the cumulative ``steps.csv`` energy summary."""
     seed = tmp_path / "step0_seed.xyz"
-    io.write_xyz([_h2()], ["seed"], step_number=0, output_dir=tmp_path)
+    io.write_single_xyz(_h2(), seed)
     cfg = _config(
         tmp_path,
         input=seed,
@@ -307,9 +375,8 @@ def test_run_aligns_csv_and_cache_for_more_than_ten_structures(tmp_path: Path):
     from chemrefine import cache
 
     seed_dir = tmp_path / "seeds"
-    io.write_xyz(
-        [_h2() for _ in range(12)], [str(i) for i in range(12)], step_number=0, output_dir=seed_dir
-    )
+    for i in range(12):
+        io.write_single_xyz(_h2(), seed_dir / f"step0_{i}.xyz")
     cfg = _config(tmp_path, input=seed_dir)
 
     # Seeds bootstrap in natural order (10/11 after 2), not lexical.
@@ -335,7 +402,8 @@ def test_run_aligns_csv_and_cache_for_more_than_ten_structures(tmp_path: Path):
 def test_run_threads_state_between_steps(tmp_path: Path):
     # Two seed files in a directory.
     seed_dir = tmp_path / "seeds"
-    io.write_xyz([_h2(), _h2()], ["a", "b"], step_number=0, output_dir=seed_dir)
+    for sid in ("a", "b"):
+        io.write_single_xyz(_h2(), seed_dir / f"step0_{sid}.xyz")
     cfg = _config(
         tmp_path,
         input=seed_dir,
@@ -357,7 +425,7 @@ def test_run_threads_state_between_steps(tmp_path: Path):
 
 def test_run_second_call_hits_cache(tmp_path: Path):
     seed_dir = tmp_path / "seeds"
-    io.write_xyz([_h2()], ["a"], step_number=0, output_dir=seed_dir)
+    io.write_single_xyz(_h2(), seed_dir / "step0_a.xyz")
     cfg = _config(
         tmp_path,
         input=seed_dir,
@@ -486,7 +554,8 @@ def test_steps_csv_reports_the_energy_the_step_filtered_on(tmp_path: Path):
             ],
         )
         seed_dir = tmp_path / "seeds"
-        io.write_xyz([_h2() for _ in range(3)], ["0", "1", "2"], 0, seed_dir)
+        for i in range(3):
+            io.write_single_xyz(_h2(), seed_dir / f"step0_{i}.xyz")
         cfg = cfg.model_copy(update={"input": seed_dir})
 
         pipeline.run(cfg)
@@ -507,7 +576,7 @@ def test_steps_csv_defaults_to_electronic_without_a_sample(tmp_path: Path):
     import pandas as pd
 
     seed_dir = tmp_path / "seeds"
-    io.write_xyz([_h2()], ["0"], 0, seed_dir)
+    io.write_single_xyz(_h2(), seed_dir / "step0_0.xyz")
     cfg = _config(tmp_path, input=seed_dir)
     pipeline.run(cfg)
     df = pd.read_csv(cfg.output_dir / "steps.csv")
@@ -556,14 +625,17 @@ def test_steps_csv_is_summarised_at_the_steps_own_temperature(tmp_path: Path):
         energies_hartree=energies,
         structure_ids=ids,
         step_number=1,
-        output_dir=tmp_path / "at77",
+        path=tmp_path / "at77" / "steps.csv",
         temperature_k=77.0,
+        energy_type="electronic",
     )
     io.save_step_csv(
         energies_hartree=energies,
         structure_ids=ids,
         step_number=1,
-        output_dir=tmp_path / "at_room",
+        path=tmp_path / "at_room" / "steps.csv",
+        temperature_k=DEFAULT_TEMPERATURE_K,
+        energy_type="electronic",
     )
     written = pd.read_csv(cfg.output_dir / "steps.csv")
     cold = pd.read_csv(tmp_path / "at77" / "steps.csv")
@@ -686,7 +758,8 @@ def test_a_step_that_can_submit_is_still_preflighted(
 def _two_step_seeded(tmp_path: Path) -> Config:
     """A two-seed, two-step fake-engine config, ready for `pipeline.run`."""
     seed_dir = tmp_path / "seeds"
-    io.write_xyz([_h2(), _h2()], ["a", "b"], 0, seed_dir)
+    for sid in ("a", "b"):
+        io.write_single_xyz(_h2(), seed_dir / f"step0_{sid}.xyz")
     return _config(
         tmp_path,
         input=seed_dir,
@@ -810,9 +883,21 @@ def _dead_pid() -> int:
     return proc.pid
 
 
+def _unlink_refused_for(path: Path) -> Callable[..., None]:
+    """``Path.unlink`` as a read-only mount answers it for ``path``; any other file as usual."""
+    real_unlink = Path.unlink
+
+    def unlink(self: Path, missing_ok: bool = False) -> None:
+        if self == path:
+            raise OSError(errno.EROFS, os.strerror(errno.EROFS), str(self))
+        real_unlink(self, missing_ok=missing_ok)
+
+    return unlink
+
+
 def test_run_lock_is_released_after_a_clean_run(tmp_path: Path):
     seed = tmp_path / "step0_seed.xyz"
-    io.write_xyz([_h2()], ["seed"], step_number=0, output_dir=tmp_path)
+    io.write_single_xyz(_h2(), seed)
     cfg = _config(tmp_path, input=seed)
     pipeline.run(cfg)
     assert not (cfg.output_dir / pipeline.RUN_LOCK_NAME).exists()
@@ -841,12 +926,12 @@ def test_run_lock_is_reentrant_within_one_process(tmp_path: Path):
 
 
 def test_an_error_under_the_reentrant_lock_carries_no_lock_context(tmp_path: Path):
-    """The inner acquisition yields outside the handler, so a traceback starts at the error.
+    """A traceback out of the inner acquisition starts at the real error.
 
-    Yielding from inside ``except FileExistsError`` ran the whole inner action with that
-    exception still active, and any error the action raised was chained to it: every
-    traceback that escaped a run opened with "During handling of the above exception
-    (FileExistsError: … run.lock)", pointing the reader at the lock before the real error.
+    The inner acquisition reads its own pid and yields before it claims or links anything,
+    so no exception is being handled while the inner action runs: an error it raises
+    chains to nothing, where one raised inside a handler would open every traceback with
+    "During handling of the above exception", pointing the reader at the lock first.
     """
     outputs = tmp_path / "outputs"
     with (
@@ -901,7 +986,6 @@ def test_two_reclaimers_cannot_both_acquire(tmp_path: Path, monkeypatch: pytest.
     `unlink()` reclaim this interleaving deleted the winner's fresh lock and both
     acquired — the one state the lock exists to prevent.
     """
-    import os
     import socket
 
     from chemrefine.errors import RunLockError
@@ -938,7 +1022,6 @@ def test_a_fresh_lock_swept_up_by_a_reclaim_is_restored(
     (`os.link`, atomic fail-if-exists) and this driver answers to it — instead of
     silently holding a lock that names somebody else.
     """
-    import os
     import socket
 
     from chemrefine.errors import RunLockError
@@ -974,7 +1057,6 @@ def test_a_swept_up_lock_that_cannot_be_restored_is_reported(
     must at least be loud: an error names both drivers, and the claim file survives as
     the only remaining copy of the swept-up record.
     """
-    import os
     import socket
 
     from chemrefine.errors import RunLockError
@@ -1028,7 +1110,6 @@ def test_release_leaves_a_lock_that_is_no_longer_ours(tmp_path: Path):
     against a run that was in fact alive, the unconditional release then removed the
     *new* holder's lock on exit, reopening the tree to a third driver.
     """
-    import os
     import socket
 
     outputs = tmp_path / "outputs"
@@ -1056,17 +1137,224 @@ def test_a_foreign_hosts_lock_is_never_reclaimed(tmp_path: Path):
         pass
 
 
-def test_a_filesystem_that_refuses_hard_links_is_the_locks_own_refusal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def _plant_namespaced_lock(output_dir: Path, *, pid: int, namespace: str | None) -> Path:
+    """A lock on this host as a driver in ``namespace`` would have written it."""
+    import json
+    import socket
+
+    lock = _write_lock(output_dir, host=socket.gethostname(), pid=pid)
+    record = json.loads(lock.read_text(encoding="utf-8"))
+    if namespace is not None:
+        record["pidns"] = namespace
+    lock.write_text(json.dumps(record), encoding="utf-8")
+    return lock
+
+
+def test_a_lock_naming_this_pid_that_this_process_did_not_take_is_another_drivers(
+    tmp_path: Path,
 ):
-    """A mount with no hard links cannot hold the lock; that is a RunLockError, not a
-    traceback — the exit-code contract holds for the one primitive the lock is built on."""
-    import os
+    """Reentrancy is what this process holds, not what the file says.
+
+    Two containers on one host each have a pid 1, and commonly the host's name. Read off
+    the file, a lock naming this host and this pid was this process's own, taken further
+    out: a second driver whose pid was the same number in another container yielded
+    straight into a tree the first was working in. The lock here names this very pid and
+    was never taken by this process, so it is another driver's, and it stands.
+    """
+    import socket
 
     from chemrefine.errors import RunLockError
 
+    outputs = tmp_path / "outputs"
+    lock = _write_lock(outputs, host=socket.gethostname(), pid=os.getpid())
+    planted = lock.read_text(encoding="utf-8")
+    with (
+        pytest.raises(RunLockError, match=rf"names pid {os.getpid()} on "),
+        pipeline.run_lock(outputs),
+    ):
+        pass
+    assert lock.read_text(encoding="utf-8") == planted
+    assert pipeline._HELD == {}
+
+
+def test_a_holder_in_another_pid_namespace_is_never_probed_or_reclaimed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A pid means nothing outside the container that recorded it.
+
+    A driver inside a container holds the tree; from the host, or from a second container,
+    its pid names some other process or none at all. Probed all the same, a live holder
+    read as dead and its lock was reclaimed from under it. The record now says which
+    namespace its pid belongs to, and from any other the holder cannot be probed — held,
+    like a lock on another host — while one recorded in this namespace, or with none, is
+    probed and reclaimed as before.
+    """
+    from chemrefine import slurm
+    from chemrefine.errors import RunLockError
+
+    outputs = tmp_path / "outputs"
+    monkeypatch.setattr(slurm, "pid_namespace", lambda: "pid:[4026531836]")
+
+    lock = _plant_namespaced_lock(outputs, pid=_dead_pid(), namespace="pid:[4026532999]")
+    status = pipeline.lock_status(outputs)
+    assert (status.held, status.alive) == (True, None)
+    with (
+        pytest.raises(RunLockError, match="in another PID namespace") as refused,
+        pipeline.run_lock(outputs),
+    ):
+        pass
+    assert "delete the lock file and retry" in str(refused.value)
+    assert lock.exists(), "a holder that cannot be probed is never reclaimed"
+
+    for same in ("pid:[4026531836]", None):
+        _plant_namespaced_lock(outputs, pid=_dead_pid(), namespace=same)
+        assert pipeline.lock_status(outputs).held is False
+        with pipeline.run_lock(outputs):
+            pass
+        assert not lock.exists()
+
+    # A host whose kernel names no namespace cannot say the record's is its own.
+    monkeypatch.setattr(slurm, "pid_namespace", lambda: None)
+    _plant_namespaced_lock(outputs, pid=_dead_pid(), namespace="pid:[4026531836]")
+    with pytest.raises(RunLockError, match="in another PID namespace"), pipeline.run_lock(outputs):
+        pass
+
+
+def test_the_lock_records_the_namespace_its_pid_belongs_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Written where the kernel names one, left out where it names none.
+
+    The record on a host with no ``/proc`` is the three fields it always was, so a lock
+    written there reads as one written before namespaces were recorded.
+    """
+    import json
+    import socket
+
+    from chemrefine import slurm
+
+    outputs = tmp_path / "outputs"
+    lock = outputs / pipeline.RUN_LOCK_NAME
+    monkeypatch.setattr(slurm, "pid_namespace", lambda: "pid:[4026531836]")
+    with pipeline.run_lock(outputs):
+        record = json.loads(lock.read_text(encoding="utf-8"))
+        assert record.pop("started")
+        assert record == {
+            "pid": os.getpid(),
+            "host": socket.gethostname(),
+            "pidns": "pid:[4026531836]",
+        }
+        with pipeline.run_lock(outputs):
+            assert lock.exists(), "its own lock, taken further out, is still its own"
+    assert not lock.exists()
+
+    monkeypatch.setattr(slurm, "pid_namespace", lambda: None)
+    with pipeline.run_lock(outputs):
+        assert set(json.loads(lock.read_text(encoding="utf-8"))) == {"pid", "host", "started"}
+        with pipeline.run_lock(outputs):
+            pass
+    assert not lock.exists()
+
+
+def test_a_lock_whose_namespace_is_no_name_is_unreadable(tmp_path: Path):
+    """A record damaged from outside names no holder, and is refused as every such lock is."""
+    import json
+    import socket
+
+    from chemrefine.errors import RunLockError
+
+    outputs = tmp_path / "outputs"
+    lock = _write_lock(outputs, host=socket.gethostname(), pid=_dead_pid())
+    record = json.loads(lock.read_text(encoding="utf-8")) | {"pidns": 7}
+    lock.write_text(json.dumps(record), encoding="utf-8")
+    assert pipeline._lock_holder(lock) is None
+    lock.write_text("[1, 2]", encoding="utf-8")
+    assert pipeline._lock_holder(lock) is None
+    with pytest.raises(RunLockError, match="exists but is unreadable"), pipeline.run_lock(outputs):
+        pass
+
+
+def test_a_forked_childs_inherited_table_is_no_lock_of_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """What the process holds is asked of the table *and* the pid.
+
+    A child forked while its parent holds the lock inherits the table with the parent's
+    record in it. It took nothing: the record names the parent's pid, so the child is
+    refused like any other second driver.
+    """
+    from chemrefine.errors import RunLockError
+
+    outputs = tmp_path / "outputs"
+    lock = _plant_namespaced_lock(outputs, pid=os.getppid(), namespace=None)
+    parent = pipeline._lock_holder(lock)
+    assert parent is not None
+    monkeypatch.setitem(pipeline._HELD, lock, parent)
+    with pytest.raises(RunLockError, match=rf"pid {os.getppid()}"), pipeline.run_lock(outputs):
+        pass
+    assert lock.exists()
+
+
+def test_a_lock_replaced_under_its_holder_is_not_reentered(tmp_path: Path):
+    """The inner acquisition answers to whoever holds the path now.
+
+    The table says this process took the lock; the file says another driver holds it since
+    — an operator deleted a lock believed dead and a new run locked the tree. The inner
+    acquisition is then a second driver's, and is refused rather than waved through.
+    """
+    import socket
+
+    from chemrefine.errors import RunLockError
+
+    outputs = tmp_path / "outputs"
+    lock = outputs / pipeline.RUN_LOCK_NAME
+    with pipeline.run_lock(outputs):
+        lock.unlink()
+        _write_lock(outputs, host=socket.gethostname(), pid=os.getppid())
+        with pytest.raises(RunLockError, match=rf"pid {os.getppid()}"), pipeline.run_lock(outputs):
+            pass
+    assert pipeline._HELD == {}
+    holder = pipeline._lock_holder(lock)
+    assert holder is not None and holder.pid == os.getppid(), "the new holder's lock survives"
+
+
+def test_a_lock_deleted_under_its_holder_is_taken_anew_and_released_once(tmp_path: Path):
+    """With its lock gone from disk, the inner acquisition holds nothing to re-enter.
+
+    The table still names this process, the file no longer does, so the inner acquisition
+    claims the tree as any driver would and releases what it claimed. The outer exit then
+    finds neither its file nor its entry, and removes neither.
+    """
+    outputs = tmp_path / "outputs"
+    lock = outputs / pipeline.RUN_LOCK_NAME
+    with pipeline.run_lock(outputs):
+        outer = pipeline._HELD[lock]
+        lock.unlink()  # an operator deletes it, believing this run dead
+        with pipeline.run_lock(outputs):
+            inner = pipeline._lock_holder(lock)
+            assert inner is not None and pipeline._HELD[lock] is not outer
+        assert not lock.exists(), "the inner exit released the lock it took"
+        assert pipeline._HELD == {}
+    assert pipeline._HELD == {} and not lock.exists()
+
+
+@pytest.mark.parametrize(
+    "code",
+    [errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EXDEV],
+    ids=["vfat", "fuse-smb", "no-link-call", "union-branch"],
+)
+def test_a_filesystem_that_refuses_hard_links_is_the_locks_own_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+):
+    """A mount with no hard links cannot hold the lock; that is a RunLockError, not a
+    traceback — the exit-code contract holds for the one primitive the lock is built on.
+
+    Each answer such a mount gives is that refusal: vfat and exfat's ``EPERM``, the
+    ``EOPNOTSUPP`` or ``ENOSYS`` of some FUSE and SMB mounts, a union mount's ``EXDEV``."""
+    from chemrefine.errors import RunLockError
+
     def refuse(src, dst, **kwargs):
-        raise PermissionError(1, "Operation not permitted")
+        raise OSError(code, os.strerror(code))
 
     monkeypatch.setattr(os, "link", refuse)
     with (
@@ -1076,6 +1364,34 @@ def test_a_filesystem_that_refuses_hard_links_is_the_locks_own_refusal(
         pass  # pragma: no cover - never entered
     assert not (tmp_path / "outputs" / pipeline.RUN_LOCK_NAME).exists()
     assert not list((tmp_path / "outputs").glob(".chemrefine.lock.claim.*")), "no claim left"
+
+
+@pytest.mark.parametrize(
+    "code",
+    [errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EACCES, errno.EIO, errno.EMLINK],
+    ids=["full", "quota", "read-only", "permissions", "io", "link-count"],
+)
+def test_a_link_the_output_tree_refuses_is_its_refusal_not_the_locks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+):
+    """Any other refusal of the lock's link is the output tree's, naming the lock.
+
+    A full disk or quota, a read-only mount, a directory this account cannot write refuse
+    the link as they refuse any write: exit 11 with the file and the reason, not exit 10
+    sending the reader to move ``output_dir`` to a filesystem with hard links.
+    """
+    outputs = tmp_path / "outputs"
+    claim = outputs / f"{pipeline.RUN_LOCK_NAME}.claim.{os.getpid()}"
+
+    def refuse(src: object, dst: object, **kwargs: object) -> None:
+        raise OSError(code, os.strerror(code), str(src), None, str(dst))
+
+    monkeypatch.setattr(os, "link", refuse)
+    with pytest.raises(OutputTreeError) as excinfo, pipeline.run_lock(outputs):
+        pass  # pragma: no cover - never entered
+    lock = outputs / pipeline.RUN_LOCK_NAME
+    assert str(excinfo.value) == f"cannot write {lock}: {claim}: {os.strerror(code)}"
+    assert list(outputs.iterdir()) == [], "no lock and no claim left"
 
 
 def test_an_unreadable_lock_raises(tmp_path: Path):
@@ -1093,26 +1409,26 @@ def test_a_failed_record_write_leaves_no_lock_behind(
 ):
     """A full disk at the moment the record is written strands nothing.
 
-    Created empty with `O_EXCL` and written afterwards, the lock existed with no record for
-    as long as the write took — and for good when it failed: the ownership-checked release
-    could not recognise a 0-byte file as its own, and every later driver refused the tree as
-    "unreadable" until someone deleted it by hand. The record is now complete before the
-    lock exists, so the failure is the write's alone and the next command acquires cleanly.
+    The record is complete on disk before the lock exists, so the failure is the write's
+    alone — the output tree's refusal, naming the claim — and the next command acquires
+    cleanly. A lock created empty and written afterwards would outlive such a failure as a
+    0-byte file the ownership-checked release cannot recognise as its own, refused by every
+    later driver as unreadable until someone deleted it by hand.
     """
-    import errno
-
     outputs = tmp_path / "outputs"
-    real_write_text = Path.write_text
+    claim = outputs / f"{pipeline.RUN_LOCK_NAME}.claim.{os.getpid()}"
+    real_write_bytes = Path.write_bytes
 
-    def disk_full(self: Path, *args: object, **kwargs: object) -> int:
+    def disk_full(self: Path, data: bytes) -> int:
         if self.name.startswith(pipeline.RUN_LOCK_NAME):
-            raise OSError(errno.ENOSPC, "No space left on device")
-        return real_write_text(self, *args, **kwargs)
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        return real_write_bytes(self, data)
 
-    monkeypatch.setattr(Path, "write_text", disk_full)
-    with pytest.raises(OSError, match="No space left"), pipeline.run_lock(outputs):
+    monkeypatch.setattr(Path, "write_bytes", disk_full)
+    with pytest.raises(OutputTreeError) as excinfo, pipeline.run_lock(outputs):
         pass
-    monkeypatch.setattr(Path, "write_text", real_write_text)
+    monkeypatch.setattr(Path, "write_bytes", real_write_bytes)
+    assert str(excinfo.value) == f"cannot write {claim}: No space left on device"
     assert not (outputs / pipeline.RUN_LOCK_NAME).exists()
     assert not list(outputs.glob(f"{pipeline.RUN_LOCK_NAME}.claim.*"))
     with pipeline.run_lock(outputs):  # the tree is not stranded
@@ -1126,7 +1442,6 @@ def test_the_lock_is_linked_from_a_complete_record(tmp_path: Path, monkeypatch: 
     guarantee — a lock that exists is a record, never a file waiting for one.
     """
     import json
-    import os
 
     outputs = tmp_path / "outputs"
     real_link = os.link
@@ -1154,7 +1469,6 @@ def test_a_claimant_that_loses_the_link_race_answers_to_the_winner(
     must not reclaim — and refuses naming that pid, leaving the winner's lock and no claim
     residue of its own behind.
     """
-    import os
     import socket
 
     from chemrefine.errors import RunLockError
@@ -1178,19 +1492,219 @@ def test_a_claimant_that_loses_the_link_race_answers_to_the_winner(
     assert not list(outputs.glob(f"{pipeline.RUN_LOCK_NAME}.claim.*"))
 
 
+def test_the_inner_acquisition_writes_nothing(tmp_path: Path):
+    """Taken again inside a run, the lock is read and left: no claim stands beside it.
+
+    The inner acquisition reads its own pid in the lock before it writes anything. A claim
+    written and linked first would sit beside the lock for the whole inner run, and on a
+    disk that filled after the outer acquisition, refuse a run that already holds the tree.
+    """
+    outputs = tmp_path / "outputs"
+    with pipeline.run_lock(outputs):
+        outer = sorted(p.name for p in outputs.iterdir())
+        with pipeline.run_lock(outputs):
+            inner = sorted(p.name for p in outputs.iterdir())
+    assert outer == inner == [pipeline.RUN_LOCK_NAME]
+    assert list(outputs.iterdir()) == []
+
+
+def test_a_claim_the_tree_will_not_remove_leaves_the_writes_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    """On a read-only mount the claim's removal is refused too; the write's refusal goes on.
+
+    The write is why the lock could not be taken, and what the run reports. The removal's
+    refusal is logged beside it rather than raised in its place.
+    """
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    claim = outputs / f"{pipeline.RUN_LOCK_NAME}.claim.{os.getpid()}"
+    refused = OSError(errno.EROFS, os.strerror(errno.EROFS))
+
+    def read_only(self: Path, data: bytes) -> int:
+        raise refused
+
+    monkeypatch.setattr(Path, "write_bytes", read_only)
+    monkeypatch.setattr(Path, "unlink", _unlink_refused_for(claim))
+    with pytest.raises(OutputTreeError) as excinfo, pipeline.run_lock(outputs):
+        pass
+    assert excinfo.value.__cause__ is refused
+    assert (
+        f"could not clean up during OutputTreeError: cannot write {claim}: Read-only file system"
+        in caplog.text
+    )
+
+
+def test_a_release_the_tree_refuses_after_a_clean_run_is_its_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """After a run that returned, a lock the filesystem will not remove is that run's error.
+
+    Nothing else is in flight to report, and the lock left behind refuses every driver on
+    another host until someone deletes it: a wrapper learns that from this run's exit code,
+    not from the next run's refusal.
+    """
+    outputs = tmp_path / "outputs"
+    lock = outputs / pipeline.RUN_LOCK_NAME
+    with pytest.raises(OutputTreeError) as excinfo, pipeline.run_lock(outputs):
+        monkeypatch.setattr(Path, "unlink", _unlink_refused_for(lock))
+    assert str(excinfo.value) == f"cannot write {lock}: Read-only file system"
+
+
+def test_a_stale_lock_the_tree_will_not_move_is_its_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A dead holder's lock the filesystem will not rename away refuses the run by name.
+
+    A sticky directory guarding another account's lock answers ``EPERM``: the output tree's
+    refusal, naming the lock, which stays where it was.
+    """
+    import socket
+
+    outputs = tmp_path / "outputs"
+    lock = _write_lock(outputs, host=socket.gethostname(), pid=_dead_pid())
+
+    def sticky(src: object, dst: object) -> None:
+        raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), str(src), None, str(dst))
+
+    monkeypatch.setattr(os, "replace", sticky)
+    with pytest.raises(OutputTreeError) as excinfo, pipeline.run_lock(outputs):
+        pass
+    assert str(excinfo.value) == f"cannot write {lock}: Operation not permitted"
+    assert lock.exists()
+
+
+def test_a_swept_up_lock_the_filesystem_will_not_restore_stops_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A restore the filesystem refuses stops the run rather than lock beside the live one.
+
+    The reclaim swept up a live driver's fresh lock, and the link that would put it back is
+    refused — ``EPERM`` is what ``fs.protected_hardlinks`` answers for another account's
+    lock. A next pass would find the path empty and link this run's own lock into it, beside
+    the driver it swept up; the run stops with the output tree's refusal instead, which
+    names the swept-up run and what to do about it, and the swept-up record is kept.
+    """
+    import socket
+
+    outputs = tmp_path / "outputs"
+    lock = _write_lock(outputs, host=socket.gethostname(), pid=_dead_pid())
+    live_pid = os.getppid()
+    real_replace = os.replace
+    real_link = os.link
+
+    def overtaken(src: object, dst: object) -> None:
+        _write_lock(outputs, host=socket.gethostname(), pid=live_pid)
+        real_replace(src, dst)
+
+    def protected(src: object, dst: object, **kwargs: object) -> None:
+        if ".reclaim." in str(src):
+            raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), str(src), None, str(dst))
+        real_link(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "replace", overtaken)
+    monkeypatch.setattr(os, "link", protected)
+    with pytest.raises(OutputTreeError) as excinfo, pipeline.run_lock(outputs):
+        pass
+    claim = outputs / f"{pipeline.RUN_LOCK_NAME}.reclaim.{os.getpid()}"
+    refusal = str(excinfo.value)
+    assert refusal.startswith(f"cannot write {lock}: {claim}: Operation not permitted. ")
+    assert f"(pid {live_pid} on {socket.gethostname()}, started " in refusal
+    assert f"holds no lock, and its record is kept at {claim}. " in refusal
+    assert refusal.endswith(
+        "Wait for that run to end, or stop it, before running the command again."
+    )
+    assert isinstance(excinfo.value.__cause__, PermissionError), "the link's refusal is the cause"
+    assert pipeline._lock_holder(lock) is None, "no lock taken beside the swept-up run"
+    swept = pipeline._lock_holder(claim)
+    assert swept is not None and swept[1] == live_pid, "the swept-up record is kept"
+
+
 def test_pid_alive_reads_permission_denied_as_alive(monkeypatch: pytest.MonkeyPatch):
     """EPERM means the process exists and is somebody else's — alive, not stale.
 
     Deterministic via monkeypatch: probing a real foreign pid (e.g. 1) answers differently
     for root, and a suite whose verdict depends on who runs it pins nothing.
     """
-    import os
 
     def _deny(pid: int, sig: int) -> None:
         raise PermissionError
 
     monkeypatch.setattr(os, "kill", _deny)
     assert pipeline._pid_alive(12345) is True
+
+
+@pytest.mark.parametrize("pid", [0, -1, -7], ids=["zero", "every-process", "a-process-group"])
+def test_a_number_that_is_no_processes_pid_is_never_put_to_the_kernel(
+    monkeypatch: pytest.MonkeyPatch, pid: int
+):
+    """``os.kill`` reads a number not above zero as a group or as everyone, so it is not asked.
+
+    Asked, its "no such process" would be about a process group that does not exist, and
+    a lock damaged into naming one would be reclaimed from under whatever driver wrote it.
+    """
+    asked: list[int] = []
+
+    def _gone(pid: int, sig: int) -> None:
+        asked.append(pid)
+        raise ProcessLookupError
+
+    monkeypatch.setattr(os, "kill", _gone)
+    assert pipeline._pid_alive(pid) is None
+    assert asked == []
+
+
+def test_a_number_past_the_kernels_pid_type_proves_nothing():
+    """The kernel cannot be asked about it, which is no proof that a process is gone."""
+    assert pipeline._pid_alive(2**40) is None
+
+
+@pytest.mark.parametrize("pid", [-7, 2**40], ids=["a-process-group", "past-the-pid-type"])
+def test_a_lock_naming_a_number_no_process_can_have_is_held(tmp_path: Path, pid: int):
+    """A lock record damaged from outside is refused by name, never reclaimed.
+
+    This program records only its own pid, so the number says nothing about the driver
+    that wrote the lock, which may be running. The refusal names what the lock holds and
+    how to clear it once that run is known dead.
+    """
+    import socket
+
+    from chemrefine.errors import RunLockError
+
+    lock = _write_lock(tmp_path / "outputs", host=socket.gethostname(), pid=pid)
+    with (
+        pytest.raises(RunLockError, match=rf"names pid {pid} on .*delete the lock file"),
+        pipeline.run_lock(tmp_path / "outputs"),
+    ):
+        pass
+    holder = pipeline._lock_holder(lock)
+    assert holder is not None and holder[1] == pid, "the lock that proves nothing is kept"
+    status = pipeline.lock_status(tmp_path / "outputs")
+    assert (status.held, status.alive) == (True, None)
+
+
+@pytest.mark.parametrize("pid", ["Infinity", "true", "1.5", '"12"'])
+def test_a_lock_whose_pid_is_no_integer_is_unreadable_and_held(tmp_path: Path, pid: str):
+    """Anything but an integer where the pid should be is a damaged record: held.
+
+    Coerced, ``true`` and ``1.5`` would be probed as pid 1, and digits in a string as a
+    process this program never recorded.
+    """
+    import socket
+
+    from chemrefine.errors import RunLockError
+
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    lock = outputs / pipeline.RUN_LOCK_NAME
+    lock.write_text(
+        f'{{"pid": {pid}, "host": "{socket.gethostname()}", "started": "then"}}',
+        encoding="utf-8",
+    )
+    assert pipeline._lock_holder(lock) is None
+    assert pipeline.lock_status(outputs).held
+    with pytest.raises(RunLockError, match="exists but is unreadable"), pipeline.run_lock(outputs):
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -1217,6 +1731,31 @@ def test_the_installed_sigterm_handler_unwinds_and_releases_the_lock(tmp_path: P
         handler(signal.SIGTERM, None)
     assert excinfo.value.code == 143
     assert not lock.exists()
+
+
+def test_a_release_the_tree_refuses_keeps_the_sigterm_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    """A lock the filesystem will not remove while a SIGTERM unwinds is logged, not raised.
+
+    Raised, the refusal would take the place of the ``SystemExit(143)`` the signal is turned
+    into, and a ``scancel``-ed driver would exit with the output tree's code instead of the
+    one that says what stopped it. The lock stays, named in the log.
+    """
+    import signal
+
+    lock = tmp_path / "outputs" / pipeline.RUN_LOCK_NAME
+    with pytest.raises(SystemExit) as excinfo, pipeline.run_lock(tmp_path / "outputs"):
+        monkeypatch.setattr(Path, "unlink", _unlink_refused_for(lock))
+        handler = signal.getsignal(signal.SIGTERM)
+        assert callable(handler), "the unwind handler is not installed"
+        handler(signal.SIGTERM, None)
+    assert excinfo.value.code == 143
+    assert (
+        f"could not clean up during SystemExit: cannot write {lock}: Read-only file system"
+        in caplog.text
+    )
+    assert lock.exists()
 
 
 def test_the_previous_sigterm_disposition_is_restored_on_exit(tmp_path: Path):
@@ -1306,7 +1845,7 @@ def test_a_sigtermed_driver_process_releases_the_lock_on_disk(tmp_path: Path):
 def _plant_leases(step_dir: Path, *leases: dict) -> Path:
     """Write a lease ledger as a dead driver would have left it.
 
-    By hand rather than through :func:`chemrefine.slurm.record_lease`: the on-disk JSON
+    By hand rather than through :func:`chemrefine.slurm.record_leases`: the on-disk JSON
     is the contract between the run that recorded and the run that fences, and these
     tests hold the reading side to it independently of the writing side.
     """
@@ -1337,15 +1876,151 @@ def test_the_fence_refuses_while_a_recorded_slurm_job_is_still_queued(tmp_path: 
     step_dir = cfg.step_dir(cfg.steps[0])
     _plant_leases(step_dir, {"id": "424242", "host": "cluster-login", "pid": None})
 
+    still_queued = slurm.QueueState(frozenset(), frozenset({"424242"}))
     with (
         patch.object(slurm, "scheduler_reachable", return_value=True),
-        patch.object(slurm, "finished_jobs", return_value=set()),
+        patch.object(slurm, "poll_jobs", return_value=still_queued),
         pytest.raises(RunLockError, match="424242"),
     ):
         pipeline.run(cfg)
 
     assert slurm.load_leases(step_dir), "the refusal must not consume its own evidence"
     assert not (cfg.output_dir / pipeline.RUN_LOCK_NAME).exists()
+
+
+def _queue_shows(*rows: str) -> Callable[..., object]:
+    """``subprocess.run`` standing in for a ``squeue`` whose answer is ``rows``."""
+    import subprocess
+
+    def run(argv: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        assert argv[0] == "squeue", argv
+        return subprocess.CompletedProcess(argv, 0, "".join(f"{row}\n" for row in rows), "")
+
+    return run
+
+
+def test_the_fence_finds_a_job_whose_id_was_never_recorded_by_its_batchs_tag(tmp_path: Path):
+    """A job the scheduler accepted is the batch's by name, on record or not.
+
+    The ledger is what a driver killed between ``sbatch`` taking its second job and the
+    write of that job's id leaves: the batch's tag and the first job's id. The first job has
+    drained; the second is still queued under the tag, and the refusal names it by the id
+    the queue gives.
+    """
+    import subprocess
+    from unittest.mock import patch
+
+    from chemrefine import slurm
+    from chemrefine.errors import RunLockError
+
+    cfg = _config(tmp_path, input=None)
+    step_dir = cfg.step_dir(cfg.steps[0])
+    ledger = _plant_leases(
+        step_dir,
+        {"id": "cr0123456789", "host": "cluster-login", "pid": None},
+        {"id": "4241", "host": "cluster-login", "pid": None},
+    )
+    queue = _queue_shows("4242 step1_1.cr0123456789", "4250 step1_0.crffffffffff")
+    with (
+        patch.object(slurm, "scheduler_reachable", return_value=True),
+        patch.object(subprocess, "run", queue),
+        pytest.raises(RunLockError) as refusal,
+    ):
+        pipeline.run(cfg)
+
+    assert str(refusal.value).startswith(
+        f"a previous run's SLURM job(s) 4242 are still queued or running (recorded in {ledger})"
+    )
+    assert [lease.id for lease in slurm.load_leases(step_dir)] == ["cr0123456789", "4241"]
+
+
+def test_the_fence_finds_a_recorded_job_another_account_submitted(tmp_path: Path):
+    """The ledger says which jobs hold the tree, not whose they are.
+
+    A tree two people drive in turn: the first one's driver is gone and its job is still
+    queued. The queue here lists that job only when it is asked about every account, as a
+    scheduler does for a job that is not the asker's, and the fence refuses beside it.
+    """
+    import subprocess
+    from unittest.mock import patch
+
+    from chemrefine import slurm
+    from chemrefine.errors import RunLockError
+
+    cfg = _config(tmp_path, input=None)
+    step_dir = cfg.step_dir(cfg.steps[0])
+    _plant_leases(
+        step_dir,
+        {"id": "cr0123456789", "host": "cluster-login", "pid": None},
+        {"id": "4241", "host": "cluster-login", "pid": None},
+    )
+
+    def a_colleagues_queue(argv: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        assert argv[0] == "squeue", argv
+        listed = "" if "-u" in argv else "4241 step1_0.cr0123456789\n"
+        return subprocess.CompletedProcess(argv, 0, listed, "")
+
+    with (
+        patch.object(slurm, "scheduler_reachable", return_value=True),
+        patch.object(subprocess, "run", a_colleagues_queue),
+        pytest.raises(RunLockError, match=r"SLURM job\(s\) 4241 are still queued or running"),
+    ):
+        pipeline.run(cfg)
+
+    assert [lease.id for lease in slurm.load_leases(step_dir)] == ["cr0123456789", "4241"]
+
+
+def test_the_fence_names_an_array_once_by_its_parent_id(tmp_path: Path):
+    """The queue lists an array task by task; the refusal names what ``scancel`` takes."""
+    import subprocess
+    from unittest.mock import patch
+
+    from chemrefine import slurm
+    from chemrefine.errors import RunLockError
+
+    cfg = _config(tmp_path, input=None)
+    _plant_leases(
+        cfg.step_dir(cfg.steps[0]), {"id": "cr0123456789", "host": "cluster-login", "pid": None}
+    )
+    queue = _queue_shows(
+        "4243_7 step1_array.cr0123456789", "4243_[8-99%4] step1_array.cr0123456789"
+    )
+    with (
+        patch.object(slurm, "scheduler_reachable", return_value=True),
+        patch.object(subprocess, "run", queue),
+        pytest.raises(RunLockError, match=r"SLURM job\(s\) 4243 are still queued or running"),
+    ):
+        pipeline.run(cfg)
+
+
+def test_the_fence_stops_when_squeue_cannot_say(tmp_path: Path):
+    """A queue that could not be asked proves nothing drained, and the refusal says that.
+
+    It names no job, since none was listed, and it keeps the record for the run that can
+    ask.
+    """
+    import subprocess
+    from unittest.mock import patch
+
+    from chemrefine import slurm
+    from chemrefine.errors import RunLockError
+
+    cfg = _config(tmp_path, input=None)
+    step_dir = cfg.step_dir(cfg.steps[0])
+    ledger = _plant_leases(step_dir, {"id": "cr0123456789", "host": "cluster-login", "pid": None})
+    down = subprocess.CalledProcessError(1, "squeue", "", "Unable to contact slurm controller")
+    with (
+        patch.object(slurm, "scheduler_reachable", return_value=True),
+        patch.object(subprocess, "run", side_effect=down),
+        pytest.raises(RunLockError) as refusal,
+    ):
+        pipeline.run(cfg)
+
+    assert str(refusal.value).startswith(
+        "squeue could not say whether a previous run's SLURM jobs are still queued or running "
+        f"(recorded in {ledger})"
+    )
+    assert slurm.load_leases(step_dir)
 
 
 def test_a_drained_slurm_jobs_lease_is_swept_and_the_run_proceeds(tmp_path: Path):
@@ -1355,18 +2030,48 @@ def test_a_drained_slurm_jobs_lease_is_swept_and_the_run_proceeds(tmp_path: Path
     from chemrefine import slurm
 
     seed = tmp_path / "step0_seed.xyz"
-    io.write_xyz([_h2()], ["seed"], step_number=0, output_dir=tmp_path)
+    io.write_single_xyz(_h2(), seed)
     cfg = _config(tmp_path, input=seed)
     step_dir = cfg.step_dir(cfg.steps[0])
     _plant_leases(step_dir, {"id": "424242", "host": "cluster-login", "pid": None})
 
     with (
         patch.object(slurm, "scheduler_reachable", return_value=True),
-        patch.object(slurm, "finished_jobs", side_effect=lambda ids, **_: set(ids)),
+        patch.object(
+            slurm,
+            "poll_jobs",
+            side_effect=lambda ids, **_: slurm.QueueState(frozenset(ids), frozenset()),
+        ),
     ):
         outcomes = pipeline.run(cfg)
 
     assert outcomes, "a provably-drained ledger must not block the run"
+    assert not slurm.lease_path(step_dir).exists()
+
+
+def test_a_batch_whose_jobs_have_all_left_the_queue_is_swept_with_its_tag(tmp_path: Path):
+    """No job under the tag and no recorded id still queued: the batch is over."""
+    import subprocess
+    from unittest.mock import patch
+
+    from chemrefine import slurm
+
+    seed = tmp_path / "step0_seed.xyz"
+    io.write_single_xyz(_h2(), seed)
+    cfg = _config(tmp_path, input=seed)
+    step_dir = cfg.step_dir(cfg.steps[0])
+    _plant_leases(
+        step_dir,
+        {"id": "cr0123456789", "host": "cluster-login", "pid": None},
+        {"id": "4241", "host": "cluster-login", "pid": None},
+    )
+    with (
+        patch.object(slurm, "scheduler_reachable", return_value=True),
+        patch.object(subprocess, "run", _queue_shows("4250 step1_0.crffffffffff")),
+    ):
+        outcomes = pipeline.run(cfg)
+
+    assert outcomes
     assert not slurm.lease_path(step_dir).exists()
 
 
@@ -1384,7 +2089,7 @@ def test_without_squeue_recorded_slurm_jobs_warn_and_the_run_proceeds(
     from chemrefine import slurm
 
     seed = tmp_path / "step0_seed.xyz"
-    io.write_xyz([_h2()], ["seed"], step_number=0, output_dir=tmp_path)
+    io.write_single_xyz(_h2(), seed)
     cfg = _config(
         tmp_path,
         input=seed,
@@ -1431,7 +2136,7 @@ def test_without_squeue_a_mixed_ledger_sheds_its_dead_local_lease_and_keeps_the_
     from chemrefine import slurm
 
     seed = tmp_path / "step0_seed.xyz"
-    io.write_xyz([_h2()], ["seed"], step_number=0, output_dir=tmp_path)
+    io.write_single_xyz(_h2(), seed)
     cfg = _config(
         tmp_path, input=seed, steps=[StepConfig(step=1, engine="fake", operation="opt_sp")]
     )
@@ -1498,6 +2203,60 @@ def test_the_fence_refuses_a_local_lease_with_no_pid(tmp_path: Path):
         pipeline.run(cfg)
 
 
+@pytest.mark.parametrize("pid", [-7, 2**40], ids=["a-process-group", "past-the-pid-type"])
+def test_the_fence_refuses_a_local_lease_whose_pid_proves_nothing(tmp_path: Path, pid: int):
+    """A lease naming a number no process can have is not proof its job is dead.
+
+    The record is damaged, and the job it was written for may still be copying into the
+    tree. The fence refuses by name and keeps the ledger, as it does for a lease with no
+    pid at all.
+    """
+    import socket
+
+    from chemrefine import slurm
+    from chemrefine.errors import RunLockError
+
+    cfg = _config(tmp_path, input=None)
+    step_dir = cfg.step_dir(cfg.steps[0])
+    _plant_leases(step_dir, {"id": "local-1", "host": socket.gethostname(), "pid": pid})
+    with pytest.raises(RunLockError, match="local-1 is not provably dead"):
+        pipeline.run(cfg)
+    assert slurm.lease_path(step_dir).is_file()
+
+
+def test_the_fence_never_probes_a_local_job_recorded_in_another_pid_namespace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A job a containerised driver left running is not proven dead by a pid that is not here.
+
+    Its lease names this host and a pid of the container's own numbering. Probed from
+    outside, that number names nothing: the fence read the job as gone, swept its lease and
+    let a new run archive the directory the job's exit trap was still copying into. The
+    lease says which namespace its pid belongs to, and from any other the fence refuses and
+    keeps the record; recorded in this one, a dead pid is swept as before.
+    """
+    import socket
+
+    from chemrefine import slurm
+    from chemrefine.errors import RunLockError
+
+    seed = tmp_path / "step0_seed.xyz"
+    io.write_single_xyz(_h2(), seed)
+    cfg = _config(tmp_path, input=seed)
+    step_dir = cfg.step_dir(cfg.steps[0])
+    monkeypatch.setattr(slurm, "pid_namespace", lambda: "pid:[4026531836]")
+    lease = {"id": "local-1", "host": socket.gethostname(), "pid": _dead_pid()}
+
+    _plant_leases(step_dir, lease | {"pidns": "pid:[4026532999]"})
+    with pytest.raises(RunLockError, match="local-1 was started in another PID namespace"):
+        pipeline.run(cfg)
+    assert slurm.lease_path(step_dir).is_file()
+
+    _plant_leases(step_dir, lease | {"pidns": "pid:[4026531836]"})
+    assert pipeline.run(cfg)
+    assert not slurm.lease_path(step_dir).exists()
+
+
 def test_a_dead_local_lease_alone_is_swept_without_asking_the_queue(tmp_path: Path):
     """All-local, all-dead: nothing to ask squeue about, the ledger goes, the run runs."""
     import socket
@@ -1505,7 +2264,7 @@ def test_a_dead_local_lease_alone_is_swept_without_asking_the_queue(tmp_path: Pa
     from chemrefine import slurm
 
     seed = tmp_path / "step0_seed.xyz"
-    io.write_xyz([_h2()], ["seed"], step_number=0, output_dir=tmp_path)
+    io.write_single_xyz(_h2(), seed)
     cfg = _config(tmp_path, input=seed)
     step_dir = cfg.step_dir(cfg.steps[0])
     _plant_leases(step_dir, {"id": "local-1", "host": socket.gethostname(), "pid": _dead_pid()})
@@ -1514,3 +2273,55 @@ def test_a_dead_local_lease_alone_is_swept_without_asking_the_queue(tmp_path: Pa
 
     assert outcomes
     assert not slurm.lease_path(step_dir).exists()
+
+
+def test_a_step_the_scheduler_would_refuse_stops_the_run_before_any_step_runs(tmp_path: Path):
+    """The scheduler's refusals fire at t=0, beside the engines' own preflight.
+
+    They lived only in the batch about to submit, so step 2's layout over ``max_cores``
+    was refused after step 1 had run — hours of compute in a real run, for a refusal the
+    config decided before anything started.
+    """
+    io.write_single_xyz(_h2(), tmp_path / "step0_seed.xyz")
+    (tmp_path / "templates").mkdir()
+    for name in ("step2.in", "cpu.slurm.header"):  # everything but the budget is in order
+        (tmp_path / "templates" / name).write_text("# starter\n", encoding="utf-8")
+    cfg = _config(
+        tmp_path,
+        input=tmp_path / "step0_seed.xyz",
+        max_cores=8,
+        steps=[
+            StepConfig(step=1, engine="fake", operation="opt_sp"),
+            StepConfig(step=2, engine="qchem", operation="sp", options={"nprocs": 4, "cores": 4}),
+        ],
+    )
+    with pytest.raises(ConfigError, match=r"16 cores, more than max_cores=8"):
+        pipeline.run(cfg)
+    assert not cfg.step_dir(cfg.steps[0]).exists()
+
+
+def test_a_step_that_cannot_run_from_its_directory_stops_the_run_before_any_step_runs(
+    tmp_path: Path,
+):
+    """A tree under a spaced directory is refused at t=0 for the engine that cannot express it.
+
+    The refusal lived only in the engine's input writer, so a step 2 whose input reads its
+    geometry through a whitespace-delimited field was refused after step 1 had run — paid
+    for, under a refusal the disk decided before anything started.
+    """
+    project = tmp_path / "my project"
+    io.write_single_xyz(_h2(), project / "step0_seed.xyz")
+    (project / "templates").mkdir()
+    for name in ("step2.inp", "cpu.slurm.header"):  # everything but the directory is in order
+        (project / "templates" / name).write_text("! HF def2-SVP\n", encoding="utf-8")
+    cfg = _config(
+        project,
+        input=project / "step0_seed.xyz",
+        steps=[
+            StepConfig(step=1, engine="fake", operation="opt_sp"),
+            StepConfig(step=2, engine="orca", operation="sp"),
+        ],
+    )
+    with pytest.raises(ConfigError, match=r"^step 2's directory contains whitespace"):
+        pipeline.run(cfg)
+    assert not cfg.step_dir(cfg.steps[0]).exists()

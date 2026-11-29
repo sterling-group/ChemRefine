@@ -11,9 +11,11 @@ asserted here are the numbers an agent would reason over.
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -22,13 +24,18 @@ import pytest
 import yaml
 from ase import Atoms
 
-from chemrefine import agent_tools, cache
+from chemrefine import agent_tools, cache, io, pipeline
 from chemrefine.config import load_config
 from chemrefine.engines.orca.output import coordinator as orca_coordinator
-from chemrefine.errors import ConfigError, EngineNotFoundError
+from chemrefine.errors import ConfigError, EngineNotFoundError, WriteRefusedError
 from chemrefine.state import StepInputs, StepResults, Structure
 
 _FREQ_OUT = Path(__file__).resolve().parent / "data" / "engines" / "orca" / "freq" / "step1_0.out"
+
+
+#: analyze_mode reads which output belongs to which structure, never the provenance stamp,
+#: so the trees here are written unstamped.
+_UNSTAMPED = cache.ManifestStamp(fingerprint="", search_key="", rows={})
 
 
 def _write_config(tmp_path: Path, *steps: dict[str, object]) -> Path:
@@ -116,6 +123,25 @@ def test_lookup_smiles_offline_names_the_alternative(monkeypatch: pytest.MonkeyP
         agent_tools.lookup_smiles("aspirin")
 
 
+def test_lookup_smiles_closes_the_error_response_of_an_unknown_name(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """PubChem's 404 is a response as well as an error, and the lookup closes it.
+
+    An ``HTTPError`` holds the body the server sent; left open, the collector reaches it
+    in whichever test runs next, and on 3.14 that is a ``ResourceWarning`` there.
+    """
+    missing = urllib.error.HTTPError("https://pubchem", 404, "Not Found", {}, None)
+
+    def not_found(request: urllib.request.Request, timeout: float) -> _CannedResponse:
+        raise missing
+
+    monkeypatch.setattr(urllib.request, "urlopen", not_found)
+    with pytest.raises(ConfigError, match="pass a SMILES"):
+        agent_tools.lookup_smiles("no-such-compound")
+    assert missing.closed
+
+
 def test_lookup_smiles_survives_a_body_it_cannot_decode(monkeypatch: pytest.MonkeyPatch):
     """A reply that is not UTF-8 gets the offline hint, like every other failed lookup.
 
@@ -194,6 +220,182 @@ def test_a_bad_smiles_late_in_the_list_leaves_no_partial_seed_set(tmp_path: Path
     assert list(seeds.glob("structure_*.xyz")) == []
 
 
+def _refuse_the_write_of(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Fill the disk at the file called ``name``: every other write lands as it would."""
+    real = io.atomic_write
+
+    def full_at(path: Path, data: bytes, *, mode: int | None = None) -> None:
+        if path.name == name:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        real(path, data, mode=mode)
+
+    monkeypatch.setattr(io, "atomic_write", full_at)
+
+
+def test_a_seed_set_the_disk_cuts_short_is_taken_back_and_seeds_no_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A disk that fills at the third molecule leaves none of the three, and says which.
+
+    The first two are on disk when the third is refused. Left there, directory-seeding
+    reads them as the ensemble: a run on two molecules of three, with nothing saying so. The
+    refusal names the seed the filesystem would not take under the write refusal's class,
+    the two before it are taken back, and the directory seeds no run.
+    """
+    seeds = tmp_path / "seeds"
+    _refuse_the_write_of(monkeypatch, "structure_2.xyz")
+    with pytest.raises(WriteRefusedError) as refusal:
+        agent_tools.build_structures(str(seeds), smiles=["O", "CCO", "CO"])
+    assert type(refusal.value) is WriteRefusedError
+    assert str(refusal.value) == (
+        f"cannot write {seeds / 'structure_2.xyz'}: No space left on device"
+    )
+    assert list(seeds.iterdir()) == []
+    config = _write_config(tmp_path)
+    config.write_text(
+        yaml.safe_dump({"input": str(seeds), "steps": [{"step": 1, "engine": "fake"}]}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match=r"no \.xyz files found"):
+        pipeline.bootstrap(load_config(config))
+
+
+@pytest.mark.parametrize(
+    "source",
+    [{"smiles": ["O", "CCO"]}, {"xyz_text": "2\n\nH 0 0 0\nH 0.74 0 0\n"}],
+    ids=["smiles", "xyz"],
+)
+def test_a_seed_whose_write_landed_as_the_call_was_stopped_is_taken_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: dict[str, Any]
+):
+    """A call interrupted just after a seed reached the disk takes that seed back too.
+
+    The interrupt arrives once the file is in place and before the call does anything else.
+    A seed counted only after its write returned would be the one this call forgets: a lone
+    ``structure_0.xyz``, which directory-seeding reads as the whole ensemble.
+    """
+    seeds = tmp_path / "seeds"
+    real = io.atomic_write
+
+    def lands_then_stops(path: Path, data: bytes, *, mode: int | None = None) -> None:
+        real(path, data, mode=mode)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(io, "atomic_write", lands_then_stops)
+    with pytest.raises(KeyboardInterrupt):
+        agent_tools.build_structures(str(seeds), **source)
+    assert list(seeds.iterdir()) == []
+
+
+def test_a_seed_set_an_interrupt_cuts_short_is_taken_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Ctrl-C between two molecules leaves no part of the set either.
+
+    An interrupt is no error of the call's and slips past any net of them. The seeds are
+    taken back on whatever stops the call, so the directory never holds the first few
+    molecules of a list.
+    """
+    seeds = tmp_path / "seeds"
+    real_embed = io.embed_smiles
+
+    def interrupted_at_the_third(smiles: str) -> Any:
+        if smiles == "CO":
+            raise KeyboardInterrupt
+        return real_embed(smiles)
+
+    monkeypatch.setattr(io, "embed_smiles", interrupted_at_the_third)
+    with pytest.raises(KeyboardInterrupt):
+        agent_tools.build_structures(str(seeds), smiles=["O", "CCO", "CO"])
+    assert list(seeds.iterdir()) == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode")
+@pytest.mark.parametrize("stale", [False, True], ids=["the-directory", "a-stale-seed"])
+def test_build_structures_names_what_the_filesystem_will_not_let_it_clear(
+    tmp_path: Path, stale: bool
+):
+    """The directory it cannot create and the stale seed it cannot remove are both named.
+
+    Making the directory and clearing the stale set are the call's first writes, before any
+    molecule is embedded: a directory the filesystem will not make, or a seed it holds on
+    to, is a refused write naming it, and the seed that was there is there still.
+    """
+    sealed = tmp_path / "sealed"
+    sealed.mkdir()
+    old = sealed / "structure_0.xyz"
+    old.write_text("1\nold\nH 0.0 0.0 0.0\n", encoding="utf-8")
+    sealed.chmod(0o555)
+    out_dir = sealed if stale else sealed / "seeds"
+    try:
+        with pytest.raises(WriteRefusedError) as refusal:
+            agent_tools.build_structures(str(out_dir), smiles=["O"])
+    finally:
+        sealed.chmod(0o755)
+    assert type(refusal.value) is WriteRefusedError
+    assert str(refusal.value) == f"cannot write {old if stale else out_dir}: Permission denied"
+    assert old.read_text(encoding="utf-8") == "1\nold\nH 0.0 0.0 0.0\n"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode")
+@pytest.mark.parametrize(
+    "source",
+    [{"smiles": ["O"]}, {"xyz_text": "2\n\nH 0 0 0\nH 0.74 0 0\n"}],
+    ids=["smiles", "xyz-text"],
+)
+def test_a_seed_the_filesystem_refuses_is_a_write_refusal_from_either_source(
+    tmp_path: Path, source: dict[str, Any]
+):
+    """Both branches refuse alike: the seed, the reason, and never the output tree's class.
+
+    A seed directory is one a person named for a run's ``input:``, no part of any run's
+    output tree, so the refusal is the plain write refusal whichever source the seed had.
+    """
+    seeds = tmp_path / "seeds"
+    seeds.mkdir()
+    seeds.chmod(0o555)
+    try:
+        with pytest.raises(WriteRefusedError) as refusal:
+            agent_tools.build_structures(str(seeds), **source)
+    finally:
+        seeds.chmod(0o755)
+    assert type(refusal.value) is WriteRefusedError
+    assert str(refusal.value) == f"cannot write {seeds / 'structure_0.xyz'}: Permission denied"
+    assert list(seeds.iterdir()) == []
+
+
+def test_a_seed_that_will_not_go_does_not_hide_the_molecule_that_stopped_the_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    """Taking the seeds back is cleanup: one the filesystem refuses is logged, each by name.
+
+    The bad molecule is what the caller has to hear about. A seed that cannot be removed is
+    logged beside it, and the next one is still tried.
+    """
+    seeds = tmp_path / "seeds"
+    refused: list[str] = []
+    real_embed = io.embed_smiles
+
+    def read_only(self: Path, missing_ok: bool = False) -> None:
+        refused.append(self.name)
+        raise OSError(errno.EROFS, os.strerror(errno.EROFS), str(self))
+
+    def seal_before_the_bad_one(smiles: str) -> Any:
+        if smiles == "!!!":
+            monkeypatch.setattr(Path, "unlink", read_only)
+        return real_embed(smiles)
+
+    monkeypatch.setattr(io, "embed_smiles", seal_before_the_bad_one)
+    with pytest.raises(ConfigError, match="invalid SMILES"):
+        agent_tools.build_structures(str(seeds), smiles=["O", "CCO", "!!!"])
+    assert refused == ["structure_0.xyz", "structure_1.xyz"]
+    for name in refused:
+        assert (
+            f"could not clean up during ConfigError: cannot write {seeds / name}: "
+            "Read-only file system" in caplog.text
+        )
+
+
 def test_a_new_build_clears_the_previous_calls_seed_set(tmp_path: Path):
     """A call owns the whole seed set — a longer earlier call's extras must not survive.
 
@@ -227,9 +429,10 @@ def test_build_structures_from_xyz_text_validates_through_the_pipelines_reader(t
     assert result["warnings"] == []
 
 
-def test_build_structures_rejects_malformed_xyz_and_cleans_up(tmp_path: Path):
+@pytest.mark.parametrize("text", ["not xyz at all", "3\n"], ids=["no count", "a count alone"])
+def test_build_structures_rejects_malformed_xyz_and_cleans_up(tmp_path: Path, text: str):
     with pytest.raises(ConfigError, match="not valid XYZ"):
-        agent_tools.build_structures(str(tmp_path / "seeds"), xyz_text="not xyz at all")
+        agent_tools.build_structures(str(tmp_path / "seeds"), xyz_text=text)
     assert not (tmp_path / "seeds" / "structure_0.xyz").exists()
 
 
@@ -351,6 +554,7 @@ def _freq_tree(tmp_path: Path) -> Path:
         step_dir,
         operation="freq",
         engine="orca",
+        stamp=_UNSTAMPED,
     )
     return path
 
@@ -579,9 +783,11 @@ def test_get_structure_with_a_mode_carries_displacement_columns(tmp_path: Path):
     assert len(lines[2].split()) == 7
     assert result["mode_index"] == 6
 
-    # The same range check analyze_mode applies, from the same helper.
-    with pytest.raises(ConfigError, match="out of range"):
-        agent_tools.get_structure(str(path), 1, structure_id="0", mode_index=99)
+    # The same range check analyze_mode applies, from the same helper — at both ends, since
+    # a negative index is a valid Python one and would draw the mode counted from the last.
+    for outside in (99, -1):
+        with pytest.raises(ConfigError, match="out of range"):
+            agent_tools.get_structure(str(path), 1, structure_id="0", mode_index=outside)
 
     # A mode belongs to one structure, so asking for one without saying which is a
     # refusal rather than a guess at the first.
@@ -603,6 +809,7 @@ def test_analyze_mode_speaks_qchem_too(tmp_path: Path):
         step_dir,
         operation="freq",
         engine="qchem",
+        stamp=_UNSTAMPED,
     )
     result = agent_tools.analyze_mode(str(path), 1, "0", mode_index=0)
     assert result["is_imaginary"] is False
@@ -647,7 +854,7 @@ def test_get_frequencies_serves_the_whole_table_from_the_cache(tmp_path: Path):
     table was persisted answers ``null`` rather than ``{}`` — nothing known, not "no modes"
     — and ``rebuild-cache`` fills it in.
     """
-    parsed = orca_coordinator.parse_text(_FREQ_OUT.read_text(encoding="utf-8"), "freq")[0]
+    parsed = orca_coordinator.parse_dft(_FREQ_OUT)[0]
     path = _cache_step(
         tmp_path,
         (
@@ -685,7 +892,7 @@ def test_list_structures_offers_the_ids_and_each_ones_modes(tmp_path: Path):
     no output files and no ORCA — which is exactly where naming a structure by guesswork
     became a request that could only fail.
     """
-    parsed = orca_coordinator.parse_text(_FREQ_OUT.read_text(encoding="utf-8"), "freq")[0]
+    parsed = orca_coordinator.parse_dft(_FREQ_OUT)[0]
     path = _cache_step(
         tmp_path,
         (
@@ -734,6 +941,35 @@ def test_list_structures_enumerates_the_seeds_and_refuses_to_embed_them(tmp_path
     with pytest.raises(ConfigError, match="seeds from SMILES"):
         agent_tools.list_structures(str(smiles))
     assert not (tmp_path / "outputs" / "_seed").exists()
+
+
+def test_a_seed_or_a_structure_file_behind_a_wall_is_refused_with_the_systems_reason(
+    tmp_path: Path, unsearchable
+):
+    """A file under a directory this account cannot search is a named refusal, never a traceback.
+
+    ``Path.is_dir`` and ``Path.is_file`` raise ``PermissionError`` there on Python 3.11 to
+    3.13, which reached an agent as a crashed tool, and answer ``False`` on 3.14, which
+    called the structure file "not a file". The filesystem's reason is the answer on both.
+    """
+    private = tmp_path / "private"
+    private.mkdir()
+    (private / "two.xyz").write_text("1\na\nN 0 0 0\n1\nb\nO 0 0 0\n", encoding="utf-8")
+    path = tmp_path / "input.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {"input": str(private / "two.xyz"), "steps": [{"step": 1, "engine": "orca"}]}
+        ),
+        "utf-8",
+    )
+    unsearchable(private)
+
+    with pytest.raises(ConfigError) as seeds:
+        agent_tools.list_structures(str(path))
+    assert str(seeds.value) == f"cannot seed from {private / 'two.xyz'}: Permission denied"
+    with pytest.raises(ConfigError) as shown:
+        agent_tools.read_structure_file(str(private / "two.xyz"))
+    assert str(shown.value) == f"cannot read {private / 'two.xyz'}: Permission denied"
 
 
 def test_list_structures_says_run_it_first_rather_than_offering_nothing(tmp_path: Path):
@@ -845,9 +1081,11 @@ def test_a_multi_frame_file_shows_its_last_frame(tmp_path: Path):
     assert agent_tools.read_structure_file(str(tmp_path / "two.xyz"))["formula"] == "O"
 
 
-def test_analyze_mode_names_a_real_mode_range(tmp_path: Path):
+@pytest.mark.parametrize("outside", [99, -1], ids=["past-the-last", "negative"])
+def test_analyze_mode_names_a_real_mode_range(tmp_path: Path, outside: int):
+    """Both ends: ``-1`` indexes the last mode in numpy, and must not describe it."""
     with pytest.raises(ConfigError, match="out of range"):
-        agent_tools.analyze_mode(str(_freq_tree(tmp_path)), 1, "0", mode_index=99)
+        agent_tools.analyze_mode(str(_freq_tree(tmp_path)), 1, "0", mode_index=outside)
 
 
 def test_analyze_mode_refuses_the_missing_pieces(tmp_path: Path):
@@ -863,41 +1101,6 @@ def test_analyze_mode_refuses_the_missing_pieces(tmp_path: Path):
     (config.step_dir(config.steps[0]) / "0" / "step1_0.out").unlink()
     with pytest.raises(ConfigError, match=r"cannot find step1_0\.out"):
         agent_tools.analyze_mode(str(tree), 1, "0", mode_index=0)
-
-
-def test_a_relocated_tree_with_a_legacy_manifest_still_finds_its_outputs(tmp_path: Path):
-    """A tree copied off the cluster keeps working even when its manifest names the cluster.
-
-    A manifest now spells its files relative to the step directory and follows the tree;
-    one written before that spelling records the absolute path each output was *written*
-    to, and a copy of such a tree looked for its outputs on the machine that is no longer
-    there — "rerun the step to regenerate it" about a file sitting in the copy. The probes
-    below the recorded path are what keep those trees readable.
-    """
-    import json
-
-    cluster = tmp_path / "cluster"
-    cluster.mkdir()
-    original = _freq_tree(cluster)
-    moved = tmp_path / "laptop"
-    shutil.copytree(cluster, moved)
-    shutil.rmtree(cluster)  # the machine it ran on is gone
-    relocated = moved / original.name
-
-    step_dir = load_config(relocated).step_dir(load_config(relocated).steps[0])
-    manifest = cache.manifest_path(step_dir)
-    data = json.loads(manifest.read_text(encoding="utf-8"))
-    for rec in data["files"]:  # the legacy spelling: absolute, on the old machine
-        rec["output"] = str(cluster / original.name / "outputs" / "step1" / "0" / rec["output"])
-    manifest.write_text(json.dumps(data), encoding="utf-8")
-    stale = cache.load_manifest(step_dir)
-    assert not stale.files[0][1].is_file()  # the manifest names the old machine
-
-    assert agent_tools.analyze_mode(str(relocated), 1, "0", mode_index=6)["frequency_cm1"] == (
-        pytest.approx(-820.38)
-    )
-    drawn = agent_tools.get_structure(str(relocated), 1, structure_id="0", mode_index=6)
-    assert len(drawn["text"].splitlines()[2].split()) == 7  # displacement columns and all
 
 
 def test_an_output_a_retry_moved_into_an_attempt_dir_is_found(tmp_path: Path):
@@ -942,6 +1145,7 @@ def test_analyze_mode_refuses_a_non_frequency_output(tmp_path: Path):
         step_dir,
         operation="opt_sp",
         engine="orca",
+        stamp=_UNSTAMPED,
     )
     with pytest.raises(ConfigError, match="no normal-mode tensor"):
         agent_tools.analyze_mode(str(path), 1, "0", mode_index=0)
@@ -959,6 +1163,7 @@ def test_analyze_mode_refuses_an_unsupported_engine(tmp_path: Path):
         step_dir,
         operation=None,
         engine="fake",
+        stamp=_UNSTAMPED,
     )
     with pytest.raises(ConfigError, match="not supported for engine 'fake'"):
         agent_tools.analyze_mode(str(path), 1, "0", mode_index=0)
@@ -984,6 +1189,7 @@ def test_analyze_mode_names_the_registry_for_an_unregistered_engine(tmp_path: Pa
         step_dir,
         operation=None,
         engine="not-installed-here",
+        stamp=_UNSTAMPED,
     )
     with pytest.raises(EngineNotFoundError, match="not-installed-here"):
         agent_tools.analyze_mode(str(path), 1, "0", mode_index=0)

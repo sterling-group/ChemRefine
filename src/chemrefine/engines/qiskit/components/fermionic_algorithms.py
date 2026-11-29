@@ -123,6 +123,7 @@ def _parameters(value: Any, size: int, *, label: str) -> np.ndarray:
 @ALGORITHMS.register(
     "ffsim_vqe",
     FfsimVQEOptions,
+    check_selection=validate_ffsim_options,
     execution="native",
     backend_requirement=BackendRequirement(extra="qiskit-fermionic", import_name="ffsim"),
     requires=frozenset({"optimizer"}),

@@ -6,9 +6,9 @@ same env whether it runs a model or trains one — which it must, since both com
 same ``chemrefine[mlip-mace]`` install.
 
 MACE gets an environment of its own because it pins ``e3nn==0.4.4``, which cannot share a
-prefix with FAIRChem's ``e3nn>=0.5``. That is also why the trainer's command is built from the
-provisioner's launcher rather than a bare ``mace_run_train``, which is on nobody's ``PATH``
-once the library lives somewhere the orchestrator does not.
+prefix with a library needing ``e3nn>=0.5``. That is also why the trainer's command is built
+from the provisioner's launcher rather than a bare ``mace_run_train``, which is on nobody's
+``PATH`` once the library lives somewhere the orchestrator does not.
 
 The trainer writes MACE's **own** default label keys, so a template needs no ``energy_key`` /
 ``forces_key`` line to be correct, and carries the step's charge and multiplicity into the
@@ -18,6 +18,7 @@ ion against the wrong species with nothing said in any log.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -26,18 +27,9 @@ from ase import Atoms
 
 from chemrefine.engines.mlip.registry import CalculatorSpec, MlipLibrary
 from chemrefine.engines.mlip.train.base import DatasetFiles, TrainerBase, TrainingPlan
-from chemrefine.errors import ConfigError
+from chemrefine.io import absent, tree_write
 from chemrefine.quantities import HARTREE_TO_EV
 from chemrefine.state import Structure
-
-MACE = MlipLibrary(extra="mlip-mace", package="mace-torch", import_name="mace")
-"""The one declaration of what provides MACE — read by every capability below."""
-
-
-# ---------------------------------------------------------------------------
-# Calculators
-# ---------------------------------------------------------------------------
-
 
 FAMILIES = ("mace_off", "mace_mp", "mace_omol")
 """MACE's foundation-model families — organic molecules, Materials Project, charge/spin.
@@ -45,46 +37,49 @@ FAMILIES = ("mace_off", "mace_mp", "mace_omol")
 One list, used by both capabilities below, so a family cannot be runnable and not trainable by
 an oversight in one decorator."""
 
-LEGACY_MACE_TASK = "custom_mace"
-"""A back-compat alias for MACE, kept only so configs written against v1 still resolve.
+MACE = MlipLibrary(
+    extra="mlip-mace",
+    package="mace-torch",
+    import_name="mace",
+    releases={
+        "mace_off": {size: f"{size}_off" for size in ("small", "medium", "large")},
+        "mace_omol": {"extra_large": "mace_omol"},
+    },
+)
+"""The one declaration of what provides MACE — read by every capability below.
 
-It is **not** a mechanism, and there is deliberately no ``custom_fairchem`` beside it. A local
-checkpoint is ``model_path``, which every library's builder honours itself — see the registry
-module's docstring. Configs naming this should say which MACE family they mean
-(:data:`FAMILIES`) instead; it is registered here on the MACE library so that saying nothing
-still works. MACE policy, so it lives in MACE's module — the shared registry houses no
-library's aliases."""
+Its releases are each family's foundation models, by the name its loader takes, spelled the
+way MACE's ``run_train`` reads them. ``run_train`` reads a polar model's name as MACE-Polar,
+a Materials Project name as MACE-MP, ``small_off``/``medium_off``/``large_off`` as MACE-OFF
+and ``mace_omol`` as MACE-OMOL, and loads anything else as a file. So MACE-OFF's sizes are
+``small_off`` and so on to it, and MACE-OMOL's one release is ``mace_omol``; under those
+families any other name would fine-tune another family or fail inside the job. ``mace_mp``
+declares none: its names are MACE's own open vocabulary, which ``run_train`` reads as its
+loader does."""
 
 
-@MACE.calculator(*FAMILIES, LEGACY_MACE_TASK)
+# ---------------------------------------------------------------------------
+# Calculators
+# ---------------------------------------------------------------------------
+
+
+@MACE.calculator(*FAMILIES)
 def _build_mace(spec: CalculatorSpec) -> Any:
     """A MACE calculator: ``task_name`` is the family, the weights come from name or path.
 
     One builder for all of them, because MACE's own loaders already are one:
     ``mace_off(model=…)`` is typed ``str | Path`` and documented as "path to the model", and
     its ``model in mace_off_urls or str(model).startswith("https:")`` test falls through to
-    loading a local file for anything else. So a fine-tuned checkpoint needs no separate task
-    key — which is why there is no ``custom_fairchem`` either, and why
-    :data:`LEGACY_MACE_TASK` is an alias rather than a rule. An unusable alias — the legacy
-    task with nothing to load — is reported before the library is imported, naming the
-    families to write instead.
+    loading a local file for anything else. So a fine-tuned checkpoint is ``model_path`` under
+    the family that trained it, and needs no task key of its own.
     """
-    if spec.weights is None and spec.task_name == LEGACY_MACE_TASK:
-        raise ConfigError(
-            f"task_name={LEGACY_MACE_TASK!r} names no MACE family and no `model_path` was "
-            f"given, so there is nothing to load. Name the family you mean "
-            f"({', '.join(FAMILIES)}) — `model_path` works with any of them."
-        )
-
     from mace.calculators import mace_mp, mace_off, mace_omol
 
     builders = {"mace_off": mace_off, "mace_mp": mace_mp, "mace_omol": mace_omol}
     weights: str | Path | None = (
         spec.weights if spec.weights is not None else (spec.model_name or None)
     )
-    # The alias names no family, and none is needed to load a checkpoint: the file carries
-    # its own architecture, so MACE-OFF's loader reads a MACE-MP model perfectly well.
-    return builders.get(spec.task_name, mace_off)(model=weights, device=spec.device)
+    return builders[spec.task_name](model=weights, device=spec.device)
 
 
 # ---------------------------------------------------------------------------
@@ -127,7 +122,7 @@ def _to_atoms(struct: Structure, plan: TrainingPlan) -> Atoms:
     return atoms
 
 
-@MACE.trainer(*FAMILIES, LEGACY_MACE_TASK)
+@MACE.trainer(*FAMILIES)
 class MaceTrainer(TrainerBase):
     """Train or fine-tune a MACE model on a step's labelled structures."""
 
@@ -152,6 +147,13 @@ class MaceTrainer(TrainerBase):
     step on CPU with the GPU booked, and seed torch differently from the ``seed`` the
     step's cache fingerprint records."""
 
+    start_placeholders: ClassVar[Mapping[str, frozenset[str]]] = {
+        "weights_path": frozenset({"FOUNDATION_MODEL"}),
+        "foundation": frozenset({"FOUNDATION_MODEL"}),
+    }
+    """``foundation_model:`` takes a checkpoint or a release alike, so the shared
+    ``$FOUNDATION_MODEL`` carries either start."""
+
     output_globs: ClassVar[tuple[str, ...]] = ("*.model", "*.log")
     output_dirs: ClassVar[tuple[str, ...]] = ("logs", "checkpoints", "results")
     """A safety net rather than the main path. The shipped template sets ``work_dir:
@@ -165,12 +167,14 @@ class MaceTrainer(TrainerBase):
 
         ``ase.io`` is imported here, when a split is written: this module is loaded with
         every other plugin by any process that imports the engine package, and the ExtOpt
-        wrapper is one of those, once per ORCA optimizer step.
+        wrapper is one of those, once per optimizer step.
         """
         from ase.io import write as ase_write
 
         path = plan.run_dir / f"{name}.xyz"
-        ase_write(str(path), [_to_atoms(s, plan) for s in structures], format="extxyz")
+        frames = [_to_atoms(s, plan) for s in structures]
+        with tree_write(path):
+            ase_write(str(path), frames, format="extxyz")
         return path
 
     def placeholders(self, plan: TrainingPlan, data: DatasetFiles) -> dict[str, str]:
@@ -190,17 +194,9 @@ class MaceTrainer(TrainerBase):
         MACE console script is on ``PATH``. ``run_train`` carries a ``__main__`` guard, so
         this is its documented entry point rather than a trick.
 
-        The config is named by basename because the job script copies it into ``$WORK_DIR``
-        and runs there — the same reason the script engines do it.
-
-        **The basename is interpolated bare, not quoted.** Under ``slurm_array: true`` the run
-        block is rendered *once* against sentinel paths whose names are bash variables, and the
-        array script assigns them per task; ``shlex.quote`` turns ``$INP_NAME`` into
-        ``'$INP_NAME'``, which single quotes protect from expansion, so every task would train
-        against a file of that literal name. Every other engine leaves ``.name`` bare for the
-        same reason. It is safe to: the value is either that sentinel or
-        :data:`~chemrefine.ids.TRAINING_ID`, both minted in :mod:`chemrefine.ids`. The launcher
-        is a real filesystem path and stays quoted.
+        The config is named by its basename, bare, for the reason
+        :meth:`~chemrefine.engines.mlip.train.base.TrainerBase.command` states; the launcher is
+        a real filesystem path and stays quoted.
         """
         if plan.gpus > 1:
             return self.torchrun(
@@ -218,4 +214,4 @@ class MaceTrainer(TrainerBase):
         step to name in its own YAML before the training has run.
         """
         stage_two = run_dir / f"{run_name}_stagetwo.model"
-        return stage_two if stage_two.is_file() else run_dir / f"{run_name}.model"
+        return run_dir / f"{run_name}.model" if absent(stage_two) else stage_two

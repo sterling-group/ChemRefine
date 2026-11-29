@@ -25,8 +25,24 @@ from chemrefine.engines.mlip.train.base import (
 )
 from chemrefine.state import Structure
 
-CHGNET = MlipLibrary(extra="mlip-chgnet", package="chgnet", import_name="chgnet")
-"""The one declaration of what provides this library."""
+CHGNET = MlipLibrary(
+    extra="mlip-chgnet",
+    package="chgnet",
+    import_name="chgnet",
+    periodic_only=True,
+    periodic_reason="it builds a pymatgen Structure from every geometry, whose lattice must "
+    "be invertible",
+)
+"""The one declaration of what provides this library.
+
+Periodic-only: a molecule is evaluated and fitted in a vacuum box
+(:meth:`~chemrefine.engines.mlip.registry.MlipLibrary.boxed`)."""
+
+_DEFAULT_RELEASE = "0.3.0"
+"""The release an unset ``model_name`` runs and trains from: ``CHGNet.load``'s own default.
+
+Named rather than left to ``load()``, so the builder, the trainer and a training step's
+record say which release ran, and the three cannot drift apart if chgnet's default moves."""
 
 _EPOCH_DIR = "chgnet_epochs"
 """Where the hook points CHGNet's per-epoch ``bestE_…``/``bestF_…`` saves, under the job's
@@ -34,10 +50,9 @@ working directory.
 
 One constant consumed by both sides — the hook's ``save_dir=`` and the class's
 ``output_dirs`` — because they are one promise: what the trainer writes there, the job's
-exit trap copies home. Spelled twice, the docstring on ``output_globs`` went on claiming
-the epoch history was "kept beside the product" for as long as the copy-back never
-reached it: the file half of the trap is non-recursive, and nothing declared the
-directory."""
+exit trap copies home. Spelled twice, the two could disagree while the copy-back never
+reaches the directory: the file half of the trap is non-recursive, so the directory must
+be declared."""
 
 
 @CHGNET.calculator("chgnet")
@@ -47,18 +62,15 @@ def _build_chgnet(spec: CalculatorSpec) -> Any:
     A local checkpoint loads through ``CHGNet.from_file`` — ``CHGNet.load`` is
     keyword-only and accepts *release names* (``"0.3.0"``…), never a path; ``from_file``
     reads the ``{"model": as_dict()}`` shape the trainer saves, which is what makes
-    train-then-run one round trip. A ``model_name`` is a release name for ``load`` —
-    the old keyword builder silently dropped it into its catch-all, which is the bug
-    class the spec exists to end. Neither given, the released default loads.
+    train-then-run one round trip. A ``model_name`` is a release name for ``load``.
+    Neither given, :data:`_DEFAULT_RELEASE` loads.
     """
     from chgnet.model import CHGNet, CHGNetCalculator
 
     if spec.weights is not None:
         model = CHGNet.from_file(str(spec.weights))
-    elif spec.model_name:
-        model = CHGNet.load(model_name=spec.model_name)
     else:
-        model = CHGNet.load()
+        model = CHGNet.load(model_name=spec.model_name or _DEFAULT_RELEASE)
     return CHGNetCalculator(model=model, use_device=spec.device)
 
 
@@ -77,24 +89,22 @@ class ChgnetTrainer(ApiTrainerBase):
     pointer and the docs carry a worked example.
 
     The declarations carry the library facts: a validation set is required because
-    ``Trainer.train(train_loader, val_loader, …)`` has no train-only mode; the model is
-    periodic, so a structure with no cell is refused before anything is written (the
-    hook's ``AseAtomsAdaptor.get_structure`` inverts the lattice, and a zero one is a
-    ``LinAlgError`` naming neither the structure nor the library); and CHGNet has no
-    charge or spin channel, so the base warns on non-neutral data.
+    ``Trainer.train(train_loader, val_loader, …)`` has no train-only mode; and CHGNet has
+    no charge or spin channel, so the base warns on non-neutral data. The model is
+    periodic, which is the library's declaration (:data:`CHGNET`): the step fits every
+    structure with no cell in a vacuum box, since the hook's
+    ``AseAtomsAdaptor.get_structure`` inverts the lattice and a zero one is a
+    ``LinAlgError`` naming neither the structure nor the library.
     """
 
     label = "CHGNet"
+    default_foundation = _DEFAULT_RELEASE
     needs_validation = True
     validation_reason = "its Trainer.train takes a validation loader, with no train-only mode"
-    periodic_only = True
-    periodic_reason = (
-        "its dataset is built from pymatgen Structures, whose lattice must be invertible"
-    )
     driver_task = "chgnet"
-    required_config_keys = ("train_set", "valid_set", "run_name", "device", "seed")
-    """The base's plan-fact keys plus ``valid_set`` — ``Trainer.train`` takes a validation
-    loader positionally, so a config without one cannot call it."""
+    required_config_keys = ("train_set", "valid_set", "run_name")
+    """The base's keys plus ``valid_set`` — ``Trainer.train`` takes a validation loader
+    positionally, so a config without one cannot call it."""
     missing_config_hint = (
         "the template must reference $TRAIN_SET, $VALID_SET and $RUN_NAME so the render fills "
         "them (device and seed arrive on the driver's own command line)"
@@ -112,7 +122,7 @@ class ChgnetTrainer(ApiTrainerBase):
     positionally — there is no train-only mode; ``RUN_NAME`` because :meth:`artifact` is
     derived from it: the driver's fixed-name final save is ``{run_name}.pth.tar``, and a
     template that never tells the driver the name trains perfectly and is then reported
-    as having produced nothing — MACE's reasoning, one library over."""
+    as having produced nothing."""
 
     output_globs: ClassVar[tuple[str, ...]] = ("*.pth.tar",)
     """The driver runs in ``$WORK_DIR`` and its fixed-name final save lands there; this is
@@ -126,7 +136,8 @@ class ChgnetTrainer(ApiTrainerBase):
     different directories again."""
 
     def write_split(self, plan: TrainingPlan, name: str, structures: tuple[Structure, ...]) -> Path:
-        """The shared calculator-labelled extxyz — the same file SevenNet's trainer writes.
+        """The shared calculator-labelled extxyz (:func:`~chemrefine.engines.mlip.train.base.
+        write_labelled_extxyz`).
 
         The driver converts to pymatgen ``Structure`` + per-atom energies on the other
         side, where chgnet and pymatgen are importable.
@@ -150,10 +161,10 @@ class ChgnetTrainer(ApiTrainerBase):
         standing in when no epoch ever improved the metric.
 
         ``device`` and ``seed`` are read with no fallback: the driver overlaid the step's
-        own values, and a fallback here is how a ``device: cuda`` step trained on CPU for
-        days with the GPU booked. The weights dispatch mirrors the builder's three doors
-        — ``from_file`` is path-only, ``load(model_name=…)`` takes release names — where
-        the folded ``start_from`` string sent a release name through the path door.
+        own values, and a fallback here would let a ``device: cuda`` step train on CPU
+        for days with the GPU booked. The weights dispatch is the builder's:
+        ``from_file`` for a path, ``load(model_name=…)`` for a release, and
+        :data:`_DEFAULT_RELEASE` when neither is named.
         """
         import torch
         from chgnet.model import CHGNet
@@ -163,10 +174,8 @@ class ChgnetTrainer(ApiTrainerBase):
         foundation = str(config.get("foundation") or "")
         if weights:
             model = CHGNet.from_file(weights)
-        elif foundation:
-            model = CHGNet.load(model_name=foundation)
         else:
-            model = CHGNet.load()
+            model = CHGNet.load(model_name=foundation or _DEFAULT_RELEASE)
 
         batch_size = int(config.get("batch_size", 8))
         seed = int(config["seed"])

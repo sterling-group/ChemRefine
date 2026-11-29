@@ -1,4 +1,4 @@
-"""Pydantic models + YAML loader for the v4 ChemRefine config.
+"""Pydantic models + YAML loader for the ChemRefine config.
 
 The config is the **single source of truth**: every runtime knob comes
 from here, never from `sys.argv` reads in the pipeline, never from
@@ -17,14 +17,14 @@ Schema shape (see ``examples/`` for full examples):
     multiplicity: 1
     max_cores: 64
     slurm_template: cpu.slurm.header
-    executables: { orca: /opt/orca/orca }   # tool -> path, for external-binary engines
+    executables: { <program>: /path/to/program }   # for the engines that run one
 
     steps:
       - step: 1
         name: screen        # optional human-readable label
-        engine: mlip
+        engine: <engine>    # `chemrefine engines` lists them
         operation: opt_sp
-        options: { model: mace_off23 }
+        options: { ... }    # the engine's own knobs
         sample: { method: boltzmann, percent_cumulative: 99 }
 """
 
@@ -40,10 +40,10 @@ from typing import Annotated, Any, Literal, Self, TypeAlias, TypeGuard, assert_n
 import yaml
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     PrivateAttr,
-    TypeAdapter,
     ValidationError,
     field_validator,
     model_validator,
@@ -63,13 +63,31 @@ _NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 # ---------------------------------------------------------------------------
 
 
-#: Short alias → canonical ``energy_type`` value (case-insensitive).
-_ENERGY_TYPE_ALIASES = {
-    "e": "electronic",
-    "g": "gibbs",
-    "h": "enthalpy",
-    "e_zpe": "electronic_zero_point",
-}
+EnergyType: TypeAlias = Literal["electronic", "gibbs", "enthalpy", "electronic_zero_point"]
+"""Which energy a step ranks, filters and reports on — the one declaration of the vocabulary.
+
+A type's short label (:func:`energy_label`) and the :class:`~chemrefine.state.Structure`
+attribute holding its value (:func:`chemrefine.filtering.ranking_energy`) are exhaustive
+matches over this, so a type added here without either fails type-checking, not a run."""
+
+
+def energy_label(energy_type: EnergyType) -> str:
+    """The short label printed beside ``energy_type``'s value — also the alias a config may use."""
+    match energy_type:
+        case "electronic":
+            return "E"
+        case "gibbs":
+            return "G"
+        case "enthalpy":
+            return "H"
+        case "electronic_zero_point":
+            return "E_ZPE"
+        case _:
+            assert_never(energy_type)
+
+
+#: Short alias → canonical ``energy_type`` value (case-insensitive): each type's label.
+_ENERGY_TYPE_ALIASES = {energy_label(t).lower(): t for t in get_args(EnergyType)}
 
 
 class _SampleBase(BaseModel):
@@ -83,7 +101,7 @@ class _SampleBase(BaseModel):
     temperature_k: float = Field(DEFAULT_TEMPERATURE_K, gt=0, allow_inf_nan=False)
     """Temperature used by Boltzmann-style filters (K). Finite, like every float knob."""
 
-    energy_type: Literal["electronic", "gibbs", "enthalpy", "electronic_zero_point"] = "electronic"
+    energy_type: EnergyType = "electronic"
     """Which energy the filter sorts / selects on (default electronic).
 
     ``gibbs`` / ``enthalpy`` / ``electronic_zero_point`` require a frequency calc
@@ -186,24 +204,30 @@ class NmsKnobs(BaseModel):
     displacement_value: float = Field(1.0, gt=0, allow_inf_nan=False)
     """Magnitude (Å) of the ± displacement along each selected mode.
 
-    Positive and finite, refused at config load like the other float knobs: ``0`` submits a
-    whole round-2 batch of children identical to their parents and then reports every
-    parent unresolved, and ``.nan`` / ``.inf`` put a non-number into every child geometry
-    the batch runs — the config boundary is the one place that can say so by name."""
+    Positive and finite, refused before the run starts like the other float knobs
+    (:func:`chemrefine.nms.read_options`): ``0`` submits a whole round-2 batch of children
+    identical to their parents and then reports every parent unresolved, and ``.nan`` /
+    ``.inf`` put a non-number into every child geometry the batch runs — the config
+    boundary is the one place that can say so by name."""
 
     num_random_displacements: int = Field(1, ge=1)
     """``random`` only: how many modes to draw."""
 
-    ts_mode_index: int | None = None
+    ts_mode_index: int | None = Field(None, ge=0)
     """``ts`` only: explicit reaction-coordinate mode index. ``None`` ⇒ the
-    largest-magnitude imaginary mode."""
+    largest-magnitude imaginary mode.
+
+    Non-negative, because no mode has a negative index. Which modes are imaginary is known
+    only once round 1 has run, so an index is held to its structure there
+    (:func:`chemrefine.nms._reaction_coordinate`); one no structure could satisfy is refused
+    here, before that round is paid for."""
 
     seed: int = Field(42, ge=0)
     """Deterministic seed for ``random`` mode selection.
 
-    Non-negative because that is what the generator behind it takes: a negative reached
-    ``numpy.random.default_rng`` as a bare ``ValueError`` at the first fan-out — after round
-    1 had run and been paid for, and outside the exit-code contract."""
+    Non-negative because that is what the generator behind it takes: a negative would
+    reach ``numpy.random.default_rng`` as a bare ``ValueError`` at the first fan-out — after
+    round 1 has run and been paid for, and outside the exit-code contract."""
 
     @classmethod
     def from_raw(cls, raw: dict[str, Any] | None) -> Self:
@@ -257,6 +281,44 @@ def is_failure_policy(value: str) -> TypeGuard[FailurePolicy]:
     return value in get_args(FailurePolicy)
 
 
+def fold_engine_name(name: str) -> str:
+    """The one spelling of an engine name: its lower case, so ``engine:`` is read in any case.
+
+    Public because the registry holds to it as well as the config: :class:`StepConfig`
+    folds its ``engine`` through it as a step is read, and
+    :func:`chemrefine.engines.api.register` refuses a name it would change, which no config
+    could look up. Case only: a separator belongs to the name (``-`` and ``_`` spell
+    different names).
+    """
+    return name.lower()
+
+
+def _read_home(value: object) -> object:
+    """A typed path's leading ``~`` read as its home (:func:`chemrefine.io.expand_home`).
+
+    Run before a value becomes a ``Path``, whose normalisation turns ``./~/x`` into ``~/x``,
+    so the rule is decided on the text as typed. A relative path stays relative — the loader
+    anchors it to the config file's directory — and a value that is not text passes through.
+    A ``~name`` the host knows no home for is a ``ValueError``, which pydantic reports at
+    the key that holds it.
+    """
+    if not isinstance(value, str):
+        return value
+    try:
+        return io.expand_home(value)
+    except ConfigError as e:
+        raise ValueError(str(e)) from e
+
+
+USER_PATH = BeforeValidator(_read_home)
+"""``Annotated`` metadata for a key that names a path a person types: its ``~`` is a home.
+
+Declared on the field, so every key that holds a path says so where it is declared — the
+config's directories, seed, header and ``executables``, a step's template and header, and
+an engine option naming an interpreter or a directory — and :data:`STEP_OPTION_PATHS`
+reads the same way for the step options the loader resolves."""
+
+
 class StepConfig(BaseModel):
     """One stage of the pipeline."""
 
@@ -294,18 +356,23 @@ class StepConfig(BaseModel):
     """Optional human label. Appears in logs/CSV and may target CLI subcommands."""
 
     engine: str
-    """Engine key looked up in :data:`chemrefine.engines.api.ENGINES`."""
+    """Engine key looked up in :data:`chemrefine.engines.api.ENGINES`, read in any case
+    (:func:`fold_engine_name`)."""
 
     operation: str | None = None
-    """Engine-defined operation (``opt_sp``, ``goat``, ``pes``, ``docker``,
-    ``solvator``...). **Optional**: when omitted, an engine that can inspect its
-    input (ORCA reads the template's keywords) auto-detects the run type; an
-    explicit value here always wins. Provide it when inspection can't decide."""
+    """The step's operation, as its engine defines it: one of the vocabulary the engine
+    declares (:class:`~chemrefine.engines.api.OperationsDeclaring`; ``chemrefine engines
+    --json`` lists each), or a free label for an engine that declares none. Read in any case
+    with ``+`` for ``_`` (``OPT+SP`` is ``opt_sp``). **Optional**: when omitted, an engine
+    that can inspect its input (:class:`~chemrefine.engines.api.OperationInferring`) infers
+    the run type from it; an explicit value always wins, and an engine that declares its
+    vocabulary refuses any other before the run starts. Provide it when inspection can't
+    decide."""
 
-    template: str | None = None
+    template: Annotated[str | None, USER_PATH] = None
     """Engine input template (basename relative to ``template_dir`` if not absolute)."""
 
-    slurm_template: str | None = None
+    slurm_template: Annotated[str | None, USER_PATH] = None
     """Per-step SLURM header override (basename in ``template_dir``); falls back to
     ``Config.slurm_template`` when ``None``. A GPU-capable engine with
     ``options.device: cuda`` (or ``options.gpu``) auto-picks ``cuda.slurm.header``
@@ -317,10 +384,10 @@ class StepConfig(BaseModel):
     multiplicity: int | None = Field(None, ge=1)
     """Per-step multiplicity override; falls back to ``Config.multiplicity`` when ``None``.
 
-    Held to the same floor as the workflow value: a ``0`` here reached the ORCA and
-    Q-Chem input lines and PySCF's ``spin = multiplicity - 1`` while ``chemrefine
-    validate`` said OK, so every job of the step died at the program's own input parse —
-    after the steps before it had run."""
+    Held to the same floor as the workflow value: a ``0`` here would reach every engine's
+    input as the workflow value does, with ``chemrefine validate`` saying OK, and every job
+    of the step would die at the program's own input parse — after the steps before it
+    have run."""
 
     options: dict[str, Any] = Field(default_factory=dict)
     """Engine-specific knobs (model name, basis, device, etc.). Engine decides what to read."""
@@ -401,6 +468,48 @@ class StepConfig(BaseModel):
                 ) from e
         return v
 
+    @field_validator("options")
+    @classmethod
+    def _read_home_in_option_paths(cls, v: dict[str, Any]) -> dict[str, Any]:
+        """Read a leading ``~`` in each path-valued option (:data:`STEP_OPTION_PATHS`) as home.
+
+        The same reading :data:`USER_PATH` gives a declared field, applied to the keys of
+        this free mapping that name a path, so the loader anchors what the user meant; a
+        refusal names the option, as the row's location stops at the mapping.
+        """
+        read = dict(v)
+        for key in STEP_OPTION_PATHS:
+            if key in read:
+                try:
+                    read[key] = _read_home(read[key])
+                except ValueError as e:
+                    raise ValueError(f"option {key!r}: {e}") from e
+        return read
+
+    @field_validator("engine", mode="before")
+    @classmethod
+    def _fold_engine(cls, v: object) -> object:
+        """One spelling per engine: any case, folded by :func:`fold_engine_name`.
+
+        Folded once, as the step is read, from a file or from code, so every reader of the
+        field (the registry lookup, the row key, the manifest, the step record, the runlog
+        header) sees the name the engine registered, and none folds again. A non-string is
+        left to the field's own type check.
+        """
+        return fold_engine_name(v) if isinstance(v, str) else v
+
+    @field_validator("operation", mode="before")
+    @classmethod
+    def _fold_operation(cls, v: object) -> object:
+        """One spelling per operation: any case, and ``+`` for ``_`` (``OPT+SP`` is ``opt_sp``).
+
+        Folded once, as the step is read, so every reader of the field (the row key, the
+        manifest, the step record, the output parser, the vocabulary check) sees the
+        spelling the engines declare, and none folds again. A label, on an engine that
+        declares no vocabulary, is folded the same way.
+        """
+        return v.lower().replace("+", "_") if isinstance(v, str) else v
+
     @field_validator("operation")
     @classmethod
     def _reject_unsafe_operation(cls, v: str | None) -> str | None:
@@ -418,8 +527,9 @@ class StepConfig(BaseModel):
         fields: a value protected some other way is easy to mistake for one that needs no
         protection at all.
 
-        Only the metacharacters are refused, not the vocabulary: ``OPT+SP`` (normalised to
-        ``opt_sp`` before this runs) and any engine's own operation name stay legal.
+        Only the metacharacters are refused, not the vocabulary: ``OPT+SP`` (folded to
+        ``opt_sp`` by :meth:`_fold_operation` before this runs) and any engine's own
+        operation name stay legal.
         """
         if v is not None:
             reject_shell_unsafe(v, what="operation", fix="rename the operation")
@@ -431,14 +541,16 @@ class StepConfig(BaseModel):
         """Reject step names that aren't filesystem-safe or that shadow step numbers."""
         if v is None:
             return v
-        if not _NAME_RE.match(v):
+        if not _NAME_RE.fullmatch(v):
+            # The whole string: under `match` the pattern's `$` also matches before a final
+            # newline, and a YAML block scalar's `screen\n` would name the step's directory.
             raise ValueError(
                 "step name must contain only letters, digits, underscores, and hyphens"
             )
         if v.startswith("-"):
             # Every step-targeted invocation puts the name on an argv — the CLI's and
             # `start_run`'s — where a leading hyphen parses as an option: exit 2 into
-            # an unwatched log, after a pid was already returned.
+            # an unwatched log, after a pid has been returned.
             raise ValueError("step name must not start with a hyphen (argv reads it as an option)")
         if v.isdecimal():
             # `matches` resolves an all-digit CLI target as a step *number*,
@@ -469,10 +581,9 @@ class StepConfig(BaseModel):
         """``options`` minus the NMS knobs when ``nms`` is on — the engine's own share.
 
         Two declared readers share the one mapping: the engine's options model and, with
-        ``nms: true``, :class:`NmsKnobs`. A strict engine model (``extra="forbid"``) handed
-        the whole dict refused every NMS knob as a stranger — ``target: ts`` on an ExtOpt
-        step was "Extra inputs are not permitted" — while a lenient model ignored them and
-        ORCA declares none, so only the strict engines could not sample with a knob set.
+        ``nms: true``, :class:`NmsKnobs`. Handed the whole dict, a strict engine model
+        (``extra="forbid"``) would refuse every NMS knob as a stranger, so only the strict
+        engines could not sample with a knob set.
         The partition is made here because the config is the one place that knows both
         readers; :func:`chemrefine.validate.undeclared_options` draws the same line for its
         warning. A key that is neither reader's stays in the engine's share, so a typo of an
@@ -488,13 +599,16 @@ class StepConfig(BaseModel):
         ``isdecimal``, not ``isdigit``: the two disagree on the Unicode ``No`` category —
         ``"²".isdigit()`` is ``True`` and ``int("²")`` raises — and this predicate exists
         only to guard that ``int``. A target of ``"²"`` from the CLI, an agent's
-        ``start_run`` or the GUI therefore left a raw ``ValueError``, past the module's
+        ``start_run`` or the GUI would otherwise leave a raw ``ValueError``, past the module's
         contract that every failure is a ``ChemRefineError`` carrying an exit code.
         """
         if isinstance(key, int):
             return key == self.step
         if key.isdecimal():
-            return int(key) == self.step
+            try:
+                return int(key) == self.step
+            except ValueError:  # past sys.get_int_max_str_digits(): no step has that number
+                return False
         return key == self.name
 
 
@@ -525,18 +639,20 @@ def reject_shell_unsafe(text: str, *, what: str, fix: str) -> None:
     Value                       How it is protected
     ==========================  ===============================================================
     ``template_dir`` /          this rule — interpolated into ``export WORK_DIR=…``; asked
-    ``output_dir`` /            at load as written and as anchored
-    ``scratch_dir``             (:func:`shell_unsafe_after_resolution`), and again at render
-                                on the *resolved* path bash receives
+    ``output_dir`` /            at load as read and as anchored
+    ``scratch_dir``             (:func:`resolve_relative_paths`), and again at render on
+                                the *resolved* path bash receives
                                 (:mod:`chemrefine.slurm.script`)
-    ``executables``             this rule — embedded raw in the runlog heredoc; the
-                                engine-documented root paths (qchem's ``qc``/``qcaux``)
-                                are additionally shell-quoted where their run block
-                                exports them
-    ``operation``               this rule — same heredoc
-    ``tensor_folder``           this rule (via :class:`~chemrefine.engines.pyscf.options.\
-PyscfExtOptOptions`, the subclass that declares the field) — reaches ``cp -r "…"``, and \
-bash substitutes *inside* double quotes
+    ``executables``             this rule — embedded raw in the runlog heredoc; an engine
+                                that exports a root path in its run block also
+                                shell-quotes it there
+    ``operation``               this rule — same heredoc; the declared value at load, and
+                                the one the step resolves (declared or inferred) where
+                                :func:`chemrefine.job_log.bash_header` writes it
+    ``tensor_folder``           this rule (from the field validator of the options model
+                                that declares it, which is why the rule is public) —
+                                reaches ``cp -r "…"``, and bash substitutes *inside*
+                                double quotes
     ``engine``                  safe by construction — must be a registry key
     ``step.name``               safe by construction — matched against :data:`_NAME_RE`
     ``step`` / ``cores``        safe by construction — integers
@@ -547,9 +663,11 @@ bash substitutes *inside* double quotes
                                 :mod:`chemrefine.ids` under the validated ``output_dir``),
                                 or the ``_NAME_RE``-checked step label plus a literal
                                 ``_array`` suffix
-    ``template_path`` /         safe by construction — the header resolves under the
-    ``script_path`` (script)    validated ``template_dir``; the script is minted beside
-                                the validated input path
+    ``slurm_header``            safe by construction — the user's own cluster header,
+                                read from under the validated ``template_dir`` and copied
+                                line for line, never interpolated
+    ``script_path`` (script)    safe by construction — minted beside the validated input
+                                path
     ==========================  ===============================================================
 
     Public, not underscored, because the engine option models import it: a knob that reaches
@@ -564,11 +682,9 @@ bash substitutes *inside* double quotes
     # after it, and each task silently reads the wrong input or writes the wrong place.
     if "\t" in text:
         bad.add("tab")
-    # No comma rule: the manifest path once rode `sbatch --export=ALL,CR_MANIFEST=<path>`,
-    # which sbatch splits on commas, and a comma was refused here for it. The path now
-    # travels as the array script's argument (:func:`chemrefine.slurm.dispatch.submit_array`),
-    # a channel that reserves no character, so the refusal — untrue of every other site
-    # these values reach — went with the channel.
+    # No comma rule: the manifest path travels as the array script's argument
+    # (:func:`chemrefine.slurm.dispatch.submit_array`), a channel that reserves no
+    # character, and no other site these values reach reserves one.
     if bad:
         raise ValueError(
             f"{what} {text!r} contains {sorted(bad)}, which cannot be safely embedded "
@@ -576,65 +692,23 @@ bash substitutes *inside* double quotes
         )
 
 
-def shell_unsafe_after_resolution(config: Config) -> str | None:
-    """Why this config's *resolved* directories cannot be interpolated into bash, or ``None``.
-
-    :func:`reject_shell_unsafe` runs as a field validator, on the paths **as written**. That
-    is not where they end up: :func:`resolve_relative_paths` anchors a relative path to the
-    config file's own directory through ``model_copy``, which by design runs no validators —
-    so every character the rule refuses can be smuggled in through a *parent directory name*
-    instead of through the YAML.
-
-    It is a real bypass of the boundary ``docs/internals/security.md`` states, and it was
-    reproduced rather than reasoned about: a config containing nothing but
-    ``output_dir: ./outputs``, placed in a directory named ``$(touch /tmp/MARKER)``, yields
-    ``export OUTPUT_DIR="…/$(touch /tmp/MARKER)/outputs"`` in the generated script — and bash
-    performs command substitution inside double quotes, so running the job created the file.
-    The directory name is the whole payload; the user's YAML is innocent.
-
-    Asked of the resolved config, therefore, and by both loaders — :func:`load_config` raises,
-    :func:`chemrefine.validate.validate_config_text` reports — for the same reason the rule
-    exists at all: a value that reaches generated bash is refused before a script is written,
-    not after one runs.
-
-    Unlike the whitespace rule (which belongs to ORCA's input format and lives in the ORCA
-    input writer), this one is engine-independent: every engine's job script exports these
-    three paths, so there is nothing to scope it to.
-
-    This pass sees the anchored path with its symlinks intact, and the step directory the
-    script exports is the ``.resolve()``d one — so a symlink whose *target* carries a refused
-    character passes here. That route is closed where the path becomes bash: the script
-    builders ask the rule once more on the exact string they interpolate
-    (:func:`chemrefine.slurm.script._refuse_shell_unsafe`), which is what makes the rule a
-    property of reaching bash rather than of the two readings a loader can see. This pass
-    stays for what it is — the earliest point the user can be told, from both loaders.
-    """
-    for name in ("template_dir", "output_dir", "scratch_dir"):
-        value = getattr(config, name)
-        if value is None:
-            continue
-        try:
-            reject_shell_unsafe(
-                str(value), what=f"resolved {name}", fix="rename the directory it sits in"
-            )
-        except ValueError as e:
-            return str(e)
-    return None
-
-
 class Config(BaseModel):
     """Top-level YAML config."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    # `revalidate_instances`: `model_validate` given a Config re-checks it rather than handing
+    # it back — how a copy made with `model_copy`, which runs no validators, is held to the
+    # model's rules: the anchored paths (`resolve_relative_paths`) and a budget override
+    # (`with_budgets`).
+    model_config = ConfigDict(frozen=True, extra="forbid", revalidate_instances="always")
 
     @model_validator(mode="before")
     @classmethod
     def _normalize_legacy_yaml(cls, data: Any) -> Any:
-        """Rewrite legacy (v1.3.1 / ``mlff``-named) keys before validation."""
+        """Rewrite v1.3.1's keys before validation."""
         return config_legacy.normalize(data) if isinstance(data, dict) else data
 
-    template_dir: Path = Path("./templates")
-    scratch_dir: Path | None = None
+    template_dir: Annotated[Path, USER_PATH] = Path("./templates")
+    scratch_dir: Annotated[Path | None, USER_PATH] = None
     """Fast-storage base for per-calculation working directories.
 
     Leave unset (``None``) and ChemRefine auto-derives a
@@ -642,14 +716,16 @@ class Config(BaseModel):
     calculation — fine for a laptop / local development.
 
     On HPC, set it to the **compute node's fast local disk** (e.g.
-    ``/scratch/$USER``, node-local NVMe/SSD) — distinct from the shared network
-    filesystem (Lustre/NFS) that holds your home/project. The calculation's heavy
+    ``/scratch/<user>``, node-local NVMe/SSD) — distinct from the shared network
+    filesystem (Lustre/NFS) that holds your home/project. The path is taken as
+    written: ``$USER`` is not expanded, and a ``$`` is refused like every shell
+    metacharacter. The calculation's heavy
     I/O then runs on that fast local disk instead of hammering the shared FS, and
     the generated SLURM script's exit trap copies the result files back to
     ``output_dir`` when the job ends.
     """
-    output_dir: Path = Path("./outputs")
-    input: Path | None = None
+    output_dir: Annotated[Path, USER_PATH] = Path("./outputs")
+    input: Annotated[Path | None, USER_PATH] = None
     """Initial structure source: ``.xyz`` file, ``.csv`` of SMILES, or directory of xyz."""
 
     charge: int = 0
@@ -660,7 +736,7 @@ class Config(BaseModel):
     unlimited under SLURM (the scheduler places GPUs via ``--gres``) and the
     detected device count locally (``nvidia-smi -L``), so a single-GPU desktop
     serialises CUDA jobs while CPU jobs still parallelise under ``max_cores``."""
-    slurm_template: str = "cpu.slurm.header"
+    slurm_template: Annotated[str, USER_PATH] = "cpu.slurm.header"
     slurm_array: bool = False
     """Submit each step as SLURM job array(s) (``sbatch --array``) instead of
     one job per structure. The scheduler then enforces the ``max_cores``
@@ -706,18 +782,18 @@ class Config(BaseModel):
     (e.g. a workstation with SLURM client tools but no reachable cluster);
     ``slurm`` requires ``sbatch`` and fails fast when it is missing instead of
     silently running locally."""
-    executables: dict[str, str] = Field(default_factory=dict)
-    """Global tool-name → path map for external-binary engines (e.g.
-    ``{"orca": "/opt/orca/orca"}``). Set once and shared by every step using
-    that engine. Importable backends (mlip, pyscf, …) are installed as extras
-    and need no entry here; conda/module activation belongs in the SLURM header.
+    executables: dict[str, Annotated[str, USER_PATH]] = Field(default_factory=dict)
+    """Global program-key → path map for the engines that run an external program. Each
+    engine declares the keys it reads (:class:`~chemrefine.engines.api.ExecutablesDeclaring`;
+    ``chemrefine engines --json`` lists them), and an entry is set once and shared by every
+    step that runs that program. Importable backends are installed as extras and need no
+    entry here; conda/module activation belongs in the SLURM header.
 
-    An engine may document keys of its own beyond its binary — the qchem engine reads
-    ``qc`` and ``qcaux`` as *install-root* paths and exports them as ``QC``/``QCAUX`` in
-    its run block. They live in this map rather than in ``step.options`` because they are
-    facts about the machine, not about a step: one install serves every qchem step, exactly
-    as one ``orca`` binary does. Every value here is held to the same shell-safety rule and
-    warned about when it names an absent path, whatever kind of path it is."""
+    A key may name an *install root* rather than a binary — a directory the engine exports
+    in its run block. Both kinds live in this map rather than in ``step.options`` because
+    they are facts about the machine, not about a step: one install serves every step that
+    uses it. Every value here is held to the same shell-safety rule and warned about when it
+    names an absent path, whatever kind of path it is."""
     steps: list[StepConfig]
 
     @field_validator("template_dir", "output_dir", "scratch_dir")
@@ -742,18 +818,17 @@ class Config(BaseModel):
         """Hold ``executables`` to the same rule as the directory paths.
 
         These values reach generated bash by two routes with different protections.
-        Where the binary is *run*, the engine shell-quotes it
-        (:meth:`chemrefine.engines.orca.engine.OrcaEngine.orca_command`). But the runlog
-        header embeds it raw inside ``cat <<EOF`` — a heredoc that must stay unquoted so
-        ``$(hostname)``, ``$WORK_DIR`` and ``${SLURM_JOB_ID:-$$}`` expand — so
-        ``executables: {orca: /opt/orca-$(id -un)/orca}`` is a command substitution the job
+        Where the binary is *run*, the engine shell-quotes it. But the runlog header embeds
+        it raw inside ``cat <<EOF`` — a heredoc that must stay unquoted so ``$(hostname)``,
+        ``$WORK_DIR`` and ``${SLURM_JOB_ID:-$$}`` expand — so
+        ``executables: {tool: /opt/tool-$(id -un)/tool}`` is a command substitution the job
         would run, and an innocent ``$`` in a path corrupts the runlog without saying so.
 
         Quoting the header is not the fix: the heredoc's expansion is load-bearing for
         the fields around it. Refusing the character at the boundary is, and it is the
         rule this config already applies to every other value that reaches bash.
 
-        Spaces stay legal — the run site quotes them correctly and ``/opt/my orca/orca``
+        Spaces stay legal — the run site quotes them correctly and ``/opt/my tool/tool``
         is a perfectly ordinary path.
         """
         for tool, value in v.items():
@@ -790,69 +865,87 @@ class Config(BaseModel):
             raise ValueError("step names must be unique when provided")
         return self
 
-    def missing_executable_paths(self) -> list[tuple[str, str]]:
-        """``(tool, value)`` for every explicit ``executables`` path absent on this host.
+    def missing_executables(self) -> list[tuple[str, str]]:
+        """``(tool, warning)`` for every explicit ``executables`` path absent on this host.
 
-        The one home for the predicate, read by the load-time log below **and** by
-        :mod:`chemrefine.validate`'s warning row — the log-only version reached nobody
-        watching ``chemrefine validate``, the GUI, or an MCP client, which all read the
-        report and were told ``ok`` with no warning. A bare command name (no path
-        separator) is not on the list — it resolves on the executing host at submit
-        time.
+        The one home for the finding and its wording, said by :func:`load_config`'s log line
+        for a run **and** by :mod:`chemrefine.validate`'s warning row — a log line alone
+        would reach nobody watching ``chemrefine validate``, the GUI, or an MCP client, which
+        all read the report and would be told ``ok`` with no warning. A warning, never a
+        refusal: on HPC a ``module load`` inside the job often provides the binary, so the
+        login node reading the YAML legitimately can't see it, while an explicit path absent
+        here is almost always a typo. A bare command name (no path separator) is not on the
+        list — it resolves on the executing host at submit time.
+
+        A path the filesystem will not answer for — one under a directory this account
+        cannot search — is on the list with the system's own reason: it may well be there,
+        and the job's account is the one that has to reach it.
         """
-        return [
-            (tool, value)
-            for tool, value in self.executables.items()
-            if os.sep in value and not Path(value).exists()
-        ]
-
-    @model_validator(mode="after")
-    def _warn_missing_executable_paths(self) -> Config:
-        """Warn (don't fail) when an ``executables`` entry is a path that's absent.
-
-        Validation never hard-fails here: on HPC the binary is often provided by a
-        ``module load`` *inside* the SLURM job, so the login node parsing the YAML
-        legitimately can't see it. Only an explicit path that doesn't exist on this
-        host earns a warning (:meth:`missing_executable_paths`), since that is almost
-        always a typo.
-        """
-        for tool, value in self.missing_executable_paths():
-            logger.warning(
-                "executable %r for %r does not exist on this host (%s); "
-                "ignore if a module load provides it inside the job",
-                value,
-                tool,
-                value,
+        missing: list[tuple[str, str]] = []
+        for tool, value in self.executables.items():
+            if os.sep not in value:
+                continue
+            path = Path(value)
+            why = io.unreachable(path)
+            if why is None and not io.absent(path):
+                continue
+            problem = (
+                "does not exist on this host"
+                if why is None
+                else f"cannot be reached on this host ({why})"
             )
-        return self
+            missing.append(
+                (
+                    tool,
+                    f"executable {value!r} for {tool!r} {problem}; "
+                    f"ignore if a module load provides it inside the job",
+                )
+            )
+        return missing
+
+    def default_input(self) -> Path:
+        """The seed a run reads when ``input`` names none: ``step1.xyz`` beside the templates.
+
+        Spelled here for the run that reads it (:func:`chemrefine.pipeline.bootstrap`) and
+        for :mod:`chemrefine.validate`, which reports a seed that is not there under either
+        of its names.
+        """
+        return self.template_dir / "step1.xyz"
 
     def step_dir(self, step_cfg: StepConfig) -> Path:
         """Return the absolute output directory for ``step_cfg``."""
         return self.output_dir / step_cfg.dir_name()
 
-    def with_overrides(self, **updates: object) -> Config:
-        """A copy with the named fields replaced, each validated by its own declared rule.
+    def with_budgets(self, *, max_cores: int | None = None, max_gpus: int | None = None) -> Config:
+        """A copy with the run's budgets replaced; ``None`` keeps the config's own.
 
-        ``model_copy`` runs no validators by design, which is how a budget's floor came to
-        be spelled at every entry point that applies an override — the CLI flag, the
-        agent's ``start_run`` — each beside this model's own ``ge=1``. Here a value is
-        validated by exactly the constraint its field declares (``max_cores: ge=1``,
-        ``max_gpus: ge=0``), read off the field rather than restated, so there is one
-        floor and one wording, and a bad override is the same :class:`ConfigError` a bad
-        YAML value is. A name that is not a field is refused as a programming error, not
-        silently copied in.
+        The budgets are the one thing a run overrides — ``--maxcores`` / ``--maxgpus`` and
+        the agent's ``start_run``; every other field comes from the YAML, through the
+        loader that resolves its paths. ``model_copy`` runs no validators, so the copy is
+        handed to the model to validate: an override meets every rule a YAML value meets —
+        its field's floor (``max_cores: ge=1``, ``max_gpus: ge=0``) and any rule the model
+        declares — with no second statement of either, and a bad budget is the same
+        :class:`ConfigError` a bad YAML value is.
         """
-        for name, value in updates.items():
-            field = self.__class__.model_fields.get(name)
-            if field is None:
-                raise ConfigError(f"{name!r} is not a config field")
-            rule: TypeAdapter[Any] = TypeAdapter(Annotated[field.annotation, *field.metadata])
-            try:
-                rule.validate_python(value)
-            except ValidationError as e:
-                detail = "; ".join(err["msg"] for err in e.errors())
-                raise ConfigError(f"{name} {value!r}: {detail}") from e
-        return self.model_copy(update=dict(updates))
+        budgets = {
+            name: value
+            for name, value in (("max_cores", max_cores), ("max_gpus", max_gpus))
+            if value is not None
+        }
+        if not budgets:
+            return self
+        try:
+            return type(self).model_validate(self.model_copy(update=budgets))
+        except ValidationError as e:
+            # A field's error names its own budget; a model-level rule's names every one given.
+            given = ", ".join(f"{name} {value!r}" for name, value in budgets.items())
+            detail = "; ".join(
+                f"{err['loc'][0]} {err['input']!r}: {err['msg']}"
+                if err["loc"]
+                else f"{given}: {err['msg']}"
+                for err in e.errors()
+            )
+            raise ConfigError(detail) from e
 
     def find_step(self, key: object) -> StepConfig | None:
         """Return the step matching ``key`` (a number or a name), or ``None``.
@@ -860,9 +953,9 @@ class Config(BaseModel):
         ``None`` means no step matches. A ``key`` that is neither a number nor a name — a
         JSON float, list or boolean off the GUI's or an agent's wire — is not a selector
         at all and is refused as a :class:`~chemrefine.errors.ConfigError`: left to
-        :meth:`StepConfig.matches` it raised a bare ``AttributeError`` (``isdecimal`` on
-        a float), past the contract that every failure carries an exit code, and a JSON
-        ``true`` — an ``int`` to :func:`isinstance` — silently selected step 1. Typed
+        :meth:`StepConfig.matches` it would raise a bare ``AttributeError`` (``isdecimal``
+        on a float), past the contract that every failure carries an exit code, and a JSON
+        ``true`` — an ``int`` to :func:`isinstance` — would select step 1. Typed
         ``object`` because this is the one funnel every wire selector passes through.
         """
         if isinstance(key, bool) or not isinstance(key, (int, str)):
@@ -885,7 +978,8 @@ def resolve_relative_paths(cfg: Config, *, base: Path) -> Config:
     ``input`` relative to the **config file's** location, not the process working
     directory, so a config is portable: ``chemrefine run sub/proj/input.yaml``
     from anywhere finds ``sub/proj/templates`` and writes ``sub/proj/outputs``.
-    Absolute paths pass through unchanged.
+    Absolute paths pass through unchanged — a leading ``~`` is one by now, read as the
+    user's home when the model was built (:data:`USER_PATH`).
 
     A step's ``options`` get the same treatment for the keys in
     :data:`STEP_OPTION_PATHS`, and they need it more than the rest: an option's value
@@ -894,6 +988,15 @@ def resolve_relative_paths(cfg: Config, *, base: Path) -> Config:
     relative ``model_path`` would resolve against that scratch directory and simply not be
     found. Naming the model a previous step produced (``./outputs/step2/train/train.model``)
     is the obvious thing to write, so it has to work from anywhere.
+
+    The anchored copy is validated by the model, which saw only the paths as read: a parent
+    directory name can carry every character the shell rule refuses (``output_dir:
+    ./outputs`` in a directory named ``$(…)`` exports ``…/$(…)/outputs``, and bash
+    substitutes inside double quotes), and an absolute ``scratch_dir`` can name the very
+    directory a relative ``output_dir`` anchors to. Raises pydantic's
+    :class:`~pydantic.ValidationError` for each loader to word. A symlink whose *target*
+    carries such a character still passes — this sees the path with its symlinks intact —
+    and is refused where the path becomes bash (:mod:`chemrefine.slurm.script`).
 
     Public, not underscored, because :func:`chemrefine.validate.validate_config_text`
     resolves the same way: it is the non-raising twin of :func:`load_config`, and a report
@@ -912,7 +1015,7 @@ def resolve_relative_paths(cfg: Config, *, base: Path) -> Config:
     steps = [_resolve_step_option_paths(step, base=base) for step in cfg.steps]
     if any(new is not old for new, old in zip(steps, cfg.steps, strict=True)):
         updates["steps"] = steps
-    return cfg.model_copy(update=updates) if updates else cfg
+    return type(cfg).model_validate(cfg.model_copy(update=updates)) if updates else cfg
 
 
 STEP_OPTION_PATHS = ("model_path",)
@@ -953,17 +1056,15 @@ def load_config(path: str | Path) -> Config:
     Relative ``template_dir`` / ``output_dir`` / ``scratch_dir`` / ``input``
     paths are resolved against the config file's own directory (see
     :func:`resolve_relative_paths`), so the file is portable regardless of the
-    process working directory.
+    process working directory; a leading ``~`` in any path is the user's home
+    (:data:`USER_PATH`).
 
     Raises :class:`ConfigError` for any malformed file, unknown top-level
     field, or per-step validation failure. The exception message is the
     raw Pydantic error text — already actionable for the user.
     """
     p = Path(path)
-    try:
-        text = io.read_utf8(p, what="config")
-    except OSError as e:
-        raise ConfigError(f"could not read {p}: {e}") from e
+    text = io.read_utf8(p, what="config")
     try:
         raw = yaml.safe_load(text)
     except yaml.YAMLError as e:
@@ -972,14 +1073,13 @@ def load_config(path: str | Path) -> Config:
         raise ConfigError(f"config at {p} is not a YAML mapping")
     try:
         # `model_validate`, not `Config(**raw)`: a non-string key (YAML 1.1's unquoted
-        # `on:` parses to a boolean) made the splat raise a bare TypeError past this
+        # `on:` parses to a boolean) would make the splat raise a bare TypeError past this
         # handler; pydantic itself turns it into the ValidationError caught here.
-        cfg = Config.model_validate(raw)
+        resolved = resolve_relative_paths(Config.model_validate(raw), base=p.parent.resolve())
     except ValidationError as e:
         raise ConfigError(f"invalid config {p}:\n{e}") from e
-    resolved = resolve_relative_paths(cfg, base=p.parent.resolve())
-    # Re-asked after resolution: the field validator saw the paths as written, and a parent
-    # directory name can carry every character it refuses. See `shell_unsafe_after_resolution`.
-    if problem := shell_unsafe_after_resolution(resolved):
-        raise ConfigError(f"invalid config {p}:\n{problem}")
+    # Said here, once per load, rather than by a model validator, which runs again on every
+    # copy the model re-checks.
+    for _tool, warning in resolved.missing_executables():
+        logger.warning("%s", warning)
     return resolved

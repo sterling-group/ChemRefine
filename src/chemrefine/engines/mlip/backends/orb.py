@@ -1,12 +1,15 @@
 """ORB (Orbital Materials): the calculator chemrefine runs, and the trainer that fine-tunes it.
 
 ``model_name`` names a loader in :mod:`orb_models.forcefield.pretrained`
-(e.g. ``orb_v3_conservative_inf_omat``, ``orb_v2``). The loader returns either
-a model or a ``(model, atoms_adapter)`` tuple depending on the orb-models
-version; both are handled. Requires ``pip install orb-models``.
+(e.g. ``orb_v3_conservative_inf_omat``, ``orb_v2``) — one of the functions orb-models
+registers in its ``ORB_PRETRAINED_MODELS``, by its key there or its function name. From
+the 0.6.2 floor on, every such loader but the deprecated v1 stubs (which only raise)
+returns ``(model, atoms_adapter)`` and takes ``weights_path``, ``device`` and ``compile``.
+Requires ``pip install orb-models``.
 
 One module for one library, so the environment is declared once (:data:`ORB`) and both
-capabilities hang off it. Training takes the CHGNet route — orb-models publishes its
+capabilities hang off it. Training takes the shared driver route
+(:class:`~chemrefine.engines.mlip.train.base.ApiTrainerBase`) — orb-models publishes its
 fine-tune entry point as an unpackaged repo-root script — so the trainer's
 :meth:`OrbTrainer.run_training` hook rebuilds that script's slim loop from the packaged
 utilities, driven by the shared :mod:`chemrefine.engines.mlip.train.driver`.
@@ -14,22 +17,64 @@ utilities, driven by the shared :mod:`chemrefine.engines.mlip.train.driver`.
 
 from __future__ import annotations
 
+import inspect
+import logging
 from pathlib import Path
 from typing import Any, ClassVar
 
 from chemrefine.engines.mlip.registry import CalculatorSpec, MlipLibrary
-from chemrefine.engines.mlip.train.base import ApiTrainerBase, TrainingPlan
+from chemrefine.engines.mlip.train.base import ApiTrainerBase, TrainingPlan, write_labelled_db
 from chemrefine.errors import ConfigError
 from chemrefine.state import Structure
+
+logger = logging.getLogger(__name__)
 
 ORB = MlipLibrary(extra="mlip-orb", package="orb-models", import_name="orb_models")
 """The one declaration of what provides this library."""
 
-#: The loader an unset ``model_name`` runs — the conservative v3 model trained on OMat24,
-#: the release ORB's own README leads with. ORB has no notion of a default loader (every
-#: pretrained function is named), so the builder supplies one: the ``model_name`` contract
-#: is that unset means the library's own default, and it must hold for every library.
+#: The loader an unset ``model_name`` runs and trains from — the conservative v3 model
+#: trained on OMat24, the release ORB's own README leads with. ORB has no notion of a
+#: default loader (every pretrained function is named), so the builder and the trainer
+#: supply this one: the ``model_name`` contract is that unset means the library's own
+#: default, and it must hold for every library.
 _DEFAULT_MODEL = "orb_v3_conservative_inf_omat"
+
+
+def _loader(pretrained: Any, name: str) -> Any:
+    """The pretrained loader ``name`` names; a :class:`ConfigError` if none can run.
+
+    Resolved through orb-models' own registry (``ORB_PRETRAINED_MODELS``) rather than as any
+    attribute of the module: an architecture builder or a helper in the same module is not
+    a loader, and called with a loader's arguments it fails as a ``TypeError`` that names
+    neither the step nor the option. A name is a registry key, in orb's spelling
+    (``orbmol-v1-direct``) or with underscores, or a loader's function name, which the two
+    differ from where orb registers an alias (``orbmol-v1-direct`` loads
+    ``orb_v3_direct_omol``) or names a function otherwise (``separate_d3_direct_3layer``).
+
+    A ``ConfigError``, since the name came from the YAML and every failure a config can
+    cause carries the exit code the CLI maps. A loader that cannot take ``compile`` is one
+    of orb-models' deprecated v1 stubs, which only raise: refused by name, not left to the
+    ``TypeError`` the call would raise.
+    """
+    loaders: dict[str, Any] = {}
+    for key, fn in pretrained.ORB_PRETRAINED_MODELS.items():
+        for spelling in (key, key.replace("-", "_"), fn.__name__):
+            loaders.setdefault(spelling, fn)
+    loader = loaders.get(name)
+    if loader is None:
+        raise ConfigError(
+            f"unknown ORB model {name!r}; pick a loader from "
+            f"orb_models.forcefield.pretrained (e.g. {_DEFAULT_MODEL!r})"
+        )
+    try:
+        inspect.signature(loader).bind_partial(compile=False)
+    except TypeError:
+        raise ConfigError(
+            f"ORB model {name!r} is one orb-models has deprecated: its loader only raises; "
+            f"pick a current loader from orb_models.forcefield.pretrained "
+            f"(e.g. {_DEFAULT_MODEL!r})"
+        ) from None
+    return loader
 
 
 @ORB.calculator("orb")
@@ -41,53 +86,21 @@ def _build_orb(spec: CalculatorSpec) -> Any:
     pretrained loaders take a ``weights_path`` (defaulting to the release URL, accepting
     a local file). Unset, the loader is :data:`_DEFAULT_MODEL` — with a ``model_path``
     too, so a checkpoint an ``mlip-train`` step produced runs without naming the
-    architecture its own training defaulted to. An older loader without the keyword is
-    reported as the version limitation it is (:class:`~chemrefine.errors.ConfigError`),
-    not left as a ``TypeError`` naming neither the step nor the option.
+    architecture its own training defaulted to.
+
+    The calculator takes the atoms adapter the loader returns beside the model, and the
+    model is loaded uncompiled. orb compiles by default, and a compile is paid once per
+    process, while every calculator ChemRefine builds serves one job in one process — a
+    single point, an optimisation, an ExtOpt server. On CPU the compile was 70 s of an
+    80 s single point of water.
     """
     from orb_models.forcefield import pretrained
+    from orb_models.forcefield.inference.calculator import ORBCalculator
 
-    try:  # v3 layout
-        from orb_models.forcefield.inference.calculator import ORBCalculator
-    except ImportError:  # older layout
-        from orb_models.forcefield.calculator import ORBCalculator
-
-    name = spec.model_name or _DEFAULT_MODEL
-    loader = getattr(pretrained, name, None)
-    if loader is None:
-        # A ConfigError, not a ValueError: the name came from the YAML, and every failure
-        # a config can cause carries the exit code the CLI maps (the rule the registry
-        # states for an unknown task_name). Bare, it reached the ExtOpt server as a crash
-        # during startup and the CLI as a traceback.
-        raise ConfigError(
-            f"unknown ORB model {name!r}; pick a loader from "
-            f"orb_models.forcefield.pretrained (e.g. {_DEFAULT_MODEL!r})"
-        )
-    if spec.weights is None:
-        loaded = loader(device=spec.device)
-    else:
-        try:
-            loaded = loader(weights_path=str(spec.weights), device=spec.device)
-        except TypeError as e:
-            raise ConfigError(
-                f"this orb-models version's {name!r} loader takes no local "
-                f"weights_path, so model_path cannot be honoured; upgrade orb-models "
-                f"or drop model_path to run the named release"
-            ) from e
-    orbff, _adapter = _model_and_adapter(loaded)
-    return ORBCalculator(orbff, device=spec.device)
-
-
-def _model_and_adapter(loaded: Any) -> tuple[Any, Any | None]:
-    """Both loader return shapes, one spelling: ``(model, atoms_adapter-or-None)``.
-
-    The pretrained loaders return a bare model or a ``(model, atoms_adapter)`` tuple
-    depending on the orb-models version. Normalized here for the builder *and* the
-    trainer, because two spellings of the shape is how the trainer came to unpack
-    unconditionally — a bare-model version crashed fine-tuning with a naked
-    ``TypeError: cannot unpack`` while the builder handled it a screen away.
-    """
-    return loaded if isinstance(loaded, tuple) else (loaded, None)
+    loader = _loader(pretrained, spec.model_name or _DEFAULT_MODEL)
+    weights = {} if spec.weights is None else {"weights_path": str(spec.weights)}
+    model, adapter = loader(**weights, device=spec.device, compile=False)
+    return ORBCalculator(model, adapter, device=spec.device)
 
 
 # ---------------------------------------------------------------------------
@@ -106,7 +119,7 @@ class OrbTrainer(ApiTrainerBase):
     :mod:`~chemrefine.engines.mlip.train.driver` in the backend env — re-implementing the
     script's slim loop from the utilities that *are* packaged
     (``orb_models.common.dataset`` / ``common.training`` / ``forcefield.pretrained``,
-    the same import layout from the 0.6 floor through main). The schema — backend knobs
+    the same import layout from the 0.6.2 floor through main). The schema — backend knobs
     only; device, seed and the foundation weights are plan facts and arrive on the
     driver's own command line, never through the template:
 
@@ -114,20 +127,24 @@ class OrbTrainer(ApiTrainerBase):
 
         train_set: $TRAIN_SET          # required — ASE sqlite db written by the trainer
         run_name:  $RUN_NAME           # required — names the fixed final checkpoint
-        base_model: orb_v3_conservative_inf_omat   # the pretrained loader = architecture
         epochs: 50
         learning_rate: 3e-4            # the script's own defaults
         batch_size: 100
         gradient_clip: 0.5
+
+    The architecture is a pretrained loader, and the step names it: its ``model_name``, or
+    :data:`_DEFAULT_MODEL` unset, arriving as the driver's ``foundation`` fact. A template
+    ``base_model:`` (the reference script's name for it) may repeat that loader, and one
+    that names another is refused.
+
+    A model that carries a stress output trains with it switched off, and the job warns:
+    ChemRefine's labels are molecular (energy and forces, no cell), and orb's loss reads a
+    stress target from every batch while the output is on.
     """
 
     label = "ORB"
     driver_task = "orb"
-    required_config_keys = ("train_set", "run_name", "device", "seed")
-    """The base's set as is. ``base_model`` is deliberately not on it: the architecture
-    may arrive as the template's ``base_model`` *or* as the step's ``model_name`` (the
-    driver's ``foundation`` fact), and only the hook can weigh the pair — a flat
-    presence check would refuse a step that named the loader the second way."""
+    default_foundation = _DEFAULT_MODEL
     missing_config_hint = (
         "the template must reference $TRAIN_SET and $RUN_NAME (device and seed arrive on "
         "the driver's own command line)"
@@ -153,21 +170,11 @@ class OrbTrainer(ApiTrainerBase):
 
         ``AseSqliteDataset`` is constructed on a database path ("you must convert your
         data into this format" — the script's own words), and the labels ride on each
-        row's calculator exactly as :func:`~chemrefine.engines.mlip.train.base.
-        labelled_atoms` attaches them — the FAIRChem trainer's sqlite precedent, one
-        library over. The valid/test splits are written when present so the data a user
-        held out stays visible on disk, but orb's loop reads only the training set.
+        row's calculator, as :func:`~chemrefine.engines.mlip.train.base.write_labelled_db`
+        writes them. The valid/test splits are written when present so the data a user held
+        out stays visible on disk, but orb's loop reads only the training set.
         """
-        from ase.db import connect
-
-        from chemrefine.engines.mlip.train.base import labelled_atoms
-
-        path = plan.run_dir / f"{name}.db"
-        path.unlink(missing_ok=True)  # ase.db appends; a rerun must not stack rows
-        with connect(str(path)) as db:
-            for struct in structures:
-                db.write(labelled_atoms(struct))
-        return path
+        return write_labelled_db(plan.run_dir / f"{name}.db", structures)
 
     # -- the backend-side half (runs under the mlip-orb env's interpreter) -------------
 
@@ -201,61 +208,42 @@ class OrbTrainer(ApiTrainerBase):
         # choice to fall back on.
         device = torch.device(str(config["device"]))
         seed_everything(int(config["seed"]))
-        # The architecture: the template's `base_model`, or the step's own `model_name`
-        # (the driver's `foundation` fact) — for orb the two words name the same thing, a
-        # pretrained loader. Silently preferring either is how a declared model_name went
-        # ignored while the sidecar recorded it, so a disagreement refuses by name.
+        # The architecture: the step's `model_name`, which the plan hands over as the
+        # `foundation` fact, the default loader when the step names none. A template's
+        # `base_model` is the reference script's word for the same loader, so it must name
+        # the step's loader, in any of orb's spellings of it (:func:`_loader`); one naming
+        # another loader is refused by name rather than silently preferred over the
+        # model_name the sidecar records, and an unknown name in either is refused as such.
+        foundation = str(config.get("foundation") or "") or _DEFAULT_MODEL
         base_model = str(config.get("base_model") or "")
-        foundation = str(config.get("foundation") or "")
-        if base_model and foundation and base_model != foundation:
-            raise SystemExit(
-                f"orb training: the template names base_model {base_model!r} but the "
-                f"step's model_name says {foundation!r} — keep one (the template row, or "
-                f"the option)"
-            )
-        base_model = base_model or foundation
-        if not base_model:
-            raise SystemExit(
-                "orb training: no architecture named — set base_model in the template "
-                "(a loader from orb_models.forcefield.pretrained) or model_name on the step"
-            )
-        loader_fn = getattr(pretrained, base_model, None)
-        if loader_fn is None:
-            raise SystemExit(
-                f"orb training: unknown base_model {base_model!r}; pick a loader from "
-                f"orb_models.forcefield.pretrained"
-            )
+        try:
+            loader_fn = _loader(pretrained, foundation)
+            if base_model and _loader(pretrained, base_model) is not loader_fn:
+                raise SystemExit(
+                    f"orb training: the template names base_model {base_model!r} but the "
+                    f"step starts from {foundation!r} (its model_name, or ORB's default when "
+                    f"unset) — name the loader once, as the step's model_name, and drop "
+                    f"base_model from the template"
+                )
+        except ConfigError as e:
+            raise SystemExit(f"orb training: {e}") from e
         weights = str(config.get("weights_path") or "")
         loader_kwargs: dict[str, Any] = {"device": device, "train": True}
         if weights:
             loader_kwargs["weights_path"] = weights
-        try:
-            loaded = loader_fn(**loader_kwargs)
-        except TypeError as e:
-            # The builder's guard, on the training side: an older loader without the
-            # keyword must say so, not die as a naked TypeError in a submitted job.
-            raise SystemExit(
-                f"orb training: this orb-models version's {base_model!r} loader takes no "
-                f"local weights_path, so model_path cannot be honoured; upgrade "
-                f"orb-models or drop model_path to fine-tune the named release"
-            ) from e
-        model, atoms_adapter = _model_and_adapter(loaded)
-        if atoms_adapter is None:
-            raise SystemExit(
-                f"orb training: {base_model!r} returned no atoms adapter on this "
-                f"orb-models version, and fine-tuning needs one to batch the dataset — "
-                f"upgrade orb-models"
-            )
-        if getattr(model, "has_stress", False) or "stress" in getattr(model, "heads", {}):
-            # orb's loss reads `batch.system_targets["stress"]` unconditionally on a
-            # stress-carrying model, and ChemRefine's labels are molecular — energy and
-            # forces off a DFT single point, no cell, no stress. Refused by name here
-            # rather than left to the KeyError inside the first loss call.
-            raise SystemExit(
-                f"orb training: {base_model!r} carries a stress head, and ChemRefine's "
-                f"training labels have no stress (molecular energy + forces) — pick a "
-                f"stress-free loader (orb's omol family) or fine-tune with orb's own "
-                f"tooling on data that carries stress"
+        # Uncompiled for the builder's reason: one fit is one process, and on CPU the
+        # compile made a one-epoch fit take 67 s.
+        model, atoms_adapter = loader_fn(**loader_kwargs, compile=False)
+        if model.has_stress:
+            # orb's loss reads `batch.system_targets["stress"]` from every batch while a
+            # model's stress output is on, and ChemRefine's labels are molecular — energy
+            # and forces off a DFT single point, no cell, no stress. Switched off, the
+            # model fits the targets it was given, as orb-models itself provides for.
+            model.disable_stress()
+            logger.warning(
+                "orb training: %r carries a stress output; ChemRefine's labels are "
+                "molecular (energy and forces), so it trains with stress off",
+                foundation,
             )
 
         # The targets the reference script trains on, by their orb spellings: energy is

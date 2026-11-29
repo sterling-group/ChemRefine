@@ -32,6 +32,11 @@ SERVER_URL_FILENAME: str = "server.url"
 """Filename of the sidecar that records ``host:port`` once the server is ready."""
 
 SERVER_TOKEN_FILENAME: str = "server.token"  # noqa: S105 — a filename, not a secret
+"""Filename of the sidecar holding the per-run bearer token (written ``0600``).
+
+The server binds loopback, but on a multi-tenant HPC node any same-host
+user can reach loopback ports — the token (readable only by the job owner)
+is what makes ``/calculate`` usable by the owning run alone."""
 
 SERVER_LOADING_FILENAME: str = "server.loading"
 """The marker the server holds in ``$WORK_DIR`` from launch until its URL is published.
@@ -41,11 +46,6 @@ before the server binds, so nothing else the wrapper can observe distinguishes a
 still loading from one that hung. The run block's readiness loop counts only the seconds
 this marker is absent against its budget, and holds a separate, longer ceiling over the
 load itself."""
-"""Filename of the sidecar holding the per-run bearer token (written ``0600``).
-
-The server binds loopback, but on a multi-tenant HPC node any same-host
-user can reach loopback ports — the token (readable only by the job owner)
-is what makes ``/calculate`` usable by the owning run alone."""
 
 
 @dataclass(frozen=True)
@@ -63,14 +63,14 @@ class CalculationData:
     multiplicity
         Spin multiplicity (``2S + 1``).
     nthreads
-        Worker threads available for this call (passed by ORCA).
+        Worker threads available for this call (passed by the driving program).
     dograd
-        Whether ORCA requested gradients on this call. ``False`` means
-        "energy only" — the backend may still return a gradient list,
-        but the client will write only the energy to the ``.engrad``.
+        Whether the driving program requested gradients on this call. ``False``
+        means "energy only" — the backend may still return a gradient list, but
+        the client writes only the energy back.
     settings
         Backend-specific knobs forwarded from the wrapper-script POST
-        payload (e.g. ``{"method": "dft", "xc": "pbe"}`` for PySCF).
+        payload (e.g. a method and a functional, for a DFT backend).
     """
 
     symbols: tuple[str, ...]
@@ -85,28 +85,26 @@ class CalculationData:
 class ComputeBackend(ABC):
     """Contract every ExtOpt-served backend implements — the base it subclasses.
 
-    An ABC rather than a Protocol, by the subsystem's own rule
-    (:class:`~chemrefine.engines.mlip.train.base.TrainerBase` states it: an ABC where
-    an explicit declaration channel exists, Protocols across package boundaries). The
+    An ABC rather than a Protocol, by the subsystem's own rule: an ABC where an explicit
+    declaration channel exists, a Protocol across package boundaries. The
     declaration channel is :class:`ExtOptServed` — an engine *names* its backend in
-    ``calculator_cls`` — and both shipped backends already subclassed this class for
-    its :meth:`settings_from_args` default, so the relationship was nominal in
-    practice. As a ``runtime_checkable`` Protocol it was structural only on paper:
-    no production ``isinstance`` ever tested it, while subclassing manufactured
-    conformance — every stub arrived as an ellipsis body returning ``None``, so a
-    class implementing nothing passed every check and failed as a 500 per geometry.
+    ``calculator_cls`` — and both shipped backends subclass this class for its
+    :meth:`settings_from_args` default. A ``runtime_checkable`` Protocol would be
+    structural only on paper: nothing in production tests it with ``isinstance``, and
+    subclassing a Protocol manufactures conformance — every stub an ellipsis body
+    returning ``None`` — so a class implementing nothing would pass every check and fail
+    as a 500 per geometry.
     Abstract hooks close that: an incomplete backend cannot be instantiated, and
     Python's own error names the missing methods.
 
-    What ``abstractmethod`` cannot watch, the engine gate still does
-    (:meth:`chemrefine.engines.orca.extopt.engine.ExtOptOrcaEngine.__init_subclass__`):
-    abstract *classmethods* stay callable on the class — nothing instantiates a
-    backend before ``from_args`` runs inside the job — and ``name`` is a bare ClassVar
-    no ``ABCMeta`` machinery sees, so it rides :attr:`required_declarations`, the
+    What ``abstractmethod`` cannot watch, the gate of the engine that declares the backend
+    checks at class creation: abstract *classmethods* stay callable on the class — nothing
+    instantiates a backend before ``from_args`` runs inside the job — and ``name`` is a bare
+    ClassVar no ``ABCMeta`` machinery sees, so it rides :attr:`required_declarations`, the
     idiom :class:`~chemrefine.engines._job.JobEngine` set.
 
     Concrete backends own their CLI surface (no backend literals in the
-    shared :mod:`server` / :mod:`client`):
+    shared :mod:`server`, or in the client that relays a program's requests to it):
 
     * :meth:`add_cli_args` registers backend-specific argparse flags on
       the shared server / client parsers — the shared layer iterates
@@ -173,12 +171,12 @@ class ExtOptServed(Protocol):
     The registry's side of the contract the ExtOpt engines already declare: ``backend`` is
     the name the server's ``--backend`` flag takes, and ``calculator_cls`` is the
     :class:`ComputeBackend` it loads. A capability detected via ``isinstance`` like every
-    other one in ``engines/`` (:mod:`chemrefine.engines.api` sets the rule) — this used to
-    be the subsystem's one ``getattr`` duck-probe, which said the same thing without the
-    type checker watching either side of it.
+    other one in ``engines/`` (:mod:`chemrefine.engines.api` sets the rule), where a
+    ``getattr`` duck-probe would say the same thing without the type checker watching
+    either side of it.
 
     ``runtime_checkable`` on data members checks only that both attributes *exist* — the
-    same evidence the probe read — while the static half now holds the registry's reads to
+    same evidence such a probe reads — while the static half holds the registry's reads to
     the declared types.
     """
 
@@ -197,7 +195,7 @@ def tokens_from_options(
 
     The shared ``server_cli_from_options`` body for every backend: ``value_flags`` are
     ``(option_key, cli_flag)`` pairs emitted as ``[cli_flag, str(value)]`` when the value is
-    truthy (covering MLIP's kebab mapping ``model_name → --model`` and PySCF's plain
+    truthy (covering a kebab mapping like ``model_name → --model`` and a plain one like
     ``method → --method`` alike); ``bool_flags`` are option keys emitted as ``--{key}`` when
     truthy. Falsy values are omitted so the engine's ``run_block`` emits only flags the user set.
 

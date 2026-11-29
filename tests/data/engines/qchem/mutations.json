@@ -1,0 +1,26 @@
+[
+  {
+    "id": "qchem-input-bohr-is-refused",
+    "path": "src/chemrefine/engines/qchem/input.py",
+    "old": "    if _INPUT_BOHR_RE.search(template.text):",
+    "new": "    if False:",
+    "tests": "tests/test_engines_qchem_input.py",
+    "breaks": "a template that sets input_bohr runs every structure on its Ångström geometry read as Bohr, a molecule scaled by 1/0.529"
+  },
+  {
+    "id": "qchem-fragment-separator-of-any-length",
+    "path": "src/chemrefine/engines/qchem/input.py",
+    "old": "_FRAGMENT_SEPARATOR_RE = re.compile(r\"^[ \\t]*--\", re.MULTILINE)",
+    "new": "_FRAGMENT_SEPARATOR_RE = re.compile(r\"^[ \\t]*--[ \\t]*$\", re.MULTILINE)",
+    "tests": "tests/test_engines_qchem_input.py",
+    "breaks": "a template that rules its fragments apart with --- is not refused, and every structure runs as one flattened molecule instead of the fragment calculation the template describes"
+  },
+  {
+    "id": "qcaux-exported-only-when-configured",
+    "path": "src/chemrefine/engines/qchem/engine.py",
+    "old": "        elif qcaux:\n            lines.append(f\"export QCAUX={shlex.quote(qcaux)}\")\n",
+    "new": "        else:\n            lines.append(f\"export QCAUX={shlex.quote(qcaux or '$QC/qcaux')}\")\n",
+    "tests": "tests/test_engines_qchem_engine.py",
+    "breaks": "a Q-Chem step that names no install roots overrides the QCAUX its module load set with one that names nothing, and Q-Chem finds no basis data"
+  }
+]

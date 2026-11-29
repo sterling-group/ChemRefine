@@ -1,7 +1,5 @@
 """Direct template-driven MLIP engine, registered as ``"mlip"``.
 
-Legacy ``mlff`` YAML is rewritten to ``mlip`` by the config normalizer.
-
 All lifecycle logic lives on
 :class:`chemrefine.engines._script.ScriptEngine`; this
 module just binds the backend identity (``name`` + ``label``), the registry
@@ -45,8 +43,8 @@ class MlipEngine(MlipBackend, ScriptEngine[MlipOptions]):
         '    model_name="$MODEL_NAME",\n'
         '    task_name="$TASK_NAME",\n'
         '    device="$DEVICE",\n'
-        "    # Charge-aware backends (FAIRChem omol, mace_omol) silently assume a neutral\n"
-        "    # singlet without these; the wrapper passes them where those libraries read.\n"
+        "    # Charge-aware backends silently assume a neutral singlet without these;\n"
+        "    # the wrapper passes them where those libraries read.\n"
         "    charge=$CHARGE,\n"
         "    multiplicity=$MULTIPLICITY,\n"
         ")\n"
@@ -59,5 +57,5 @@ class MlipEngine(MlipBackend, ScriptEngine[MlipOptions]):
         "converged = mlip.last_converged\n"
     )
     """What ``chemrefine scaffold`` writes for a missing ``stepN.py`` — see
-    :class:`~chemrefine.engines.api.StarterProviding`; ``$OUTPUT_CONTRACT`` becomes the
-    comment naming this engine's output fields."""
+    :attr:`~chemrefine.engines.api.TemplateDriven.template_starter`; ``$OUTPUT_CONTRACT``
+    becomes the comment naming this engine's output fields."""

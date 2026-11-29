@@ -81,6 +81,13 @@ def _seeds() -> PipelineState:
     return PipelineState(structures=(Structure(id="0", atoms=Atoms("H")),))
 
 
+def test_home_in_a_declared_input_is_resolved_before_the_config_directory(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    step = _config(tmp_path / "run", "~/input.json").steps[0]
+    resolved = resolve_input_file_options(step, _FileEngine())
+    assert resolved.options["problem"]["sources"][0]["path"] == str(tmp_path / "input.json")
+
+
 def test_resolving_existing_provenance_is_idempotent(tmp_path):
     """Repeated validation preserves a resolved config; changing its base remains explicit."""
     config = _config(tmp_path)

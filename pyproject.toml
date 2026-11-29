@@ -56,13 +56,18 @@ dependencies = [
     "pandas>=2.2.3",
     "ase>=3.26.0",
     "rdkit>=2024.9.1",
-    # 2.12, not 2.5: the `floors` job installs the suite's extras alongside these pins,
-    # and both `[mcp]` and `[agent]` require pydantic>=2.12 — so `pydantic==2.5` was a
-    # floor no configuration could resolve (`pip install pydantic==2.5 'mcp>=2,<3'` is
+    # 2.12: the `floors` job installs the suite's extras alongside these pins, and both
+    # `[mcp]` and `[agent]` require pydantic>=2.12, so any lower floor is one no
+    # configuration can resolve (`pip install pydantic==2.5 'mcp>=2,<3'` is
     # ResolutionImpossible, with no older 2.x mcp to back off to). A floor is the lowest
     # version the tested configuration can actually install; this is it.
     "pydantic>=2.12",
-    "typer>=0.12",
+    # 0.26 is the first release that does not import click. Every release from 0.12 to 0.25
+    # runs `from click.utils import get_binary_stream` on import, a name click 8.5
+    # deprecates and 9.0 removes, so below this floor whether `import typer` warns, fails
+    # or works is decided by the click the resolver happens to pick. The `floors` job
+    # leaves click at its newest, and the suite holds the warning as an error.
+    "typer>=0.26",
     # The marker evaluator: `chemrefine backends install` reads this project's own
     # Requires-Dist to work out which Pythons a backend extra installs on, and the stdlib
     # cannot evaluate a marker. Imported lazily in the provisioner, like pandas and rdkit.
@@ -72,8 +77,8 @@ dependencies = [
 [project.optional-dependencies]
 # Flask/waitress live here only: every extra that needs the ExtOpt HTTP server or the
 # GUI cross-references `chemrefine[server]` rather than re-pinning them, so the server
-# deps have a single source of truth. Stated as the rule rather than a list of which
-# extras — the list was written when there were two and is now eight.
+# deps have a single source of truth. Stated as the rule rather than as a list of
+# extras, which would go stale with the next one.
 server = [
     "flask>=3.0",
     "waitress>=3.0",
@@ -97,7 +102,12 @@ gui = ["chemrefine[server]"]
 # the openai extra, which covers every OpenAI-compatible endpoint (OpenAI itself,
 # Ollama, vLLM, OpenRouter, Groq). Other native providers are their own
 # pydantic-ai-slim extras a user adds when needed.
-agent = ["pydantic-ai-slim[openai]>=2,<3"]
+#
+# 2.16, not 2: it is the first release with `ToolFailed`, the SDK's channel for a tool's
+# failure the model reads and adapts to — the embedded harness's counterpart of the MCP
+# SDK's `ToolError` (`agent_tools.answering`). No CI job installs the extras at their
+# floors, so this is where the reason for the number lives.
+agent = ["pydantic-ai-slim[openai]>=2.16,<3"]
 # MLIP backends — one self-contained extra each (mirrors the per-backend modules in
 # engines/mlip/backends/). Every backend installs into its OWN dedicated environment:
 # their torch/e3nn trees conflict and can never share one env — MACE pins `e3nn==0.4.4`,
@@ -106,22 +116,32 @@ agent = ["pydantic-ai-slim[openai]>=2,<3"]
 # defaults to FAIRChem / UMA (`uma-s-1p2`).
 #
 # A `python_version` marker on a backend's own requirements is a claim: this extra installs
-# here, from wheels. Both pip and the provisioner read it — `engines/_provision` builds a
-# backend's managed env on the newest Python its extra claims rather than on whatever the
-# orchestrator runs — so a capped extra carries the marker on *every* requirement of its
-# own; half-installing around the pin the cap exists to hold is a subtler kind of broken.
-# An sdist here is not a slow install but torch or a vendored abseil compiling on a login
-# node, and ci.yml fails a cap that has outlived the missing wheel behind it.
+# here, from wheels, on a Python its backend names. Both pip and the provisioner read it —
+# `engines/_provision` builds a backend's managed env on the newest Python its extra claims
+# rather than on whatever the orchestrator runs — so a capped extra carries the marker on
+# *every* requirement of its own; half-installing around the pin the cap exists to hold is
+# a subtler kind of broken. An sdist here is not a slow install but torch or a vendored
+# abseil compiling on a login node, and ci.yml fails a cap that has outlived its reason:
+# the missing wheel behind it, or the backend's own claim to stop there.
 mlip-fairchem = [
     "fairchem-core>=2.18",
     "chemrefine[server]",
 ]
-# Capped at 3.13: our own `torch>=2.8,<2.9` pin has no cp314 wheels — cp314 first appears in
-# torch 2.9 — so 3.14 would build torch from source. Lift when the torch pin can move up.
+# torch from 2.8 to 2.14 is where the MACE live cases have run, and the two ends give the
+# same energies to 1e-8 eV. The ceiling is where that stops rather than the next major:
+# mace-torch pins `e3nn==0.4.4`, which is built on TorchScript, and torch has deprecated
+# TorchScript, so a line past the ceiling may be the one that drops it. Raise it by running
+# those cases on the new line; the weekly audit asks for that once the range holds an
+# advisory.
+#
+# 0.3.17 is the first release to name Python 3.14. torch warns there that TorchScript, which
+# e3nn 0.4.4 runs whenever a model is built or loaded, "is not supported in Python 3.14+ and
+# may break". On torch 2.14 the live cases pass, and MACE-OFF small's energy and forces equal
+# those on 3.13, so that warning is what to retest when the ceiling moves.
 mlip-mace = [
-    "torch>=2.8.0,<2.9.0; python_version < '3.14'",
-    "e3nn==0.4.4; python_version < '3.14'",
-    "mace-torch>=0.3.16; python_version < '3.14'",
+    "torch>=2.8.0,<2.15",
+    "e3nn==0.4.4",
+    "mace-torch>=0.3.17",
     "chemrefine[server]",
 ]
 # 0.11.1 is the first release with the unified `sevenn` CLI ("CLI interface changed
@@ -133,10 +153,12 @@ mlip-sevenn = ["sevenn>=0.11.1", "chemrefine[server]"]
 # `==` puts 0.1.9's cp313 and 0.1.10's cp314 out of reach — and its sdist vendors an abseil
 # snapshot no GCC >= 13 compiles. Lift the ceiling when orb loosens that pin. The floor is
 # load-bearing too: unpinned, orb-models resolves on any Python by backtracking to a 2024
-# release, which is both the silent downgrade this refuses and what stopped CI telling a
-# cap that still binds from one that has expired. 0.6 is the first line requiring 3.12.
+# release, which is both the silent downgrade this refuses and what would stop CI telling a
+# cap that still binds from one that has expired. 0.6 is the first line requiring 3.12, and
+# 0.6.2 the first whose models have `disable_stress()`, which fine-tuning a stress-carrying
+# model on molecular labels needs.
 mlip-orb = [
-    "orb-models>=0.6; python_version >= '3.12' and python_version < '3.13'",
+    "orb-models>=0.6.2; python_version >= '3.12' and python_version < '3.13'",
     "chemrefine[server]",
 ]
 # chgnet 0.4.2 — the newest release — ships cp310-cp312 wheels only; on 3.13+ pip falls back
@@ -144,8 +166,6 @@ mlip-orb = [
 # may not have. Lift when chgnet ships cp313 wheels.
 mlip-chgnet = ["chgnet>=0.4; python_version < '3.13'", "chemrefine[server]"]
 mlip = ["chemrefine[mlip-fairchem]"]
-# Back-compat alias: `mlff` was renamed to `mlip`; keep the old extra working.
-mlff = ["chemrefine[mlip]"]
 # The `pyscf` and `pyscf-extopt` engines import `pyscf` lazily; the extopt
 # path also needs the server, so cross-reference `[server]`.
 pyscf = [
@@ -159,14 +179,15 @@ pyscf = [
 # gpu4pyscf needs pyscf, so cross-reference `[pyscf]` for a complete stack.
 # The floors are the first stable line that resolves alongside `pyscf>=2.6` (verified by
 # a pinned `--dry-run` resolution): 1.0 is gpu4pyscf's first stable release, and the
-# cutensor 2.x line is what it requires. These were the last unfloored pins in the file —
-# an extra with no floor promises whatever pip picks today, which is no promise at all.
+# cutensor 2.x line is what it requires. An extra with no floor promises whatever pip
+# picks today, which is no promise at all.
 pyscf-gpu = [
     "gpu4pyscf-cuda12x>=1.0",
     "cutensor-cu12>=2.0.0",
     "chemrefine[pyscf]",
 ]
-test = [
+# The core dependency floors remain testable without a quantum provider.
+test-core = [
     "pytest>=8.0",
     "pytest-cov>=5.0",
     # Collect spawned numerical workers through coverage's subprocess support.
@@ -178,20 +199,14 @@ test = [
     # (test_engines_extopt), the builder (test_gui), the MCP session (test_mcp_server)
     # and the embedded agent (test_agent_embedded) against the real SDKs. Declaring that
     # here rather than on each install line is what stops a job installing `[test]` alone
-    # and collecting a suite it cannot run — which is exactly what ci.yml's mutation-gate
-    # and provisioned-backend jobs were doing. `server` is named rather than left to
-    # arrive via `gui`, because the extopt tests need it for their own reason.
+    # and collecting a suite it cannot run. `server` is named rather than left to arrive
+    # via `gui`, because the extopt tests need it for their own reason.
     "chemrefine[server,mcp,gui,agent]",
-    # Numerical quantum tests exercise real provider behavior (integral ordering,
-    # spin sectors, sampling and circuit synthesis). The coverage gate needs this
-    # optional stack; skipping it would leave new algorithm branches untested.
-    # Runtime installations remain modular: only the test/dev extras pull it in.
-    "chemrefine[qiskit-fermionic]",
-    # A Node for tests/test_gui_assets.py — `node --check` on the four scripts and `node -e`
-    # on the pure form logic, the one layer no Python gate can see. Declared rather than
-    # left to whatever is on PATH because a machine without one turned seven tests into
-    # skips while the suite still exited 0; CHEMREFINE_REQUIRE_NODE (set by ci.yml and
-    # release-check.sh) is what makes that impossible to ship.
+    # A Node for tests/test_gui_assets.py — `node --check` on every script the page loads
+    # and `node -e` on the pure form logic, the one layer no Python gate can see. Declared
+    # rather than left to whatever is on PATH because on a machine without one those tests
+    # skip and the suite still exits 0; CHEMREFINE_REQUIRE_NODE (set by ci.yml and
+    # release-check.sh) turns that skip into a failure, so it cannot ship.
     #
     # `>=24` is a *tool* floor and follows a different rule from the dependency floors
     # above: the stable majors are 20, 22 and 24, and 24 is the only one still in active
@@ -200,6 +215,8 @@ test = [
     # runtime. (The 25.x and 26.x lines are release candidates; pip skips them.)
     "nodejs-wheel-binaries>=24",
 ]
+# The full test suite exercises the optional numerical stack as well.
+test = ["chemrefine[test-core,qiskit-fermionic]"]
 docs = [
     "mkdocs>=1.6",
     "mkdocs-material>=9.5",
@@ -218,7 +235,7 @@ dev = [
     # here. twine stays out on purpose: it publishes rather than gates, and the script
     # puts it in a throwaway venv of its own.
     "build>=1.2",
-    # The same promise, for the gate it left out: the full check runs `pip-audit
+    # The same promise for the audit gate: the full check runs `pip-audit
     # --skip-editable`. A tool floor rather than a resolution one, like the Node pin —
     # 2.7 is where the flags this repo passes settled. (security.yml installs its own
     # beside `[server]`: that job audits the runtime tree, not this one.)
@@ -296,8 +313,15 @@ chemrefine = "chemrefine.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/chemrefine"]
+# The core metadata version is this project's to state. Left to the backend it is whatever
+# the hatchling of the day defaults to, and a version newer than the uploader, an index
+# mirror or a site's own tools were released to read is refused by them. 2.4 is the first
+# with `License-Expression`, which this project declares, and nothing here needs a later
+# one. Raise it for a field of a later version, in both targets.
+core-metadata-version = "2.4"
 
 [tool.hatch.build.targets.sdist]
+core-metadata-version = "2.4"  # as the wheel states it, and for its reason
 # `tests` ships so a distro packager can actually run the suite from the sdist —
 # the fixtures are a megabyte or so, most of it trimmed real ORCA output and the
 # compressed e2e recordings, which is what makes the tests meaningful in the first
@@ -305,20 +329,19 @@ packages = ["src/chemrefine"]
 # the example sweep and one ORCA-inspect fixture read them, so without them the suite
 # the sdist promises fails.
 #
-# `docs` + `mkdocs.yml` ship so the tarball can rebuild its own site — 92 KB, and it
-# turns ~24 documentation guards from "skipped here" into "checked against the artifact
-# we publish", which is the drift class that let `examples/` fall out unnoticed. They
-# used to stay out on size, back when two tutorial GIFs were 13.6 of the directory's
-# 15 MB; the figures are 3 KB of frequency data now and the reason expired with them.
+# `docs` + `mkdocs.yml` ship so the tarball can rebuild its own site and the
+# documentation guards check the artifact we publish: a page that falls out of the
+# include list fails them rather than passing unseen.
 # CONTRIBUTING.md and SECURITY.md are not courtesies in that list: `pymdownx.snippets`
 # runs with `check_paths: true` and two pages `--8<--` them, so a docs build without
 # them fails rather than degrades. CITATION.cff ships because a tarball of a cited tool
 # should carry its citation.
 #
 # Every pattern is anchored with a leading `/`. Hatchling patterns are
-# gitignore-style and a bare name matches at any depth — the unanchored
-# `README.md` shipped `examples/README.md` alone, which is how the drift went
-# unnoticed. CI runs this suite from the built sdist, so the promise is gated.
+# gitignore-style and a bare name matches at any depth, so an unanchored
+# `README.md` would also ship the README.md of a directory this list leaves
+# out — a directory that looks shipped while the rest of it is missing. CI runs
+# this suite from the built sdist, so the promise is gated.
 include = [
     "/src/chemrefine",
     "/tests",
@@ -347,9 +370,9 @@ target-version = "py311"
 # Engine step templates are rendered through `string.Template` before they are
 # executed, so they legitimately contain bare `$PLACEHOLDER` tokens (e.g.
 # `charge=$CHARGE`) and are not parseable Python on their own. The e2e case
-# templates are the same kind of file and belong here for the same reason — they
-# only escaped notice while the first of them happened to keep every placeholder
-# inside a string literal, which is not a property worth relying on.
+# templates are the same kind of file and belong here for the same reason, even
+# one that keeps every placeholder inside a string literal and so happens to
+# parse: that is not a property worth relying on.
 extend-exclude = [
     "examples/*/templates/*.py",
     "examples/*/*/templates/*.py",
@@ -391,22 +414,21 @@ exclude = ["tests", "examples", "build", "dist"]
 # ── the type gate: `mypy` ───────────────────────────────────────────────────────────────────────
 
 [tool.mypy]
-# The lowest version the *installed* dependency set can be checked at, which is no longer
-# the same as `requires-python`. numpy 2.5 requires Python >= 3.12 and its stubs use PEP
-# 695 `type` statements, so mypy targeting 3.11 fails parsing numpy's own `__init__.pyi` —
+# The lowest version the *installed* dependency set can be checked at, which sits above
+# `requires-python`. numpy 2.5 requires Python >= 3.12 and its stubs use PEP 695 `type`
+# statements, so mypy targeting 3.11 fails parsing numpy's own `__init__.pyi` —
 # a configuration (3.11 + numpy 2.5) pip cannot produce, since 3.11 resolves numpy 2.4.x.
 # There is no way to scope that away: it is a parse error, so per-module `follow_imports`,
 # `ignore_errors` and `disable_error_code` all fail to suppress it (python/mypy#21178).
 #
-# 3.11 support is not weakened by this — it is held where it always mattered, by CI's
-# `test` matrix *running* the suite on 3.11 under a 100% coverage gate, so a 3.12-only
-# syntax or API in any line fails there. Raise this only when the floor of what the deps
-# allow rises again.
+# 3.11 support is not weakened by this — it is held by CI's `test` matrix *running* the
+# suite on 3.11 under a 100% coverage gate, so a 3.12-only syntax or API in any line fails
+# there. Raise this only when the floor of what the deps allow rises.
 python_version = "3.12"
 # Every directory ruff lints is type-checked too. `tools/`, `scripts/` and `docs/hooks/`
 # are not the package and get the relaxed settings below, but they are Python that runs —
-# and `tools/` sat outside this list long enough to collect three real type confusions
-# (a list rebound to a tuple, a float to a list) that `mypy .` reported and `mypy` did not.
+# and a directory left off this list is one `mypy .` checks and a bare `mypy` (what CI
+# runs) does not.
 files = ["src/chemrefine", "tests", "scripts", "tools", "docs/hooks"]
 # Step templates are `string.Template` sources, not modules: they carry bare
 # `$PLACEHOLDER` tokens and are rendered before anything executes them. Excluded for
@@ -415,8 +437,9 @@ files = ["src/chemrefine", "tests", "scripts", "tools", "docs/hooks"]
 #
 # This list must cover the same files as `[tool.ruff].extend-exclude`, and it is a regex
 # where ruff's is a glob. `files` above means a bare `mypy` (what CI runs) never reaches
-# `examples/`, but `mypy .` did, and failed on a template's bare `$PLACEHOLDER` — a stop
-# that says "invalid syntax" about a file that is not Python and never claimed to be.
+# `examples/`, but `mypy .` does, and without this list it stops on a template's bare
+# `$PLACEHOLDER` with "invalid syntax" about a file that is not Python and never claimed
+# to be.
 exclude = [
     "tests/data/e2e/cases/.*/templates/.*\\.py$",
     "examples/.*/templates/.*\\.py$",
@@ -576,6 +599,9 @@ markers = [
     # which still runs by default. This one is about cost: a tier that builds 10⁴ structures
     # to measure how the bookkeeping scales, and so does not belong in the edit loop.
     "perf: tests that measure scaling; too costly for the default loop",
+    # A live case whose load cannot be made small. The release gate runs it; a developer may
+    # leave it out with `-m "integration and not heavy"`. Declared in the case's case.yaml.
+    "heavy: a live e2e case whose load cannot be made small",
 ]
 
 [tool.coverage.run]

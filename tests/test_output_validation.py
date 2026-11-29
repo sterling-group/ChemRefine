@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 from ase import Atoms
-from fake_engine import FakeEngine
+from fake_engine import FakeEngine, leave_runlog
 
 from chemrefine import cache
 from chemrefine.config import Config, StepConfig
@@ -73,6 +73,7 @@ class _ArtifactEngine(_BundleEngine):
     def submit(self, inputs, ctx):
         """Write the standalone descriptor and payload."""
         self.submitted.append("experiment")
+        leave_runlog(inputs.files[0])
         self.artifact(ctx).write_text("{}")
         self.artifact(ctx).with_suffix(".bin").write_bytes(
             b"bad" if "experiment" in self.broken else b"valid"
@@ -219,23 +220,31 @@ def test_validating_cache_requires_a_manifest_identifying_the_native_products(tm
     run_step(config, config.steps[0], _seeds(), engine=engine)
     ctx = build_context(config, config.steps[0], _seeds(), engine)
     if empty:
-        cache.save_manifest(StepInputs(files=()), ctx.step_dir, operation=None, engine="fake")
+        cache.save_manifest(
+            StepInputs(files=()),
+            ctx.step_dir,
+            operation=None,
+            engine="fake",
+            stamp=derive_step_key(ctx, config.steps[0], engine).manifest_stamp(),
+        )
     else:
         cache.manifest_path(ctx.step_dir).unlink()
     with pytest.raises(OutputParseError, match="no job manifest"):
         _validate_cached_outputs(engine, ctx, set())
 
 
-@pytest.mark.parametrize("empty", [False, True])
-def test_artifact_completion_requires_its_native_job_manifest(tmp_path, empty):
-    """Completion cannot validate a product using an absent or empty job list."""
+def test_artifact_rebuild_requires_a_job_identifying_the_native_product(tmp_path):
+    """Rebuild can adopt an interrupted job only if its payloads can be identified."""
     config = _config(tmp_path)
     engine = _ArtifactEngine()
     ctx = build_context(config, config.steps[0], _seeds(), engine)
     engine.submit(engine.prepare(ctx), ctx)
-    if empty:
-        cache.save_manifest(StepInputs(files=()), ctx.step_dir, operation=None, engine="fake")
     with pytest.raises(OutputParseError, match="no job manifest"):
         _finish_artifact_step(
-            ctx, config.steps[0], derive_step_key(ctx, config.steps[0], engine), engine
+            ctx,
+            config.steps[0],
+            derive_step_key(ctx, config.steps[0], engine),
+            engine,
+            StepInputs(files=()),
+            on_the_callers_word=True,
         )

@@ -15,12 +15,17 @@ Covers:
 from __future__ import annotations
 
 import argparse
+import errno
 import json
+import os
 import shlex
 import subprocess
 import sys
+import threading
+from collections.abc import Callable
 from io import BytesIO
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import numpy as np
@@ -33,7 +38,9 @@ from chemrefine.engines._backend_server.base import (
     CalculationData,
 )
 from chemrefine.engines.orca.extopt import bridge, protocol
-from chemrefine.errors import JobFailureError
+from chemrefine.errors import JobFailureError, OutputTreeError
+
+_TOKEN = "s3cret"
 
 # ---------------------------------------------------------------------------
 # CalculationData + Base contract
@@ -149,15 +156,12 @@ def test_write_engrad_emits_full_format(tmp_path: Path):
     assert "Number of atoms" in text
     assert "Total energy [Eh]" in text
     assert "Gradient [Eh/Bohr]" in text
-    assert "2\n" in text
-    # Six gradient components on six lines (two atoms by three components) plus one energy line.
-    numeric_lines = [
-        line
-        for line in text.splitlines()
-        if line and not line.startswith("#") and "atoms" not in line
-    ]
-    # numeric_lines now: n_atoms ('2'), energy, then 6 gradient values
-    assert len(numeric_lines) == 8
+    # Read back as ORCA reads it: the atom count, the energy to its twelve digits, then the
+    # gradient one component per line in A1X, A1Y, A1Z, A2X… order, signs intact.
+    values = [line for line in text.splitlines() if not line.startswith("#")]
+    assert values[0] == "2"
+    assert float(values[1]) == -1.123456789012
+    assert [float(v) for v in values[2:]] == [0.1, 0.2, 0.3, -0.1, -0.2, -0.3]
 
 
 def test_write_engrad_skips_gradient_block_when_dograd_false(tmp_path: Path):
@@ -184,6 +188,37 @@ def test_write_engrad_dograd_true_requires_gradient(tmp_path: Path):
         )
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode")
+def test_a_gradient_the_work_directory_refuses_is_the_jobs_failure_by_absolute_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A work directory that will not take the ``.engrad`` fails the job, naming where it is.
+
+    ORCA hands the wrapper a bare filename and runs it in the job's work directory, so the
+    refusal spells the path out: which filesystem refused is the thing to act on, and the
+    job's ``.err`` is read from another directory.
+    """
+    sealed = tmp_path / "work"
+    sealed.mkdir()
+    monkeypatch.chdir(sealed)
+    sealed.chmod(0o555)
+    try:
+        with pytest.raises(JobFailureError) as refused:
+            protocol.write_engrad(
+                path="job.engrad",
+                n_atoms=1,
+                energy_hartree=-0.5,
+                gradients_hartree_per_bohr=None,
+                dograd=False,
+            )
+    finally:
+        sealed.chmod(0o755)
+    assert str(refused.value) == (
+        f"cannot write ExtOpt gradient {sealed / 'job.engrad'}: Permission denied"
+    )
+    assert isinstance(refused.value.__cause__, PermissionError)
+
+
 def test_write_wrapper_script_emits_exec_call_and_is_executable(tmp_path: Path):
     out = tmp_path / "mlip_extopt.sh"
     url_file = tmp_path / "server.url"
@@ -201,6 +236,108 @@ def test_write_wrapper_script_emits_exec_call_and_is_executable(tmp_path: Path):
     # ``python`` that may resolve to a system interpreter without chemrefine.
     assert f"exec {shlex.quote(sys.executable)} -m" in text
     assert out.stat().st_mode & 0o100  # owner-execute bit
+
+
+def test_a_rewrite_never_changes_the_wrapper_a_job_already_has_open(tmp_path: Path):
+    """A job executing the wrapper keeps the whole file it opened; the next one gets the new.
+
+    Every job of an ExtOpt step executes the step's one wrapper, and a convergence retry
+    prepares the step again while its siblings run. Written in place, the rewrite truncated
+    the file the siblings were executing — an ORCA that read it in that window ran an empty
+    script, which exits 0 and writes no gradient. Replaced by a rename, the open file is
+    untouched, complete, and executable from its first appearance.
+    """
+    out = tmp_path / "mlip_extopt.sh"
+    protocol.write_wrapper_script(path=out, backend="mlip", url_file=tmp_path / "server.url")
+    first = out.read_bytes()
+    with out.open("rb") as running:
+        protocol.write_wrapper_script(path=out, backend="pyscf", url_file=tmp_path / "server.url")
+        assert running.read() == first
+    assert "--backend pyscf" in out.read_text(encoding="utf-8")
+    assert out.stat().st_mode & 0o777 == 0o755
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["mlip_extopt.sh"]  # no temp left
+
+
+def test_a_wrapper_that_already_says_it_is_left_alone(
+    tmp_path: Path, back_dated: Callable[[Path], Callable[[], bool]]
+):
+    """Every prepare of a step writes the same bytes, so after the first there is no write."""
+    out = tmp_path / "mlip_extopt.sh"
+    protocol.write_wrapper_script(path=out, backend="mlip", url_file=tmp_path / "server.url")
+    # Back-dated, so a rewrite in place (same inode, fresh mtime) is as visible as a
+    # replacement (new inode): only a write that never happened keeps both.
+    rewritten = back_dated(out)
+    protocol.write_wrapper_script(path=out, backend="mlip", url_file=tmp_path / "server.url")
+    assert not rewritten()
+
+
+def test_a_wrapper_that_lost_its_exec_bit_is_written_again(tmp_path: Path):
+    """The bytes alone do not make a wrapper runnable; a same-bytes one without ``x`` is redone.
+
+    Left alone, every job of the step would fail to execute it and no retry could heal it —
+    a tree copied by a tool that drops exec bits is the likeliest way to get one.
+    """
+    out = tmp_path / "mlip_extopt.sh"
+    protocol.write_wrapper_script(path=out, backend="mlip", url_file=tmp_path / "server.url")
+    out.chmod(0o644)
+    protocol.write_wrapper_script(path=out, backend="mlip", url_file=tmp_path / "server.url")
+    assert out.stat().st_mode & 0o777 == 0o755
+
+
+def test_a_wrapper_that_does_not_decode_is_written_again(tmp_path: Path):
+    """The wrapper is compared as bytes, so one that is no UTF-8 text is simply not these bytes.
+
+    Compared as text, an executable file of other bytes at the wrapper's path — a binary
+    left by a copy that went wrong — ends every prepare of the step in a
+    ``UnicodeDecodeError``.
+    """
+    out = tmp_path / "mlip_extopt.sh"
+    out.write_bytes(b"\xff\xfe not a script\n")
+    out.chmod(0o755)
+    protocol.write_wrapper_script(path=out, backend="mlip", url_file=tmp_path / "server.url")
+    assert out.read_bytes().startswith(b"#!/usr/bin/env bash\n")
+    assert out.stat().st_mode & 0o777 == 0o755
+
+
+def test_a_wrapper_path_that_holds_no_regular_file_is_replaced_unread(tmp_path: Path):
+    """Only a regular file is read back; a FIFO at the path would hold the read for ever."""
+    out = tmp_path / "mlip_extopt.sh"
+    os.mkfifo(out, 0o755)
+    out.chmod(0o755)
+    written = threading.Thread(
+        target=protocol.write_wrapper_script,
+        kwargs={"path": out, "backend": "mlip", "url_file": tmp_path / "server.url"},
+        daemon=True,
+    )
+    written.start()
+    written.join(timeout=10)
+    blocked = written.is_alive()
+    if blocked:
+        # Let the read go: opening the other end and closing it is its end of file.
+        os.close(os.open(out, os.O_WRONLY | os.O_NONBLOCK))
+        written.join(timeout=10)
+    assert not blocked, "the FIFO was opened for reading"
+    assert out.read_bytes().startswith(b"#!/usr/bin/env bash\n")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode")
+def test_a_wrapper_the_step_directory_refuses_is_named(tmp_path: Path):
+    """A step directory that will not take the wrapper refuses as the output tree, by name.
+
+    The wrapper is staged in a temp file and renamed, and the refusal names the file ORCA
+    executes, never the temp it was staged in.
+    """
+    sealed = tmp_path / "step1"
+    sealed.mkdir()
+    sealed.chmod(0o555)
+    out = sealed / "mlip_extopt.sh"
+    try:
+        with pytest.raises(OutputTreeError) as refused:
+            protocol.write_wrapper_script(path=out, backend="mlip", url_file=tmp_path / "u")
+    finally:
+        sealed.chmod(0o755)
+    assert str(refused.value) == f"cannot write {out}: Permission denied"
+    assert isinstance(refused.value.__cause__, PermissionError)
 
 
 def test_write_wrapper_script_threads_extra_args(tmp_path: Path):
@@ -274,21 +411,19 @@ def test_write_server_url_cleans_up_temp_on_failure(tmp_path: Path):
     target = tmp_path / "server.url"
     with patch("os.replace", side_effect=OSError("denied")), pytest.raises(OSError):
         sidecar.write_server_url(target, "x:1")
-    # Ensure no tempfiles linger
-    leftovers = [p for p in tmp_path.iterdir() if p.name.startswith(".url.")]
-    assert leftovers == []
+    assert list(tmp_path.iterdir()) == [], "no temp file lingers, and no half-written URL"
 
 
 def test_write_and_read_server_token_round_trip(tmp_path: Path):
     target = tmp_path / "server.token"
-    sidecar.write_server_token(target, "s3cret")
-    assert sidecar.read_server_token(target) == "s3cret"
+    sidecar.write_server_token(target, _TOKEN)
+    assert sidecar.read_server_token(target) == _TOKEN
 
 
 def test_server_token_file_is_owner_readable_only(tmp_path: Path):
     """The token is a secret — 0600, never group/world readable."""
     target = tmp_path / "server.token"
-    sidecar.write_server_token(target, "s3cret")
+    sidecar.write_server_token(target, _TOKEN)
     assert target.stat().st_mode & 0o777 == 0o600
 
 
@@ -479,8 +614,16 @@ class _MockCalculator:
         return -1.0, [[0.0, 0.0, 0.0]] * n
 
 
+def _client(calculator: object) -> Any:
+    """A test client of the server for ``calculator``, carrying the run's bearer token."""
+    client = server.create_app(calculator, token=_TOKEN).test_client()
+    client.environ_base["HTTP_AUTHORIZATION"] = f"Bearer {_TOKEN}"
+    return client
+
+
 def test_create_app_serves_healthz_route():
-    app = server.create_app(_MockCalculator())
+    """``/healthz`` answers without the token: the run block's readiness probe carries none."""
+    app = server.create_app(_MockCalculator(), token=_TOKEN)
     rules = {r.rule for r in app.url_map.iter_rules()}
     assert "/healthz" in rules
     assert "/calculate" in rules
@@ -491,8 +634,7 @@ def test_create_app_serves_healthz_route():
 
 
 def test_create_app_calculate_route_returns_energy_and_gradient():
-    app = server.create_app(_MockCalculator())
-    resp = app.test_client().post(
+    resp = _client(_MockCalculator()).post(
         "/calculate",
         json={
             "atom_types": ["H", "H"],
@@ -540,25 +682,26 @@ def test_calculate_refuses_a_non_finite_answer(answer, caplog):
         def calc(self, data):
             return answer
 
-    app = server.create_app(_Diverged())
+    client = _client(_Diverged())
     with caplog.at_level(logging.ERROR):
-        resp = app.test_client().post("/calculate", json=_CALC_PAYLOAD)
+        resp = client.post("/calculate", json=_CALC_PAYLOAD)
     assert resp.status_code == 500
     assert "non-finite energy or gradient" in caplog.text
-    assert "nan" not in resp.get_data(as_text=True)
+    body = resp.get_data(as_text=True).lower()  # JSON spells them NaN and Infinity
+    assert "nan" not in body and "infinity" not in body
 
 
 def test_calculate_rejects_requests_without_token():
-    """With a token configured, an unauthenticated POST is 401 — any same-node
-    user can reach the loopback port, so possession of the token is the gate."""
-    app = server.create_app(_MockCalculator(), token="s3cret")
+    """An unauthenticated POST is 401 — any same-node user can reach the loopback port,
+    so possession of the token is the gate."""
+    app = server.create_app(_MockCalculator(), token=_TOKEN)
     resp = app.test_client().post("/calculate", json=_CALC_PAYLOAD)
     assert resp.status_code == 401
     assert resp.get_json() == {"error": "unauthorized"}
 
 
 def test_calculate_rejects_wrong_token():
-    app = server.create_app(_MockCalculator(), token="s3cret")
+    app = server.create_app(_MockCalculator(), token=_TOKEN)
     resp = app.test_client().post(
         "/calculate", json=_CALC_PAYLOAD, headers={"Authorization": "Bearer wrong"}
     )
@@ -572,19 +715,10 @@ def test_calculate_rejects_wrong_token():
     assert exotic.status_code == 401
 
 
-def test_calculate_accepts_bearer_token():
-    app = server.create_app(_MockCalculator(), token="s3cret")
-    resp = app.test_client().post(
-        "/calculate", json=_CALC_PAYLOAD, headers={"Authorization": "Bearer s3cret"}
-    )
-    assert resp.status_code == 200
-    assert resp.get_json()["energy"] == -1.0
-
-
-def test_healthz_stays_open_with_token_configured():
-    """The run_block readiness probe carries no token — healthz must stay open."""
-    app = server.create_app(_MockCalculator(), token="s3cret")
-    assert app.test_client().get("/healthz").status_code == 200
+def test_an_empty_token_is_refused():
+    """An empty secret is no secret: the factory refuses it rather than serve with no gate."""
+    with pytest.raises(ValueError, match="bearer token"):
+        server.create_app(_MockCalculator(), token="")
 
 
 def test_create_app_calculate_route_returns_500_on_calculator_error():
@@ -594,8 +728,7 @@ def test_create_app_calculate_route_returns_500_on_calculator_error():
         def calc(self, data):
             raise RuntimeError("backend exploded")
 
-    app = server.create_app(_Boom())
-    resp = app.test_client().post(
+    resp = _client(_Boom()).post(
         "/calculate",
         json={
             "atom_types": ["H"],
@@ -626,8 +759,7 @@ def test_create_app_logs_the_real_error_with_its_correlation_id(caplog):
             raise RuntimeError("backend exploded")
 
     caplog.set_level(logging.ERROR, logger="chemrefine.engines._backend_server.server")
-    app = server.create_app(_Boom())
-    resp = app.test_client().post(
+    resp = _client(_Boom()).post(
         "/calculate",
         json={
             "atom_types": ["H"],
@@ -648,8 +780,7 @@ def test_create_app_logs_with_correlation_tag(caplog):
     import logging
 
     caplog.set_level(logging.INFO, logger="chemrefine.engines._backend_server.server")
-    app = server.create_app(_MockCalculator())
-    app.test_client().post(
+    _client(_MockCalculator()).post(
         "/calculate",
         json={
             "atom_types": ["H"],
@@ -676,8 +807,7 @@ def test_calculate_route_folds_top_level_tag_into_settings():
             captured["settings"] = dict(data.settings)
             return 0.0, []
 
-    app = server.create_app(_Recorder())
-    app.test_client().post(
+    _client(_Recorder()).post(
         "/calculate",
         json={
             "atom_types": ["H"],
@@ -719,7 +849,7 @@ def test_the_client_timeout_default_is_the_options_model_default():
     Compared against the model rather than against ``bridge.DEFAULT_TIMEOUT``, which is the
     value under test — a comparison with itself holds after either number moves.
     """
-    from chemrefine.engines._options import ExtOptOptions
+    from chemrefine.engines.orca.extopt.engine import ExtOptOptions
 
     field_default = ExtOptOptions.model_fields["gradient_timeout_seconds"].default
     assert field_default == bridge.DEFAULT_TIMEOUT
@@ -777,11 +907,10 @@ def _data() -> CalculationData:
 
 def test_submit_calculation_round_trip():
     expected = b'{"energy": -1.5, "gradient": [[0.0, 0.0, 0.0]]}'
-    with patch.object(bridge, "urlopen") as mock_open:
+    with patch("urllib.request.urlopen") as mock_open:
         mock_open.return_value.__enter__.return_value = BytesIO(expected)
         energy, gradient = bridge.submit_calculation(
-            server_url="127.0.0.1:54321",
-            data=_data(),
+            server_url="127.0.0.1:54321", data=_data(), token=_TOKEN
         )
     assert energy == -1.5
     assert gradient == [[0.0, 0.0, 0.0]]
@@ -797,25 +926,18 @@ def test_submit_calculation_round_trip():
 )
 def test_submit_calculation_refuses_a_non_finite_answer(body: bytes):
     """``json.loads`` accepts a bare ``NaN``; the bridge must not hand it to ORCA."""
-    with patch.object(bridge, "urlopen") as mock_open:
+    with patch("urllib.request.urlopen") as mock_open:
         mock_open.return_value.__enter__.return_value = BytesIO(body)
         with pytest.raises(JobFailureError, match="non-finite energy or gradient"):
-            bridge.submit_calculation(server_url="127.0.0.1:54321", data=_data())
+            bridge.submit_calculation(server_url="127.0.0.1:54321", data=_data(), token=_TOKEN)
 
 
 def test_submit_calculation_sends_bearer_token():
-    with patch.object(bridge, "urlopen") as mock_open:
+    with patch("urllib.request.urlopen") as mock_open:
         mock_open.return_value.__enter__.return_value = BytesIO(b'{"energy": -1.0, "gradient": []}')
-        bridge.submit_calculation(server_url="x", data=_data(), token="s3cret")
+        bridge.submit_calculation(server_url="x", data=_data(), token=_TOKEN)
     request = mock_open.call_args[0][0]
-    assert request.get_header("Authorization") == "Bearer s3cret"
-
-
-def test_submit_calculation_omits_header_without_token():
-    with patch.object(bridge, "urlopen") as mock_open:
-        mock_open.return_value.__enter__.return_value = BytesIO(b'{"energy": -1.0, "gradient": []}')
-        bridge.submit_calculation(server_url="x", data=_data())
-    assert mock_open.call_args[0][0].get_header("Authorization") is None
+    assert request.get_header("Authorization") == f"Bearer {_TOKEN}"
 
 
 def test_resolve_server_token_reads_work_dir_sidecar(tmp_path: Path, monkeypatch):
@@ -823,7 +945,7 @@ def test_resolve_server_token_reads_work_dir_sidecar(tmp_path: Path, monkeypatch
     still finds the token without any extra flag."""
     monkeypatch.setenv("WORK_DIR", str(tmp_path))
     sidecar.write_server_token(tmp_path / "server.token", "tok123")
-    args = argparse.Namespace(token_file=None)
+    args = argparse.Namespace(token_file=None, url_file=None)
     assert bridge.resolve_server_token(args) == "tok123"
 
 
@@ -832,14 +954,24 @@ def test_resolve_server_token_explicit_flag_wins(tmp_path: Path, monkeypatch):
     sidecar.write_server_token(tmp_path / "server.token", "wrong")
     explicit = tmp_path / "elsewhere.token"
     sidecar.write_server_token(explicit, "right")
-    args = argparse.Namespace(token_file=str(explicit))
+    args = argparse.Namespace(token_file=str(explicit), url_file=None)
     assert bridge.resolve_server_token(args) == "right"
 
 
-def test_resolve_server_token_missing_file_degrades_to_none(tmp_path: Path, monkeypatch):
+def test_resolve_server_token_refuses_a_missing_file_by_name(tmp_path: Path, monkeypatch):
+    """The server refuses every request without the token, so the bridge never sends one."""
     monkeypatch.setenv("WORK_DIR", str(tmp_path))
-    args = argparse.Namespace(token_file=None)
-    assert bridge.resolve_server_token(args) is None
+    args = argparse.Namespace(token_file=None, url_file=None)
+    with pytest.raises(JobFailureError, match=f"no ExtOpt server token at {tmp_path}"):
+        bridge.resolve_server_token(args)
+
+
+def test_resolve_server_token_reads_the_sidecar_beside_the_url_file(tmp_path: Path):
+    """Where the server wrote it: beside the URL sidecar the bridge was pointed at."""
+    url_file = tmp_path / "elsewhere" / "server.url"
+    sidecar.write_server_token(sidecar.token_file_for(url_file), _TOKEN)
+    args = argparse.Namespace(token_file=None, url_file=str(url_file))
+    assert bridge.resolve_server_token(args) == _TOKEN
 
 
 def test_submit_calculation_http_error_becomes_jobfailure():
@@ -847,20 +979,35 @@ def test_submit_calculation_http_error_becomes_jobfailure():
 
     err = HTTPError("http://x/calculate", 500, "internal", {}, None)
     with (
-        patch.object(bridge, "urlopen", side_effect=err),
+        patch("urllib.request.urlopen", side_effect=err),
         pytest.raises(JobFailureError, match="HTTP 500"),
     ):
-        bridge.submit_calculation(server_url="x", data=_data())
+        bridge.submit_calculation(server_url="x", data=_data(), token=_TOKEN)
+    assert err.closed  # the error response is closed where it is caught
 
 
 def test_submit_calculation_url_error_becomes_jobfailure():
     from urllib.error import URLError
 
     with (
-        patch.object(bridge, "urlopen", side_effect=URLError("refused")),
+        patch("urllib.request.urlopen", side_effect=URLError("refused")),
         pytest.raises(JobFailureError, match="unreachable"),
     ):
-        bridge.submit_calculation(server_url="x", data=_data())
+        bridge.submit_calculation(server_url="x", data=_data(), token=_TOKEN)
+
+
+def test_submit_calculation_connection_reset_becomes_jobfailure():
+    """A socket reset after the server took the request is a classified failure.
+
+    ``ConnectionResetError`` is an ``OSError`` — none of ``HTTPError``, ``URLError`` or
+    ``HTTPException`` — so it left the wrapper as a traceback in the runlog rather than the
+    failure ORCA's step records for every other server fault.
+    """
+    with (
+        patch("urllib.request.urlopen", side_effect=ConnectionResetError(104, "reset by peer")),
+        pytest.raises(JobFailureError, match="connection to x failed"),
+    ):
+        bridge.submit_calculation(server_url="x", data=_data(), token=_TOKEN)
 
 
 @pytest.mark.parametrize("expiry", [TimeoutError("timed out"), None])
@@ -876,10 +1023,10 @@ def test_submit_calculation_timeout_is_named_as_one(expiry: TimeoutError | None)
 
     raised = expiry if expiry is not None else URLError(TimeoutError("timed out"))
     with (
-        patch.object(bridge, "urlopen", side_effect=raised),
+        patch("urllib.request.urlopen", side_effect=raised),
         pytest.raises(JobFailureError, match="no reply within 42s") as excinfo,
     ):
-        bridge.submit_calculation(server_url="x", data=_data(), timeout=42.0)
+        bridge.submit_calculation(server_url="x", data=_data(), token=_TOKEN, timeout=42.0)
     assert "gradient_timeout_seconds" in str(excinfo.value)
     assert "unreachable" not in str(excinfo.value)
 
@@ -894,31 +1041,31 @@ def test_submit_calculation_truncated_response_becomes_jobfailure():
     from http.client import IncompleteRead
 
     with (
-        patch.object(bridge, "urlopen", side_effect=IncompleteRead(b"{")),
+        patch("urllib.request.urlopen", side_effect=IncompleteRead(b"{")),
         pytest.raises(JobFailureError, match="broken response"),
     ):
-        bridge.submit_calculation(server_url="x", data=_data())
+        bridge.submit_calculation(server_url="x", data=_data(), token=_TOKEN)
 
 
 def test_submit_calculation_non_json_response_becomes_jobfailure():
-    with patch.object(bridge, "urlopen") as mock_open:
+    with patch("urllib.request.urlopen") as mock_open:
         mock_open.return_value.__enter__.return_value = BytesIO(b"<html>")
         with pytest.raises(JobFailureError, match="non-JSON"):
-            bridge.submit_calculation(server_url="x", data=_data())
+            bridge.submit_calculation(server_url="x", data=_data(), token=_TOKEN)
 
 
 def test_submit_calculation_error_field_becomes_jobfailure():
-    with patch.object(bridge, "urlopen") as mock_open:
+    with patch("urllib.request.urlopen") as mock_open:
         mock_open.return_value.__enter__.return_value = BytesIO(b'{"error": "boom"}')
         with pytest.raises(JobFailureError, match="boom"):
-            bridge.submit_calculation(server_url="x", data=_data())
+            bridge.submit_calculation(server_url="x", data=_data(), token=_TOKEN)
 
 
 def test_submit_calculation_missing_fields_becomes_jobfailure():
-    with patch.object(bridge, "urlopen") as mock_open:
+    with patch("urllib.request.urlopen") as mock_open:
         mock_open.return_value.__enter__.return_value = BytesIO(b'{"foo": 1}')
         with pytest.raises(JobFailureError, match="missing fields"):
-            bridge.submit_calculation(server_url="x", data=_data())
+            bridge.submit_calculation(server_url="x", data=_data(), token=_TOKEN)
 
 
 def test_submit_calculation_threads_tag_into_payload():
@@ -939,8 +1086,8 @@ def test_submit_calculation_threads_tag_into_payload():
         captured["payload"] = json.loads(req.data.decode())
         return _FakeResp()
 
-    with patch.object(bridge, "urlopen", side_effect=_fake_urlopen):
-        bridge.submit_calculation(server_url="x", data=_data(), tag="abc-123")
+    with patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+        bridge.submit_calculation(server_url="x", data=_data(), token=_TOKEN, tag="abc-123")
     assert captured["payload"]["tag"] == "abc-123"
 
 
@@ -984,6 +1131,7 @@ def test_client_main_writes_engrad(tmp_path: Path, monkeypatch):
     inp = _write_extinp(tmp_path)
     url_file = tmp_path / "server.url"
     url_file.write_text("127.0.0.1:1234\n", encoding="utf-8")
+    sidecar.write_server_token(tmp_path / "server.token", _TOKEN)
 
     monkeypatch.setattr(
         "sys.argv",
@@ -991,15 +1139,106 @@ def test_client_main_writes_engrad(tmp_path: Path, monkeypatch):
     )
 
     expected = b'{"energy": -1.0, "gradient": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]}'
-    with patch.object(bridge, "urlopen") as mock_open:
+    with patch("urllib.request.urlopen") as mock_open:
         mock_open.return_value.__enter__.return_value = BytesIO(expected)
         rc = bridge.main()
     assert rc == 0
+    assert mock_open.call_args[0][0].get_header("Authorization") == f"Bearer {_TOKEN}"
     engrad = tmp_path / "step1_structure_0.engrad"
     assert engrad.is_file()
     text = engrad.read_text(encoding="utf-8")
     assert "Total energy [Eh]" in text
     assert "Gradient [Eh/Bohr]" in text
+
+
+def test_client_main_with_no_answer_exits_with_its_reason_and_leaves_no_engrad(
+    tmp_path: Path, monkeypatch, capsys
+):
+    """No answer, no ``.engrad`` — the failure is the wrapper's non-zero exit, and its reason.
+
+    ORCA 6.1.1 deletes the ``.engrad`` around every external call and stops the job when the
+    wrapper leaves none, so a failed call cannot hand it a stale gradient — as long as the
+    bridge writes the file only once the server has answered. What the wrapper prints goes
+    to the job's ``.err``, whose tail the step's ledgered reason quotes, so it is the one
+    refusal line rather than a traceback.
+    """
+    from urllib.error import URLError
+
+    inp = _write_extinp(tmp_path)
+    url_file = tmp_path / "server.url"
+    url_file.write_text("127.0.0.1:1234\n", encoding="utf-8")
+    sidecar.write_server_token(tmp_path / "server.token", _TOKEN)
+    monkeypatch.setattr(
+        "sys.argv",
+        ["bridge.py", "--backend", "mlip", "--url-file", str(url_file), str(inp)],
+    )
+    with patch("urllib.request.urlopen", side_effect=URLError("refused")):
+        rc = bridge.main()
+
+    assert rc == JobFailureError.exit_code != 0
+    assert capsys.readouterr().err == (
+        "JobFailureError: ExtOpt server unreachable at 127.0.0.1:1234: refused\n"
+    )
+    assert not list(tmp_path.glob("*.engrad"))
+
+
+def test_client_main_without_a_token_refuses_in_one_line_and_sends_nothing(
+    tmp_path: Path, monkeypatch, capsys
+):
+    """No token beside the URL: ORCA's ``.err`` gets the one refusal line, not a traceback,
+    and no request goes out that the server would only turn away."""
+    inp = _write_extinp(tmp_path)
+    url_file = tmp_path / "server.url"
+    url_file.write_text("127.0.0.1:1234\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "sys.argv",
+        ["bridge.py", "--backend", "mlip", "--url-file", str(url_file), str(inp)],
+    )
+    with patch("urllib.request.urlopen") as mock_open:
+        rc = bridge.main()
+
+    assert rc == JobFailureError.exit_code
+    assert capsys.readouterr().err == (
+        f"JobFailureError: no ExtOpt server token at {tmp_path / 'server.token'}: the server "
+        "writes it beside its URL when it starts and refuses a request without it\n"
+    )
+    mock_open.assert_not_called()
+    assert not list(tmp_path.glob("*.engrad"))
+
+
+def test_client_main_with_a_gradient_it_cannot_write_refuses_in_one_line(
+    tmp_path: Path, monkeypatch, capsys
+):
+    """The server answered and the disk will not take the ``.engrad``: one line, and its code.
+
+    A full work directory refuses the write as the buffered text is flushed, with an error
+    that names no file. The wrapper's stderr is the job's ``.err``, whose tail the step's
+    ledgered reason quotes, so the refusal is the one line naming the file and the reason,
+    and the exit status ORCA stops on is the job failure's.
+    """
+    inp = _write_extinp(tmp_path)
+    url_file = tmp_path / "server.url"
+    url_file.write_text("127.0.0.1:1234\n", encoding="utf-8")
+    sidecar.write_server_token(tmp_path / "server.token", _TOKEN)
+    monkeypatch.setattr(
+        "sys.argv",
+        ["bridge.py", "--backend", "mlip", "--url-file", str(url_file), str(inp)],
+    )
+
+    def full(self: Path, *args: object, **kwargs: object) -> int:
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    monkeypatch.setattr(Path, "write_text", full)
+    expected = b'{"energy": -1.0, "gradient": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]}'
+    with patch("urllib.request.urlopen") as mock_open:
+        mock_open.return_value.__enter__.return_value = BytesIO(expected)
+        rc = bridge.main()
+
+    assert rc == JobFailureError.exit_code
+    assert capsys.readouterr().err == (
+        "JobFailureError: cannot write ExtOpt gradient "
+        f"{tmp_path / 'step1_structure_0.engrad'}: No space left on device\n"
+    )
 
 
 def test_client_main_tags_calls_with_extinp_jobname(tmp_path: Path, monkeypatch):
@@ -1009,6 +1248,7 @@ def test_client_main_tags_calls_with_extinp_jobname(tmp_path: Path, monkeypatch)
     inp = _write_extinp(tmp_path)  # writes step1_structure_0.extinp.tmp
     url_file = tmp_path / "server.url"
     url_file.write_text("127.0.0.1:1234\n", encoding="utf-8")
+    sidecar.write_server_token(tmp_path / "server.token", _TOKEN)
     argv = ["bridge.py", "--backend", "mlip", "--url-file", str(url_file), "--timeout", "42"]
     monkeypatch.setattr("sys.argv", [*argv, str(inp)])
     captured: dict = {}
@@ -1025,7 +1265,7 @@ def test_client_main_tags_calls_with_extinp_jobname(tmp_path: Path, monkeypatch)
         captured["timeout"] = timeout
         return _Resp(b'{"energy": -1.0, "gradient": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]}')
 
-    with patch.object(bridge, "urlopen", side_effect=_stub):
+    with patch("urllib.request.urlopen", side_effect=_stub):
         rc = bridge.main()
     assert rc == 0
     assert captured["payload"]["tag"] == "step1_structure_0"
@@ -1115,6 +1355,8 @@ def test_server_main_serves_with_fake_waitress(tmp_path: Path, monkeypatch):
     # on 0.0.0.0:8080 and leaves the advertised kernel port dead (the src comment's own
     # warning), which `assert_called_once()` alone cannot see.
     assert create_server_mock.call_args.kwargs["sockets"] == [fake_sock]
+    # One worker thread: the calculator behind the route keeps per-call state.
+    assert create_server_mock.call_args.kwargs["threads"] == 1
     fake_server.run.assert_called_once_with()
     assert url_file.read_text(encoding="utf-8") == "127.0.0.1:54321"
     # main() also writes the per-run bearer token next to the URL sidecar,
@@ -1123,6 +1365,12 @@ def test_server_main_serves_with_fake_waitress(tmp_path: Path, monkeypatch):
     assert token_file.is_file()
     assert len(token_file.read_text(encoding="utf-8").strip()) == 64  # token_hex(32)
     assert token_file.stat().st_mode & 0o777 == 0o600
+    # And the app it serves is gated by that token: the one property a fake server that only
+    # records its sockets cannot see.
+    served = create_server_mock.call_args.args[0].test_client()
+    assert served.post("/calculate", json=_CALC_PAYLOAD).status_code == 401
+    bearer = {"Authorization": f"Bearer {token_file.read_text(encoding='utf-8').strip()}"}
+    assert served.post("/calculate", json=_CALC_PAYLOAD, headers=bearer).status_code != 401
 
 
 def test_server_main_logs_why_it_cannot_start_when_the_server_deps_are_missing(monkeypatch, caplog):
@@ -1164,8 +1412,7 @@ def test_an_extopt_subclass_is_refused_if_its_calculator_is_abstract():
     ``__abstractmethods__`` — Python's own ledger — at the engine's class statement.
     """
     from chemrefine.engines._backend_server.base import ComputeBackend
-    from chemrefine.engines._options import ExtOptOptions
-    from chemrefine.engines.orca.extopt.engine import ExtOptOrcaEngine
+    from chemrefine.engines.orca.extopt.engine import ExtOptOptions, ExtOptOrcaEngine
 
     class _Empty(ComputeBackend):
         name = "empty"
@@ -1188,8 +1435,7 @@ def test_an_extopt_subclass_is_refused_if_its_calculator_declares_no_name():
     ``required_declarations`` check refuses it at the same class statement.
     """
     from chemrefine.engines._backend_server.base import ComputeBackend
-    from chemrefine.engines._options import ExtOptOptions
-    from chemrefine.engines.orca.extopt.engine import ExtOptOrcaEngine
+    from chemrefine.engines.orca.extopt.engine import ExtOptOptions, ExtOptOrcaEngine
 
     class _Nameless(ComputeBackend):
         @classmethod
@@ -1325,3 +1571,112 @@ def test_the_flag_collision_guard_can_actually_fail():
             bridge.parse_args(["--backend", "mlip", "x.extinp.tmp"])
     finally:
         ENGINES.pop("collide-probe", None)
+
+
+# ---------------------------------------------------------------------------
+# The wrapper path is held to the whitespace rule where it is written
+# ---------------------------------------------------------------------------
+
+
+def test_a_wrapper_path_with_whitespace_is_refused_with_the_engines_reason(tmp_path: Path):
+    """ORCA hands the ``ProgExt`` wrapper to ``sh``, which splits a spaced path in two.
+
+    The writer asks the rule of the wrapper path it is about to emit, with the engine's own
+    reason — the rule the run asks of the step's directory before any step runs.
+    """
+    from chemrefine.config import StepConfig
+    from chemrefine.engines.api import get_engine
+    from chemrefine.errors import ConfigError
+    from chemrefine.state import PipelineState, StepContext
+
+    engine = get_engine("mlip-extopt")
+    ctx = StepContext(
+        step_cfg=StepConfig(step=1, engine="mlip-extopt", options={"task_name": "mace_off"}),
+        step_dir=(tmp_path / "my outputs" / "step1").resolve(),
+        template_dir=tmp_path,
+        template=None,
+        operation=None,
+        scratch_dir=None,
+        prev_state=PipelineState(),
+        charge=0,
+        multiplicity=1,
+        max_cores=2,
+        slurm_template="cpu.slurm.header",
+        executables={},
+    )
+    with pytest.raises(ConfigError, match=r"^the ExtOpt wrapper path contains whitespace") as e:
+        engine._extra_blocks(ctx)
+    assert engine.whitespace_path_reason in str(e.value)
+
+
+# ---------------------------------------------------------------------------
+# An NMS child runs its own ProgExt wrapper
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("engine_name", "options"),
+    [("pyscf-extopt", {"method": "hf", "basis": "sto-3g"}), ("mlip-extopt", {})],
+)
+def test_an_nms_child_names_the_progext_wrapper_in_its_own_attempt(
+    tmp_path: Path, monkeypatch, engine_name: str, options: dict
+):
+    """Every round-2 child's ``.inp`` names a wrapper that is there, in its attempt directory.
+
+    A child round prepares its jobs with the step's context re-rooted at ``attemptK/``, and
+    the ExtOpt engine writes its wrapper under whatever step directory it is handed and names
+    it absolutely in ``%method ProgExt``. So the children's ORCA finds a wrapper beside them
+    — the one fact of NMS that is ExtOpt's own, checked here rather than by a live run.
+    """
+    from ase import Atoms
+
+    from chemrefine import nms
+    from chemrefine.config import StepConfig
+    from chemrefine.engines import _execution, api
+    from chemrefine.state import JobBatch, PipelineState, StepContext, StepResults, Structure
+
+    template = tmp_path / "templates" / "step1.inp"
+    template.parent.mkdir()
+    template.write_text("! ExtOpt Opt NumFreq\n", encoding="utf-8")
+    modes = np.zeros((2, 3, 6))
+    modes[0, 0, 5], modes[1, 0, 5] = 0.1, -0.1
+    parent = Structure(
+        id="0",
+        atoms=Atoms("H2", positions=[[0, 0, 0], [0.74, 0, 0]]),
+        energy_hartree=-1.0,
+        converged=True,
+        terminated_normally=True,
+        imaginary_freqs={5: -42.0},
+        normal_modes=modes,
+    )
+    ctx = StepContext(
+        step_cfg=StepConfig(step=1, engine=engine_name, nms=True, options=options),
+        step_dir=(tmp_path / "outputs" / "step1").resolve(),
+        template_dir=template.parent,
+        template=template,
+        operation=None,
+        scratch_dir=None,
+        prev_state=PipelineState(structures=(parent,)),
+        charge=0,
+        multiplicity=1,
+        max_cores=2,
+        slurm_template="cpu.slurm.header",
+        executables={},
+    )
+    submitted = []
+
+    def no_jobs(engine, inputs, ctx, *, sink=api.NULL_SINK):
+        submitted.extend(inputs.files)
+        api.sweep(inputs, sink)
+        return JobBatch(jobs={})
+
+    monkeypatch.setattr(_execution, "run_batch", no_jobs)
+
+    nms.run_nms(api.get_engine(engine_name), StepResults(structures=(parent,)), [], ctx)
+
+    attempt = ctx.step_dir / "0" / "attempt1"
+    assert sorted(sid for *_x, sid in submitted) == ["0_m5_neg", "0_m5_pos"]
+    for inp, _out, _sid in submitted:
+        assert inp.parent.parent == attempt
+        wrapper = Path(inp.read_text(encoding="utf-8").split('ProgExt "')[1].split('"')[0])
+        assert wrapper.parent == attempt and wrapper.is_file()

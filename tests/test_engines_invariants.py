@@ -24,24 +24,35 @@ from pathlib import Path
 import pytest
 from ase import Atoms
 
+import chemrefine
 from chemrefine import slurm
 from chemrefine.config import StepConfig, reject_shell_unsafe
+from chemrefine.engines._job import JobEngine
 from chemrefine.engines._options import EngineOptions
 from chemrefine.engines.api import (
     ENGINES,
+    ExecutablesDeclaring,
     FrequencyOutputParsing,
     JobExecutable,
     NmsCapableEngine,
+    OperationInferring,
+    OperationsDeclaring,
     OptionsDeclaring,
     PreflightChecking,
+    ProvisionableEngine,
     StructureArtifacts,
+    TemplateChecking,
     TemplateDriven,
     get_engine,
+    preflight_steps,
+    resolve_operation,
 )
 from chemrefine.engines.mlip.registry import requirement_from_options
-from chemrefine.errors import ConfigError
+from chemrefine.errors import ConfigError, OutputTreeError
+from chemrefine.ids import input_geometry_path, step_relative
+from chemrefine.io import write_single_xyz
 from chemrefine.slurm import script
-from chemrefine.state import PipelineState, StepContext, Structure
+from chemrefine.state import FailureKind, PipelineState, StepContext, Structure
 
 # Options each engine needs before it will validate at all (no defaults on purpose).
 _REQUIRED_OPTIONS: dict[str, dict[str, object]] = {
@@ -54,18 +65,25 @@ _REQUIRED_OPTIONS: dict[str, dict[str, object]] = {
 }
 
 
-def _ctx(tmp_path: Path, engine_name: str, options: dict[str, object]) -> StepContext:
+def _ctx(
+    tmp_path: Path,
+    engine_name: str,
+    options: dict[str, object],
+    operation: str | None = "opt_sp",
+) -> StepContext:
     """A minimal context for asking an engine about one step's options.
 
-    The template file really exists, with a ``%pal`` line for the ORCA-family engines:
-    the ExtOpt engines read their pal from it inside ``run_block`` (the server's thread
-    budget), so a context whose template is only a path would fail exactly the invariants
-    this module exists to hold.
+    The template file really exists, with ``ExtOpt`` and a ``%pal`` line for the
+    ORCA-family engines: the ExtOpt engines refuse a template that does not name ``ExtOpt``
+    and read their pal from it inside ``run_block`` (the server's thread budget), so a
+    context whose template is only a path would fail exactly the invariants this module
+    exists to hold. Plain ORCA reads the keyword as any other. The operation is resolved
+    as the run resolves it.
     """
     step_cfg = StepConfig(
         step=1,
         engine=engine_name,
-        operation="opt_sp",
+        operation=operation,
         options={**_REQUIRED_OPTIONS.get(engine_name, {}), **options},
     )
     engine = get_engine(engine_name)
@@ -75,13 +93,14 @@ def _ctx(tmp_path: Path, engine_name: str, options: dict[str, object]) -> StepCo
         template = tmp_path / f"step1.{suffix}"
         if not template.exists():
             template.write_text(
-                "! Opt\n%pal nprocs 2 end\n" if suffix == "inp" else "", encoding="utf-8"
+                "! ExtOpt Opt\n%pal nprocs 2 end\n" if suffix == "inp" else "", encoding="utf-8"
             )
     return StepContext(
         step_cfg=step_cfg,
         step_dir=tmp_path,
         template_dir=tmp_path,
         template=template,
+        operation=resolve_operation(get_engine(engine_name), step_cfg, template),
         scratch_dir=None,
         prev_state=PipelineState(),
         charge=0,
@@ -95,6 +114,11 @@ def _ctx(tmp_path: Path, engine_name: str, options: dict[str, object]) -> StepCo
 def _job_executables() -> list[str]:
     """Every engine that generates a SLURM run block (so every engine that emits bash)."""
     return [name for name in sorted(ENGINES) if isinstance(get_engine(name), JobExecutable)]
+
+
+def _job_engines() -> list[str]:
+    """Every engine whose ``prepare`` is :class:`JobEngine`'s loop over the step's structures."""
+    return [name for name in sorted(ENGINES) if isinstance(get_engine(name), JobEngine)]
 
 
 def _gpu_capable() -> list[str]:
@@ -133,10 +157,13 @@ def _assemble(engine_name: str, tmp_path: Path, *, array: bool = False) -> tuple
     """
     engine = get_engine(engine_name)
     ctx = _ctx(tmp_path, engine_name, {})
-    # Point ORCA at a binary that cannot exist, so the run block dies on its first real
-    # command. `orca` on PATH is not safe to leave resolvable: desktop Linux ships
-    # /usr/bin/orca, the GNOME screen reader (the same trap scripts/release-check.sh guards).
-    object.__setattr__(ctx, "executables", {"orca": str(tmp_path / "no-such-orca")})
+    # Point every binary the engine declares at a path that cannot exist, so the run block
+    # dies on its first real command rather than running whatever sits on PATH: desktop
+    # Linux ships /usr/bin/orca, the GNOME screen reader (the same trap
+    # scripts/release-check.sh guards), and a `qchem` there is somebody's real install.
+    keys = engine.executable_keys if isinstance(engine, ExecutablesDeclaring) else ()
+    nowhere = {key: str(tmp_path / f"no-such-{key}") for key in keys}
+    object.__setattr__(ctx, "executables", nowhere)
     header = tmp_path / "cpu.slurm.header"
     header.write_text("#!/bin/bash\n#SBATCH --partition=test\n", encoding="utf-8")
     out_dir = tmp_path / "out"
@@ -146,7 +173,7 @@ def _assemble(engine_name: str, tmp_path: Path, *, array: bool = False) -> tuple
 
     common = {
         "ntasks": 1,
-        "template_path": header,
+        "slurm_header": slurm.read_header(header),
         "output_dir": out_dir,
         "scratch_dir": None,
         "engine": engine_name,
@@ -244,6 +271,53 @@ def test_the_assembled_array_script_still_runs_its_exit_handler(
         f"{engine_name}: the array script's _on_exit never fired.\n"
         f"{runlog.read_text(encoding='utf-8')}"
     )
+
+
+@pytest.mark.parametrize("array", [False, True], ids=["job", "array"])
+@pytest.mark.parametrize("engine_name", _job_executables())
+def test_a_job_whose_program_failed_is_never_a_success(
+    engine_name: str, array: bool, tmp_path: Path
+) -> None:
+    """Every engine's job records that its program failed, and no parse outvotes that record.
+
+    The footer's ``exit_code`` is the run block's status, so what it says of a dead program
+    is each engine's to get right: a block that swallowed the status (``program … || true``)
+    would record ``exit_code=0``, an artifact step would adopt the product of a job that
+    died, and a parsed step would cache whatever the output held. Run for real, with the
+    engine's compute missing, the script must end non-zero and say so in the runlog its own
+    ``--output`` names — and a parse that reads no verdict off an output beside it is then
+    held to that status, whichever engine wrote the script.
+    """
+    from chemrefine import job_log, lifecycle
+    from chemrefine.state import StepInputs, StepResults
+
+    script, args = _assemble(engine_name, tmp_path, array=array)
+    result = _run_script(script, args)
+    out_dir = tmp_path / "out"
+    job = (out_dir / "step1_0.inp", out_dir / "step1_0.out", "0")
+    runlog = job_log.runlog_path(out_dir, job[0].stem)
+    if not array:
+        # Where `sbatch` and the local runner put this script's stdout.
+        told = str(runlog).replace("%", "%%")  # a pattern to sbatch: `%%` is the character
+        assert f'#SBATCH --output="{told}"' in script.read_text(encoding="utf-8")
+        runlog.write_text(result.stdout, encoding="utf-8")
+    footer = job_log.read_footer(runlog)
+    assert footer is not None, f"{engine_name}: the job wrote no footer\n{result.stderr}"
+    assert footer.exit_code != 0, f"{engine_name}: a job whose compute is missing ended 0"
+
+    class _Undecided:
+        def parse(self, inputs: StepInputs, ctx: StepContext) -> StepResults:
+            return StepResults(
+                structures=(Structure(id="0", atoms=Atoms("H"), energy_hartree=-1.0),)
+            )
+
+    job[1].write_text("an output the parse finds nothing wrong with\n", encoding="utf-8")
+    successes, failures = lifecycle.parse_with_failures(
+        _Undecided(), StepInputs(files=(job,)), _ctx(tmp_path, engine_name, {})
+    )
+    assert successes == []
+    assert [(f.sid, f.kind) for f in failures] == [("0", FailureKind.NOT_TERMINATED_NORMALLY)]
+    assert failures[0].detail == f"out/step1_0.runlog ends with exit_code={footer.exit_code}"
 
 
 @pytest.mark.parametrize("engine_name", _job_executables())
@@ -346,7 +420,7 @@ def test_options_capability_matches_the_getattr_consumers():
 
 
 def test_the_preflight_capability_stays_a_claim_not_boilerplate():
-    """Every engine that takes ``check_step`` says, in its own words, what it refuses.
+    """Every engine that takes ``check_step`` or ``check_template`` says what it refuses.
 
     The hook is a *targeted* refusal, not a strict read: the script engines' lenient reads
     over templates that may carry knobs of their own remain the documented design, which is
@@ -363,9 +437,9 @@ def test_the_preflight_capability_stays_a_claim_not_boilerplate():
     claims = {
         name: engine.preflight_refuses
         for name in sorted(ENGINES)
-        if isinstance(engine := get_engine(name), PreflightChecking)
+        if isinstance(engine := get_engine(name), (PreflightChecking, TemplateChecking))
     }
-    assert {"mlip-train", "orca", "pyscf", "qchem"} <= set(claims)
+    assert {"mlip-train", "pyscf", "qchem"} <= set(claims)
     assert {"mlip", "fake"}.isdisjoint(claims), "a lenient script engine took the hook"
     for name, sentence in claims.items():
         assert sentence.strip(), f"{name} defines check_step but says nothing about what it refuses"
@@ -373,29 +447,39 @@ def test_the_preflight_capability_stays_a_claim_not_boilerplate():
     assert not repeated, f"engines share a preflight sentence verbatim — a copied hook: {repeated}"
 
 
-def test_every_orca_family_engine_refuses_an_unknown_operation_up_front():
-    """The parser's operation vocabulary is enforced at ``check_step``, family-wide.
+def test_every_engine_that_declares_operations_is_held_to_them_up_front():
+    """The declaration is the rule: the run's t=0 walk refuses anything outside it.
 
-    An explicit ``operation`` picks the parser and nothing else, so a value the dispatch
-    does not know cannot fail until the outputs are read — after every job in the step
-    has run at full cost, with the paid outputs then unadoptable because the operation
-    is part of every row key. The refusal lives on :class:`OrcaEngine.check_step`; this
-    holds the *inheritance*: an ExtOpt subclass that overrides ``check_step`` for its own
-    options must still call up the chain, or its steps quietly lose the guard. Derived
-    from the registry, so a fourth ORCA-driven engine is covered by existing.
+    An explicit ``operation`` picks the parser and nothing else, so a value no reader has
+    cannot fail until the outputs are read — after every job in the step has run at full
+    cost, with the paid outputs then unadoptable because the operation is part of every
+    row key. One check over the declaration holds every declaring engine, with no hook of
+    its own to forget; derived from the registry, so a new one is covered by existing.
     """
-    from chemrefine.engines.orca.engine import OrcaEngine
-
-    family = sorted(n for n in ENGINES if isinstance(get_engine(n), OrcaEngine))
-    assert family == ["mlip-extopt", "orca", "pyscf-extopt"], "the inheriting set moved"
-    for name in family:
-        engine = get_engine(name)
-        assert isinstance(engine, PreflightChecking)
+    declaring = sorted(n for n in ENGINES if isinstance(get_engine(n), OperationsDeclaring))
+    assert declaring == ["mlip-extopt", "orca", "pyscf-extopt", "qchem"], "the declaring set moved"
+    for name in declaring:
         step_cfg = StepConfig(
             step=1, engine=name, operation="opt-sp", options=_REQUIRED_OPTIONS.get(name, {})
         )
-        with pytest.raises(ConfigError, match="opt-sp"):
-            engine.check_step(step_cfg, charge=0, multiplicity=1)
+        with pytest.raises(
+            ConfigError, match=re.escape(f"step 1: unknown operation 'opt-sp' for engine {name!r}")
+        ):
+            preflight_steps([step_cfg], charge=0, multiplicity=1)
+
+
+def test_every_registered_engine_answers_to_its_name_in_any_case():
+    """The registry gate and the config's fold agree over the real registry."""
+    for name in sorted(ENGINES):
+        assert StepConfig(step=1, engine=name.upper()).engine == name
+
+
+def test_every_declared_operation_is_the_spelling_the_config_folds_to():
+    """A declared name the config's fold would change could never be matched."""
+    for name in sorted(ENGINES):
+        engine = get_engine(name)
+        for operation in getattr(engine, "operations", ()):
+            assert StepConfig(step=1, engine=name, operation=operation).operation == operation
 
 
 def test_declaring_an_options_model_stays_a_claim_not_boilerplate():
@@ -442,16 +526,22 @@ def test_the_threads_a_run_block_exports_live_inside_one_task(engine_name: str, 
 
 @pytest.mark.parametrize("engine_name", _job_executables())
 def test_run_block_survives_paths_with_spaces(engine_name: str, tmp_path: Path):
-    """Every engine's generated bash must parse, with a space in the executable path.
+    """Every path the config hands an engine reaches its bash whole, spaces and all.
 
-    A config-supplied path is the one value that reaches generated bash, and an
-    unquoted one with a space in it silently becomes two words. Asserted over every
-    engine so a new `run_block` -- or an override of an existing one -- cannot
-    reintroduce it for its own path only.
+    A config-supplied path is the one kind of value that reaches generated bash, and an
+    unquoted one with a space in it silently becomes two words. The paths are the engine's
+    own declarations — each ``executables`` key it reads, and the interpreter a step can
+    name for an engine that provisions one — so a new `run_block`, or an override of an
+    existing one, cannot reintroduce it for any path of its own.
     """
     engine = get_engine(engine_name)
-    ctx = _ctx(tmp_path, engine_name, {})
-    object.__setattr__(ctx, "executables", {"orca": "/opt/my orca/orca"})
+    keys = engine.executable_keys if isinstance(engine, ExecutablesDeclaring) else ()
+    spaced = {key: f"/opt/my {key}/{key}" for key in keys}
+    options: dict[str, object] = {}
+    if isinstance(engine, ProvisionableEngine):
+        options["backend_python"] = spaced["backend_python"] = "/opt/my env/bin/python"
+    ctx = _ctx(tmp_path, engine_name, options)
+    object.__setattr__(ctx, "executables", {key: spaced[key] for key in keys})
 
     block = engine.run_block(ctx, Path("step1_0.inp"), Path("step1_0.out")).body
 
@@ -459,10 +549,15 @@ def test_run_block_survives_paths_with_spaces(engine_name: str, tmp_path: Path):
     subprocess.run(
         ["bash", "-n"], input=block, text=True, check=True, capture_output=True, timeout=60
     )
-    for line in block.splitlines():
-        if "my orca" in line:
-            command = shlex.split(line.split(">")[0])
-            assert "/opt/my orca/orca" in command, f"executable was split by the shell: {command}"
+    assert spaced, f"{engine_name} hands its bash no path the config names"
+    for path in spaced.values():
+        lines = [line for line in block.splitlines() if path in line]
+        assert lines, f"{path} never reaches {engine_name}'s run block"
+        for line in lines:
+            words = shlex.split(line.split(">")[0])
+            assert any(w == path or w.endswith(f"={path}") for w in words), (
+                f"{path} was split by the shell: {words}"
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -529,6 +624,10 @@ _ALLOWED_RAW_READS = {
     # file's directory. The read is variable-keyed over that declared list, which is
     # exactly the shape the matcher's dynamic-key marker exists to put on this record.
     "config.py",
+    # The v1 layer translates v1.3.1's raw YAML into the mapping the config then validates,
+    # so its reads of `task_name` / `model_name` decide what v1.3.1 ran before any engine
+    # model exists to read through -- the loader's position, one stage earlier.
+    "config_legacy.py",
 }
 
 _DYNAMIC_KEY = "<dynamic key>"
@@ -690,7 +789,7 @@ VALIDATED = "reject_shell_unsafe"
 
 _BASH_PARAM_SAFETY: dict[str, str] = {
     # --- user-supplied text, validated at config load (the paths again at render) --------
-    "operation": VALIDATED,
+    "operation": VALIDATED,  # declared: at load; resolved (or inferred): at emission
     "output_dir": VALIDATED,  # config.output_dir — and the resolved path, at render
     "work_dir_expr": VALIDATED,  # built from output_dir + scratch_dir, both validated
     "output_dirs": VALIDATED,  # engine-declared; pyscf's tensor_folder goes through the rule
@@ -715,8 +814,8 @@ _BASH_PARAM_SAFETY: dict[str, str] = {
     "cpus_per_task": "an integer",
     "memory_mb": "an integer or None",
     "single_node": "a boolean that selects a literal directive; never interpolated",
-    "template_path": "a path that is read, never interpolated — its lines become the "
-    "cluster header the user already owns",
+    "slurm_header": "the user's own cluster header, parsed; its lines are copied into the "
+    "script, never interpolated",
     "script_path": "the write destination; never part of the script's text",
     "output_globs": "engine-declared constants (a ClassVar, or a property over trainer "
     "declarations); never config",
@@ -826,6 +925,60 @@ def test_every_engine_with_the_nms_hook_satisfies_the_nms_protocol():
     )
 
 
+_FREQUENCY_SPELLINGS: dict[str, dict[str, str]] = {
+    "orca": {
+        "`Freq`": "! B3LYP def2-SVP Opt Freq\n",
+        "`NumFreq`": "! B3LYP def2-SVP Opt NumFreq\n",
+        "`AnFreq`": "! B3LYP def2-SVP Opt AnFreq\n",
+        "`NumFreq true`": "! B3LYP def2-SVP Opt\n%freq NumFreq true end\n",
+        "`AnFreq true`": "! B3LYP def2-SVP Opt\n%freq AnFreq true end\n",
+    },
+    "mlip-extopt": {
+        "`NumFreq`": "! ExtOpt Opt NumFreq\n",
+        "`NumFreq true`": "! ExtOpt Opt\n%freq NumFreq true end\n",
+    },
+    "pyscf-extopt": {
+        "`NumFreq`": "! ExtOpt Opt NumFreq\n",
+        "`NumFreq true`": "! ExtOpt Opt\n%freq NumFreq true end\n",
+    },
+    "qchem": {
+        "`jobtype freq`": "$rem\n  jobtype freq\n$end\n",
+        "`final_vibrational_analysis true`": (
+            "$rem\n  jobtype opt\n$end\n$geom_opt\n  final_vibrational_analysis true\n$end\n"
+        ),
+    },
+}
+"""Each spelling a shipped engine's ``frequency_request`` quotes, written into a template."""
+
+
+@pytest.mark.parametrize(
+    ("engine_name", "spelling"),
+    [(name, spelling) for name, rows in _FREQUENCY_SPELLINGS.items() for spelling in rows],
+)
+def test_every_spelling_a_frequency_request_quotes_requests_frequencies(
+    engine_name: str, spelling: str, tmp_path: Path
+):
+    """The refusal tells a user how to ask; each way it names has to be one that counts."""
+    engine = get_engine(engine_name)
+    assert isinstance(engine, NmsCapableEngine)
+    (tmp_path / f"step1.{engine.template_suffix}").write_text(
+        _FREQUENCY_SPELLINGS[engine_name][spelling], encoding="utf-8"
+    )
+    assert engine.nms_input_info(_ctx(tmp_path, engine_name, {})).computes_frequencies
+
+
+def test_every_frequency_request_is_held_to_its_spellings():
+    """A sentence quotes exactly the spellings above, so one it gains is one fed to the
+    inspector — and every sampling engine has its row."""
+    capable = sorted(n for n in ENGINES if isinstance(get_engine(n), NmsCapableEngine))
+    assert capable == sorted(_FREQUENCY_SPELLINGS)
+    for name in capable:
+        engine = get_engine(name)
+        assert isinstance(engine, NmsCapableEngine)
+        quoted = set(re.findall(r"`[^`]+`", engine.frequency_request))
+        assert quoted == set(_FREQUENCY_SPELLINGS[name]), name
+
+
 def test_every_nms_capable_engine_can_reparse_its_frequency_output():
     """NMS capability implies the viewer capability — the two must never come apart.
 
@@ -863,7 +1016,6 @@ def test_artifact_paths_resolves_to_the_input_that_was_written(tmp_path: Path):
             _ctx(root, name, {}),
             prev_state=PipelineState(structures=(Structure(id="0", atoms=Atoms("H")),)),
         )
-        (root / f"step1.{engine.template_suffix}").write_text("", encoding="utf-8")
         engine.prepare(ctx)
 
         claimed_input, claimed_output = engine.artifact_paths(ctx, "0")
@@ -872,6 +1024,178 @@ def test_artifact_paths_resolves_to_the_input_that_was_written(tmp_path: Path):
         checked.append(name)
 
     assert checked, "no engine declares the capability — has StructureArtifacts been dropped?"
+
+
+@pytest.mark.parametrize("engine_name", _job_engines())
+def test_prepare_reads_the_template_once_whatever_the_structure_count(
+    engine_name: str, tmp_path: Path, text_reads: list[Path]
+):
+    """A step's inputs are rendered from one read of its template, handed to every structure.
+
+    Read per structure, one step's inputs would come from as many reads as it has
+    structures: an edit landing mid-``prepare`` builds the step from two templates, and each
+    read decodes again what the step already holds.
+    """
+    ctx = replace(
+        _ctx(tmp_path, engine_name, {}),
+        prev_state=PipelineState(
+            structures=tuple(Structure(id=str(i), atoms=Atoms("H")) for i in range(3))
+        ),
+    )
+    assert len(get_engine(engine_name).prepare(ctx).files) == 3
+    assert text_reads.count(ctx.template) == 1
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode")
+@pytest.mark.parametrize("engine_name", _job_engines())
+def test_every_job_engines_input_refuses_as_the_output_tree(engine_name: str, tmp_path: Path):
+    """An input the tree will not take stops the run as exit 11, named, for every job engine.
+
+    ``build_input`` is where each engine writes the per-structure input of its own format.
+    The structure's directory is sealed around the geometry already in it — a file the step
+    may rewrite while nothing new may join it — so the first write refused is that input.
+    """
+    engine = get_engine(engine_name)
+    ctx = replace(
+        _ctx(tmp_path, engine_name, {}),
+        prev_state=PipelineState(structures=(Structure(id="0", atoms=Atoms("H")),)),
+    )
+    input_path, _ = engine.artifact_paths(ctx, "0")
+    geometry = input_geometry_path(ctx.step_dir, ctx.step_cfg.step, "0")
+    write_single_xyz(Atoms("H"), geometry)
+    geometry.parent.chmod(0o555)
+    try:
+        with pytest.raises(OutputTreeError) as refused:
+            engine.prepare(ctx)
+    finally:
+        geometry.parent.chmod(0o755)
+    assert str(refused.value) == f"cannot write {input_path}: Permission denied"
+    assert isinstance(refused.value.__cause__, PermissionError)
+
+
+@pytest.mark.parametrize("engine_name", _job_engines())
+def test_parse_reads_no_template_whatever_the_output_count(
+    engine_name: str, tmp_path: Path, text_reads: list[Path]
+):
+    """A step's outputs are read as the operation its context carries, never re-inferred.
+
+    Inferred per output, a step of N structures would read its template N more times, and an
+    edit landing mid-step would read some outputs one way and the rest another, while every
+    row was keyed by the first. The operation is left to the template wherever the engine
+    infers one, which is the case a per-output read would be for.
+    """
+    from chemrefine import lifecycle
+
+    engine = get_engine(engine_name)
+    inferred = None if isinstance(engine, OperationInferring) else "opt_sp"
+    ctx = replace(
+        _ctx(tmp_path, engine_name, {}, operation=inferred),
+        prev_state=PipelineState(
+            structures=tuple(Structure(id=str(i), atoms=Atoms("H")) for i in range(3))
+        ),
+    )
+    inputs = engine.prepare(ctx)
+    for _, output, _ in inputs.files:
+        output.write_text("no program wrote this\n", encoding="utf-8")
+    text_reads.clear()
+    _, failures = lifecycle.parse_with_failures(engine, inputs, ctx)
+    assert len(failures) == 3
+    assert ctx.template not in text_reads
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads through any mode")
+@pytest.mark.parametrize("locked", ["output", "directory"])
+@pytest.mark.parametrize("engine_name", _job_engines())
+def test_an_output_no_job_engine_can_read_is_filed_unreadable_under_its_own_name(
+    engine_name: str, locked: str, tmp_path: Path
+):
+    """An output the filesystem refuses is the same failure whichever engine would read it.
+
+    No engine words it: each lets the ``OSError`` of its own read out of ``parse``, and the
+    lifecycle files the structure ``unreadable`` under the output's step-relative name. Held
+    for every job engine, so one that nets the refusal and words its own goes red here.
+    """
+    from chemrefine import lifecycle
+
+    engine = get_engine(engine_name)
+    inferred = None if isinstance(engine, OperationInferring) else "opt_sp"
+    ctx = replace(
+        _ctx(tmp_path, engine_name, {}, operation=inferred),
+        prev_state=PipelineState(structures=(Structure(id="0", atoms=Atoms("H")),)),
+    )
+    inputs = engine.prepare(ctx)
+    ((_inp, output, _sid),) = inputs.files
+    output.write_text("no program wrote this\n", encoding="utf-8")
+    target = output if locked == "output" else output.parent
+    target.chmod(0)
+    try:
+        successes, failures = lifecycle.parse_with_failures(engine, inputs, ctx)
+    finally:
+        target.chmod(0o755)
+    assert successes == []
+    assert [(f.sid, f.kind) for f in failures] == [("0", FailureKind.UNREADABLE)]
+    assert failures[0].detail == f"{step_relative(output, ctx.step_dir)}: Permission denied"
+
+
+def _operation_inferring() -> list[str]:
+    """Every engine whose template names the operation its outputs are read as."""
+    return [name for name in sorted(ENGINES) if isinstance(get_engine(name), OperationInferring)]
+
+
+@pytest.mark.parametrize("engine_name", _operation_inferring())
+def test_an_output_whose_step_inferred_nothing_refuses_its_template_by_name(
+    engine_name: str, tmp_path: Path
+):
+    """A context built while its template could not be read carries no operation; an output
+    read on it then reads the template itself, through the reader that refuses it by name."""
+    engine = get_engine(engine_name)
+    ctx = _ctx(tmp_path, engine_name, {}, operation=None)
+    assert ctx.template is not None and ctx.operation is not None
+    ctx.template.unlink()
+    built = replace(ctx, operation=resolve_operation(engine, ctx.step_cfg, ctx.template))
+    assert built.operation is None
+    output = tmp_path / "step1_0.out"
+    output.write_text("anything\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match="template not found"):
+        engine.parse_one(output, "0", built)
+
+
+def _owning_package(path: Path) -> str:
+    """``engines/<plugin>`` for a module inside a plugin package, else ``core``."""
+    parts = path.resolve().relative_to(Path(chemrefine.__file__).resolve().parent).parts
+    if len(parts) > 2 and parts[0] == "engines" and not parts[1].startswith("_"):
+        return f"engines/{parts[1]}"
+    return "core"
+
+
+def test_every_executables_key_read_is_one_its_engines_declare():
+    """A key read through ``executables.get`` is a key some engine of that package declares,
+    and each declared key is read there — so the GUI's suggestions and the engine table,
+    which read the declarations, offer exactly what the engines read. Core reads none."""
+    root = Path(chemrefine.__file__).resolve().parent
+    read: dict[str, set[str]] = {}
+    for path in root.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "get"
+                and isinstance(node.func.value, ast.Attribute)
+                and node.func.value.attr == "executables"
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+            ):
+                read.setdefault(_owning_package(path), set()).add(node.args[0].value)
+    declared: dict[str, set[str]] = {}
+    for name in sorted(ENGINES):
+        if not isinstance(get_engine(name), ExecutablesDeclaring):
+            continue
+        owner = next(c for c in ENGINES[name].__mro__ if "executable_keys" in vars(c))
+        package = _owning_package(Path(inspect.getfile(owner)))
+        declared.setdefault(package, set()).update(owner.executable_keys)
+    assert declared, "no engine declares an executables key — has the capability been renamed?"
+    assert read == declared
 
 
 # ---------------------------------------------------------------------------

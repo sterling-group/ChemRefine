@@ -13,7 +13,12 @@ import pytest
 from chemrefine.config import StepConfig
 from chemrefine.engines.qiskit.engine import QiskitEngine
 from chemrefine.engines.qiskit.experiment import QiskitExperimentEngine
-from chemrefine.slurm.script import build_array_script, build_script, write_array_manifests
+from chemrefine.slurm.script import (
+    build_array_script,
+    build_script,
+    read_header,
+    write_array_manifests,
+)
 from chemrefine.state import PipelineState, StepContext
 
 
@@ -42,6 +47,7 @@ def test_provider_records_are_durable_before_failed_worker_copyback(tmp_path, en
         step_dir=tmp_path,
         template_dir=tmp_path,
         template=None,
+        operation=None,
         scratch_dir=tmp_path / "scratch",
         prev_state=PipelineState(),
         charge=0,
@@ -54,7 +60,7 @@ def test_provider_records_are_durable_before_failed_worker_copyback(tmp_path, en
         "step_label": "quantum",
         "ntasks": 1,
         "cpus_per_task": 2,
-        "template_path": header,
+        "slurm_header": read_header(header),
         "script_path": script,
         "output_dir": output,
         "scratch_dir": ctx.scratch_dir,

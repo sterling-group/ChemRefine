@@ -58,7 +58,7 @@ REPO = Path(__file__).resolve().parent.parent
 #: so a timeout on the *named test file* counts as caught: that file did not complete,
 #: which is a red build. The whole-suite fallback is a different case — it runs only after
 #: the named file stayed green, and its timeout is as likely the suite outgrowing this
-#: budget on a slow runner as a hang. Reported as caught, that was a false green from the
+#: budget on a slow runner as a hang. Reported as caught, it would be a false green from the
 #: one gate whose job is to refuse them; it is reported as *inconclusive* instead, and
 #: fails the gate (see :class:`Verdict`).
 TIMEOUT_SECONDS = 300
@@ -136,17 +136,83 @@ _BUNDLED: tuple[Mutation, ...] = (
         "retry-best-frame's inversion, on the resolution side",
     ),
     Mutation(
+        id="nms-requires-frequencies",
+        path="src/chemrefine/nms.py",
+        old="    if not engine.nms_input_info(ctx).computes_frequencies:",
+        new="    if False:",
+        tests="tests/test_step.py",
+        breaks="an `nms: true` step whose input computes no frequencies runs to the end, and "
+        "every structure it paid for is ledgered unresolved",
+    ),
+    Mutation(
+        id="nms-record-before-promote",
+        path="src/chemrefine/nms.py",
+        old=(
+            "    _write_resolution(attempt_dir, source_id, criterion_key)\n"
+            "    attempts.seal(ctx.step_dir / parent_id, attempt_dir)\n"
+            "    attempts.promote(attempt_dir, step=step, source_id=source_id, "
+            "target_id=parent_id)\n"
+        ),
+        new=(
+            "    attempts.seal(ctx.step_dir / parent_id, attempt_dir)\n"
+            "    attempts.promote(attempt_dir, step=step, source_id=source_id, "
+            "target_id=parent_id)\n"
+            "    _write_resolution(attempt_dir, source_id, criterion_key)\n"
+        ),
+        tests="tests/test_recovery.py",
+        breaks="an install stopped once the winner's output is at the canonical path leaves "
+        "it unnamed, and the next resume caches the promoted child as an untouched round-1 "
+        "result for good",
+    ),
+    Mutation(
+        id="nms-record-worn-only-over-its-output",
+        path="src/chemrefine/nms.py",
+        old="    return child == canonical\n",
+        new="    return True\n",
+        tests="tests/test_nms.py",
+        breaks="the record an install writes before its promote is worn by whatever reaches "
+        "the canonical path instead — round 1 run again there after a stop is cached as "
+        "resolved from a child whose calculation never arrived",
+    ),
+    Mutation(
+        id="nms-winner-credited-only-over-its-output",
+        path="src/chemrefine/nms.py",
+        old="            if not _is_promoted(engine, ctx, s.id, attempt, winner_source):",
+        new="            if False:",
+        tests="tests/test_nms.py",
+        breaks="a rebuild caches a child's energies and frequencies under its parent's id "
+        "while the canonical output is round 1's — a saddle reported as the minimum a child "
+        "reached, and a mode drawn from one calculation beside frequencies from another",
+    ),
+    Mutation(
+        id="nms-record-worn-only-under-its-criterion",
+        path="src/chemrefine/nms.py",
+        old="    if resolved_under != criterion_key:",
+        new="    if False:",
+        tests="tests/test_nms.py",
+        breaks="a structure that passes through under an edited criterion is cached as "
+        "resolved from the child another criterion chose — a winner this configuration "
+        "never judged, named as its own",
+    ),
+    Mutation(
         id="resubmit-skips-unconverged",
         path="src/chemrefine/lifecycle.py",
-        old=(
-            "    unusable = {f.sid for f in failures if f.kind is not FailureKind.NOT_CONVERGED}"
-            " | condemned"
-        ),
-        new="    unusable = {f.sid for f in failures} | condemned",
+        old="_NOT_RESUBMITTED = frozenset({FailureKind.NOT_CONVERGED, FailureKind.UNREADABLE})",
+        new="_NOT_RESUBMITTED = frozenset({FailureKind.UNREADABLE})",
         tests="tests/test_recovery.py",
         breaks="every resume re-runs each unconverged structure twice — once from the seed, "
         "discarding the geometry it had reached, and once more from best — so a structure "
         "that needs one more step costs two jobs per resume and converges a resume late",
+    ),
+    Mutation(
+        id="resubmit-skips-unreadable",
+        path="src/chemrefine/lifecycle.py",
+        old="_NOT_RESUBMITTED = frozenset({FailureKind.NOT_CONVERGED, FailureKind.UNREADABLE})",
+        new="_NOT_RESUBMITTED = frozenset({FailureKind.NOT_CONVERGED})",
+        tests="tests/test_lifecycle.py",
+        breaks="a resume archives every finished output it may not read and runs its job "
+        "again, so a colleague's step is computed a second time by whoever resumes it "
+        "without read access, where restoring the access would have read it",
     ),
     Mutation(
         id="convert-direction",
@@ -222,8 +288,9 @@ _BUNDLED: tuple[Mutation, ...] = (
     Mutation(
         id="random-skips-trivial-modes",
         path="src/chemrefine/nms.py",
-        old="        candidates = list(range(_TRIVIAL_MODES, n_modes))",
-        new="        candidates = list(range(n_modes))",
+        old="    for idx in _selected_modes(imag_freqs, struct.frequencies or {}, opts, rng):",
+        new="    for idx in _selected_modes(imag_freqs, dict.fromkeys(range(n_modes), 0.0), "
+        "opts, rng):",
         tests="tests/test_nms.py",
         breaks="`random` sampling spends jobs displacing along translations and rotations — "
         "the same molecule moved, re-computed, and reported as an exploration",
@@ -276,6 +343,36 @@ _BUNDLED: tuple[Mutation, ...] = (
         "so only a positions assertion can see it",
     ),
     Mutation(
+        id="energy-pairs-with-its-geometry",
+        path="src/chemrefine/engines/orca/output/coordinator.py",
+        old="coords = geometry.parse_coordinates_from_text(evaluation)",
+        new="coords = geometry.parse_coordinates_from_text(text)",
+        tests="tests/test_engines_orca_output.py",
+        breaks="an optimisation killed mid-cycle stores one cycle's energy on the next "
+        "cycle's geometry, and `on_failure: best` carries that pair downstream — an "
+        "energy for coordinates it was never computed at",
+    ),
+    Mutation(
+        id="extopt-cycle-energy",
+        path="src/chemrefine/engines/orca/output/coordinator.py",
+        old="    if relaxed is None or (\n",
+        new="    if True or (\n",
+        tests="tests/test_engines_orca_output.py",
+        breaks="an ExtOpt optimisation that stops at its cycle limit is read at the geometry "
+        "it was submitted with, so its unconverged retry resubmits the identical job and "
+        "`on_failure: best` carries the unoptimised input downstream",
+    ),
+    Mutation(
+        id="hessian-of-its-own-geometry",
+        path="src/chemrefine/engines/orca/output/coordinator.py",
+        old="_parse_frequency_block(evaluation, n_atoms=len(symbols))",
+        new="_parse_frequency_block(text, n_atoms=len(symbols))",
+        tests="tests/test_engines_orca_output.py",
+        breaks="a TS search's initial Hessian is reported as its optimised structure's, so "
+        "the imaginary modes a `ts` step verifies and displaces along were computed at "
+        "another geometry",
+    ),
+    Mutation(
         id="retry-best-frame",
         path="src/chemrefine/lifecycle.py",
         old="best = min(bad, key=lambda s: (s.energy_hartree is None, s.energy_hartree or 0.0))",
@@ -321,6 +418,145 @@ _BUNDLED: tuple[Mutation, ...] = (
         "`12345_0`, never the bare parent id — so its outputs are parsed while it writes",
     ),
     Mutation(
+        id="lease-batch-on-record-before-its-first-job",
+        path="src/chemrefine/engines/_execution.py",
+        old="batch = slurm.lease_batch(ctx.step_dir) if pending and not plan.local else None",
+        new="batch = None",
+        tests="tests/test_execution.py",
+        breaks="a batch asks the scheduler for jobs under no recorded name, so one whose id "
+        "never reaches the ledger — the driver killed or sbatch failing once the scheduler "
+        "has the job — is invisible to the next run's fence, which resubmits the structures "
+        "it is still writing",
+    ),
+    Mutation(
+        id="fence-asks-every-accounts-queue",
+        path="src/chemrefine/pipeline.py",
+        old="queue = slurm.poll_jobs(tuple(scheduled), every_account=True)",
+        new="queue = slurm.poll_jobs(tuple(scheduled))",
+        tests="tests/test_pipeline.py",
+        breaks="a resume by a second account asks for its own jobs alone, reads every job "
+        "the first account's driver recorded as drained, sweeps the ledgers and resubmits "
+        "beside them",
+    ),
+    Mutation(
+        id="lock-reentry-is-decided-in-the-process",
+        path="src/chemrefine/pipeline.py",
+        old=(
+            "        if mine is not None and mine.pid == os.getpid() and "
+            "_lock_holder(lock) == mine:\n"
+        ),
+        new=(
+            "        mine = _lock_holder(lock)\n"
+            "        if mine is not None and mine[:2] == (socket.gethostname(), os.getpid()):\n"
+        ),
+        tests="tests/test_pipeline.py",
+        breaks="a driver whose pid is the same number as the holder's in another container "
+        "on the host reads the holder's lock as its own, taken further out, and both "
+        "drive one tree",
+    ),
+    Mutation(
+        id="another-namespaces-pid-is-not-probed",
+        path="src/chemrefine/pipeline.py",
+        old="    if pid <= 0 or _elsewhere(namespace):\n",
+        new="    if pid <= 0:\n",
+        tests="tests/test_pipeline.py",
+        breaks="a live driver or job inside a container is probed from outside by a pid "
+        "that names no process there, read as dead, and its lock is reclaimed and its "
+        "lease swept while it still writes into the tree",
+    ),
+    Mutation(
+        id="lease-batch-jobs-found-by-tag",
+        path="src/chemrefine/slurm/dispatch.py",
+        old="mine = {row[0] for row in queued if row[-1].endswith(_name_tail(jid))}",
+        new="mine = {row[0] for row in queued if row[-1] == _name_tail(jid)}",
+        tests="tests/test_slurm.py",
+        breaks="no queued job is ever found under a batch's tag, so the fence passes beside "
+        "every job the ledger names by tag alone and the run resubmits beside it",
+    ),
+    Mutation(
+        id="sbatch-paths-are-not-patterns",
+        path="src/chemrefine/slurm/script.py",
+        old='    return str(path).replace("%", "%%")',
+        new="    return str(path)",
+        tests="tests/test_slurm.py",
+        breaks="a run directory named with a % that sbatch reads as a filename pattern "
+        "(run_%j, 5%NaCl, mix_50%25) has every job's runlog and stderr written under "
+        "another name, in a directory the scheduler makes, and the step finds no account "
+        "of its jobs",
+    ),
+    Mutation(
+        id="sbatch-is-told-the-logs-on-its-command-line",
+        path="src/chemrefine/slurm/dispatch.py",
+        old='    return [f"--output={output}", f"--error={error}"]',
+        new="    return []",
+        tests="tests/test_slurm.py",
+        breaks="an SBATCH_OUTPUT or SBATCH_ERROR exported in the driver's shell outranks the "
+        "script's own directives, so every job's runlog and stderr are written where the "
+        "environment says and a job that finished is taken for one that did not",
+    ),
+    Mutation(
+        id="mem-per-gpu-header-stands-alone",
+        path="src/chemrefine/slurm/script.py",
+        old="    if per_gpu is not None:\n        logger.warning(",
+        new="    if False:\n        logger.warning(",
+        tests="tests/test_slurm.py",
+        breaks="a GPU header that grants --mem-per-gpu gets a derived --mem-per-cpu appended "
+        "beside it for an input that declares its memory — a pair sbatch refuses as "
+        "mutually exclusive, so the step cannot submit one job",
+    ),
+    Mutation(
+        id="tree-write-names-the-refusal",
+        path="src/chemrefine/io.py",
+        old='        raise refusal(f"cannot write {path}: {reason}") from e\n',
+        new="        raise\n",
+        tests="tests/test_io.py",
+        breaks="a full disk, a spent quota or a read-only mount under a run ends it in a "
+        "traceback with exit 1, the code a halted step exits with, so a wrapper that resumes "
+        "on 1 resubmits into the same disk, and the GUI and an agent get a crash where they "
+        "would show a refusal naming the file",
+    ),
+    Mutation(
+        id="absent-only-on-no-such-file",
+        path="src/chemrefine/io.py",
+        old="    except OSError:\n        return False\n    return False\n",
+        new="    except OSError:\n        return True\n    return False\n",
+        tests="tests/test_io.py",
+        breaks="an output under a directory the run cannot search is ledgered as never "
+        "written, so a resume takes the finished job for one that left nothing and runs it "
+        "again",
+    ),
+    Mutation(
+        id="unlistable-directory-is-not-empty",
+        path="src/chemrefine/io.py",
+        old='        raise CacheError(f"cannot read {directory}: {e.strerror or e}") from e\n',
+        new="        return []\n",
+        tests="tests/test_io.py",
+        breaks="a structure directory that cannot be listed reads as one with no attempts, "
+        "so a promoted NMS winner is cached as an untouched round 1 and the next attempt is "
+        "numbered over the first",
+    ),
+    Mutation(
+        id="cleanup-keeps-the-exception-in-flight",
+        path="src/chemrefine/io.py",
+        old="        if in_flight is None:\n",
+        new="        if True:\n",
+        tests="tests/test_io.py",
+        breaks="a lock or lease release the output tree refuses while a run unwinds takes the "
+        "place of what stopped it, so a SIGTERM's 143 leaves as exit 11 and a batch's own "
+        "error as the release's",
+    ),
+    Mutation(
+        id="build-structures-takes-back-a-partial-seed-set",
+        path="src/chemrefine/agent_tools.py",
+        old="        for done in written:\n            with io.cleanup():\n"
+        "                io.remove_user_file(done)\n        raise\n",
+        new="        raise\n",
+        tests="tests/test_agent_tools_chemistry.py",
+        breaks="a seed set a full disk or a molecule that will not embed cuts short stays in "
+        "the directory, and a run whose `input:` is that directory computes on the molecules "
+        "that landed — fewer than were asked for, with nothing saying so",
+    ),
+    Mutation(
         id="cache-only-may-submit",
         path="src/chemrefine/step.py",
         old="case StepMode.CACHE_ONLY | StepMode.REBUILD:\n                return False",
@@ -330,6 +566,33 @@ _BUNDLED: tuple[Mutation, ...] = (
         "pointed at, archiving the very outputs they were asked to read",
     ),
     Mutation(
+        id="cache-only-may-halt",
+        path="src/chemrefine/step.py",
+        old=(
+            "            case StepMode.CACHE_ONLY:\n                return False\n"
+            "            case StepMode.EXECUTE | StepMode.RESUME | StepMode.REBUILD:\n"
+            "                return True"
+        ),
+        new=(
+            "            case StepMode.CACHE_ONLY:\n                return True\n"
+            "            case StepMode.EXECUTE | StepMode.RESUME | StepMode.REBUILD:\n"
+            "                return True"
+        ),
+        tests="tests/test_step.py",
+        breaks="`rerun-errors N` and `rebuild-cache N` stop at an earlier `stop` step's "
+        "pending failures and never reach step N — the scoped actions become unusable "
+        "on exactly the trees they exist for",
+    ),
+    Mutation(
+        id="mode-index-negative",
+        path="src/chemrefine/agent_tools.py",
+        old="    if not 0 <= mode_index < n_modes:\n",
+        new="    if mode_index >= n_modes:\n",
+        tests="tests/test_agent_tools_chemistry.py",
+        breaks="`mode_index=-1` describes and animates the last mode instead of refusing, "
+        "so a transition-state check reads a mode nobody asked for",
+    ),
+    Mutation(
         id="resume-row-adoption",
         path="src/chemrefine/step.py",
         old="if sid not in provenance.rows or provenance.rows[sid][0] != current[sid][0]",
@@ -337,6 +600,34 @@ _BUNDLED: tuple[Mutation, ...] = (
         tests="tests/test_step.py",
         breaks="resume adopts every row on disk whatever its provenance says, so a changed "
         "parent's stale output is served as current and the changed row never computes",
+    ),
+    Mutation(
+        id="resume-artifact-adoption",
+        path="src/chemrefine/step.py",
+        old="    if provenance.fingerprint != key.fingerprint:\n        return None\n",
+        new="    if False:\n        return None\n",
+        tests="tests/test_step_artifact.py",
+        breaks="resume adopts whatever trained model is on disk under any configuration, so "
+        "a retuned training is never run and later steps compute with the previous model",
+    ),
+    Mutation(
+        id="artifact-finished-by-its-jobs-verdict",
+        path="src/chemrefine/step.py",
+        old="        elif footer.exit_code != 0:\n",
+        new="        elif False:\n",
+        tests="tests/test_step_artifact.py",
+        breaks="a training job that was stopped or died is cached as a trained model whenever "
+        "it left a checkpoint at the product's path, and every later step computes with it",
+    ),
+    Mutation(
+        id="resume-prepares-only-what-it-recomputes",
+        path="src/chemrefine/step.py",
+        old="        adopted=(job for job in manifest.files if job[2] in adopted),\n",
+        new="        adopted=(),\n",
+        tests="tests/test_step.py",
+        breaks="resume prepares the rows it adopts again: a tree adopted under file names of "
+        "its own is archived and recomputed, and a resolved structure's directory pairs the "
+        "winning child's output with round 1's input and starting geometry",
     ),
     Mutation(
         id="rebuild-cache-provenance",
@@ -480,15 +771,133 @@ _BUNDLED: tuple[Mutation, ...] = (
     Mutation(
         id="best-backfill-is-a-geometry",
         path="src/chemrefine/lifecycle.py",
-        old="    return replace(\n        submitted,\n        energy_hartree=None,",
-        new=(
-            "    return submitted\n    return replace(\n        submitted,\n"
-            "        energy_hartree=None,"
+        old=(
+            "    return Structure(id=submitted.id, atoms=submitted.atoms, "
+            "parent_id=submitted.parent_id)"
         ),
+        new="    return submitted",
         tests="tests/test_step.py",
         breaks="an `on_failure: best` backfill carries the previous step's energy into this "
         "step's filter and steps.csv — ranked and reported on a number this step never "
         "computed",
+    ),
+    Mutation(
+        id="finalize-orders-what-it-stores",
+        path="src/chemrefine/lifecycle.py",
+        old=(
+            "    kept = apply_failure_policy(successes, failures, ctx, step_cfg)\n"
+            "    results = StepResults(structures=_in_parent_order(kept, ctx.prev_state))\n"
+        ),
+        new=(
+            "    kept = apply_failure_policy(\n"
+            "        _in_parent_order(successes, ctx.prev_state), failures, ctx, step_cfg\n"
+            "    )\n"
+            "    results = StepResults(structures=kept)\n"
+        ),
+        tests="tests/test_lifecycle.py",
+        breaks="`on_failure: best` stores its backfills after the survivors, in whatever "
+        "order the recovery path failed them — a resume and a rebuild-cache of one step "
+        "re-key every step after it, and an mlip-train step retrains on a new split",
+    ),
+    Mutation(
+        id="ledger-settles-after-the-cache",
+        path="src/chemrefine/lifecycle.py",
+        old=(
+            "    cache.save(\n"
+            "        step_cfg=step_cfg,\n"
+            "        key=key,\n"
+            "        results=results,\n"
+            "        step_dir=ctx.step_dir,\n"
+            "        chemrefine_version=__version__,\n"
+            "    )\n"
+            "    if not records:\n"
+            "        cache.clear_failed_jobs(ctx.step_dir)\n"
+            "    elif ledgered != records:\n"
+            "        cache.save_failure_records(ctx.step_dir, records)\n"
+        ),
+        new=(
+            "    if not records:\n"
+            "        cache.clear_failed_jobs(ctx.step_dir)\n"
+            "    elif ledgered != records:\n"
+            "        cache.save_failure_records(ctx.step_dir, records)\n"
+            "    cache.save(\n"
+            "        step_cfg=step_cfg,\n"
+            "        key=key,\n"
+            "        results=results,\n"
+            "        step_dir=ctx.step_dir,\n"
+            "        chemrefine_version=__version__,\n"
+            "    )\n"
+        ),
+        tests="tests/test_recovery.py",
+        breaks="a resume stopped at its cache write has already taken what it repaired off "
+        "the ledger — the earlier cache still matches its key, so the next resume serves it "
+        "whole and the repaired structure is gone from every later step, with nothing halted",
+    ),
+    Mutation(
+        id="failures-ledgered-before-the-cache",
+        path="src/chemrefine/lifecycle.py",
+        old="            cache.save_failure_records(ctx.step_dir, ledgered)\n",
+        new="            ledgered = None\n",
+        tests="tests/test_recovery.py",
+        breaks="a step's failures reach the ledger only after its cache — killed between the "
+        "two, the cache holds the successes under a key that matches, so the next resume is "
+        "a clean hit and the failed structures are never run again",
+    ),
+    Mutation(
+        id="ledger-added-to-before-the-cache",
+        path="src/chemrefine/lifecycle.py",
+        old=(
+            "            ledgered = [*(r for r in earlier if r.structure_id not in failed), "
+            "*records]\n"
+        ),
+        new="            ledgered = list(records)\n",
+        tests="tests/test_lifecycle.py",
+        breaks="a run that repairs one structure and fails another drops the repaired one "
+        "from the ledger before its cache is saved — stopped there, the earlier cache still "
+        "matches its key and the structure is on neither document: an NMS re-attempt, which "
+        "reads only what the ledger names, and every skip or best step serve the cache "
+        "without it",
+    ),
+    Mutation(
+        id="unreadable-ledger-does-not-stop-a-step",
+        path="src/chemrefine/lifecycle.py",
+        old="        except CacheError:\n            pass  # not a ledger this can add to",
+        new="        except KeyError:\n            pass  # not a ledger this can add to",
+        tests="tests/test_lifecycle.py",
+        breaks="a step that ends with a failure beside a ledger this version cannot read — a "
+        "v1.3.1 tree's, a corrupt one — stops on that ledger after its jobs have run, and "
+        "`rebuild-cache`, the documented repair for both, stops the same way",
+    ),
+    Mutation(
+        id="exit-status-answers-for-no-verdict",
+        path="src/chemrefine/lifecycle.py",
+        old='    elif footer.exit_code == 0:\n        return parsed, ""\n',
+        new='    elif True:\n        return parsed, ""\n',
+        tests="tests/test_lifecycle.py",
+        breaks="a program that died after printing an energy and a geometry is cached as a "
+        "success wherever its engine reads no verdict off the output — ranked and handed to "
+        "the next step, with no ledger entry and exit 0",
+    ),
+    Mutation(
+        id="a-run-cut-short-is-no-success",
+        path="src/chemrefine/lifecycle.py",
+        old='        if not job_log.cut_short(runlog):\n            return parsed, ""\n',
+        new='        if True:\n            return parsed, ""\n',
+        tests="tests/test_lifecycle.py",
+        breaks="a job stopped and cut down before its handler finished — an interrupt past "
+        "the kill grace, a walltime, a node that went down — leaves an output written up to "
+        "the moment it died, and a resume adopts it as a success wherever its engine reads "
+        "no verdict",
+    ),
+    Mutation(
+        id="exit-status-leaves-an-engines-fault-alone",
+        path="src/chemrefine/lifecycle.py",
+        old="        return s.terminated_normally is None and succeeded(s)\n",
+        new="        return s.terminated_normally is None\n",
+        tests="tests/test_lifecycle.py",
+        breaks="an unconverged structure whose script also exited non-zero is filed as not "
+        "terminated — the next resume resubmits it from its original input, where the "
+        "convergence retry would have restarted it from the geometry it reached",
     ),
     Mutation(
         id="orca-scan-block-bound",
@@ -499,6 +908,85 @@ _BUNDLED: tuple[Mutation, ...] = (
         breaks="an `Opt Freq` template naming `scan` anywhere after its `%geom` block is read "
         "by the scan parser — the step keeps its energies and silently loses its frequency "
         "table and every imaginary mode",
+    ),
+    Mutation(
+        id="legacy-spellings-clash-refused",
+        path="src/chemrefine/config_legacy.py",
+        old="    if target[key] != value:\n",
+        new="    if False:\n",
+        tests="tests/test_config.py",
+        breaks="a half-migrated config that sets a v1 key and its current spelling to different "
+        "values runs the value already in place — the current key's where the file sets one, "
+        "else the first legacy spelling's — with nothing said",
+    ),
+    Mutation(
+        id="legacy-unit-read-only-with-energy",
+        path="src/chemrefine/config_legacy.py",
+        old='        if key == "unit" and "energy" in sample:\n',
+        new='        if key == "unit":\n',
+        tests="tests/test_config.py",
+        breaks="a hand-migrated `window_kcalmol: 0.005, unit: hartree` loses its unit, reported "
+        "as read by a conversion that never ran, and filters with a window 627 times narrower "
+        "than its author meant",
+    ),
+    Mutation(
+        id="anchored-paths-judged-by-the-model",
+        path="src/chemrefine/config.py",
+        old="    return type(cfg).model_validate(cfg.model_copy(update=updates)) "
+        "if updates else cfg\n",
+        new="    return cfg.model_copy(update=updates) if updates else cfg\n",
+        tests="tests/test_config.py",
+        breaks="a config in a directory named `$(…)` passes `load_config` and `validate` and is "
+        "refused only when its first job script is built, and a `scratch_dir` naming the "
+        "directory `output_dir` anchors to loads until a budget override refuses it in the "
+        "budget's name",
+    ),
+    Mutation(
+        id="cores-left-out-of-the-key",
+        path="src/chemrefine/engines/_options.py",
+        old="    cores: Annotated[int, UNKEYED] = Field(1, ge=1)\n",
+        new="    cores: int = Field(1, ge=1)\n",
+        tests="tests/test_step.py",
+        breaks="raising a step's core count to finish faster recomputes every row it already "
+        "finished on `resume`, and `rebuild-cache` refuses the tree as another configuration's",
+    ),
+    Mutation(
+        id="step-dir-refused-at-run-start",
+        path="src/chemrefine/step.py",
+        old="        check_step_dir(engine, ctx)\n",
+        new="        # check_step_dir(engine, ctx)\n",
+        tests="tests/test_pipeline.py",
+        breaks="a step whose engine cannot express a path with whitespace is refused only when "
+        "it writes its first input, after every step ahead of it has run and been paid for",
+    ),
+    Mutation(
+        id="no-validation-set-refused-at-run-start",
+        path="src/chemrefine/engines/mlip/train/engine.py",
+        old="            trainer_for(opts.task_name)()"
+        ".require_validation(opts.valid_fraction > 0)\n",
+        new="            pass\n",
+        tests="tests/test_engines_mlip_train_engine.py",
+        breaks="a training step whose library needs a validation set is refused for "
+        "`valid_fraction: 0` only when it writes its dataset, after the labelling steps ahead "
+        "of it have run and been paid for",
+    ),
+    Mutation(
+        id="start-run-hands-on-the-resolved-config",
+        path="src/chemrefine/agent_tools.py",
+        old="    argv.append(str(path))\n",
+        new="    argv.append(config_path)\n",
+        tests="tests/test_agent_tools.py",
+        breaks="a run started on `~/proj/input.yaml` hands the child that text, which no shell "
+        "expands, so it exits 2 into a log nobody watches after a pid was already returned",
+    ),
+    Mutation(
+        id="cache-sha1-asked-for-a-fingerprint",
+        path="src/chemrefine/cache.py",
+        old="    return hashlib.sha1(usedforsecurity=False)\n",
+        new="    return hashlib.sha1()\n",
+        tests="tests/test_cache.py",
+        breaks="on a host whose crypto policy allows SHA-1 only as a fingerprint, every step "
+        "whose options name a file dies in a traceback while its key is derived",
     ),
 )
 
@@ -526,8 +1014,8 @@ MUTATIONS: tuple[Mutation, ...] = (*_BUNDLED, *engine_mutations(REPO))
 #: are living documentation and several tests resolve their templates; ``README.md`` and
 #: ``docs`` because ``test_docs_examples`` validates every full config their prose shows.
 #: The last four are ``test_docs_urls``'s: it reads the canonical ``site_url``/``repo_url``
-#: out of ``mkdocs.yml`` at *import* time — so that one's absence was a collection error
-#: rather than a failing test, and the whole gate refused to run — and it resolves every
+#: out of ``mkdocs.yml`` at *import* time — so its absence would be a collection error
+#: rather than a failing test, and the whole gate would refuse to run — and it resolves every
 #: self-referential ``blob/main/…`` URL against the tree, which is what names the three
 #: top-level files the prose links to.
 #: An incomplete copy fails on its own, which :func:`_assert_baseline_is_green` catches
@@ -607,9 +1095,9 @@ def stale_anchors(root: Path, mutations: Sequence[Mutation]) -> list[str]:
     """One report line per mutation whose ``old`` is not unique, or whose ``tests`` is gone.
 
     Every anchor is checked before any is applied, and every stale one is reported
-    together. Failing on the first made a single moved line hide the state of the whole
-    gate: the run stopped there, the mutations after it never executed, and the exit code
-    said "gate failed" without saying that most of it had not run.
+    together. Failing on the first would let a single moved line hide the state of the
+    whole gate: the run would stop there, the mutations after it would never execute, and
+    the exit code would say "gate failed" without saying that most of it had not run.
 
     Checked against the repository rather than the scratch copy, so a stale anchor costs
     milliseconds instead of a tree copy plus a baseline suite. Public because
@@ -621,7 +1109,7 @@ def stale_anchors(root: Path, mutations: Sequence[Mutation]) -> list[str]:
         source = root / mutation.path
         if not source.is_file():
             # The same report line the tests half gets: a `git mv` of a mutated source
-            # file otherwise raised FileNotFoundError out of main() — the one moved file
+            # file would otherwise raise FileNotFoundError out of main() — the one moved file
             # hiding the state of the whole gate, which is the failure this function's
             # aggregate report exists to prevent.
             problems.append(
@@ -646,9 +1134,9 @@ def stale_anchors(root: Path, mutations: Sequence[Mutation]) -> list[str]:
 def _prepended_path(environ: Mapping[str, str], first: Path) -> str:
     """``PYTHONPATH`` with *first* ahead of whatever the caller already had on it.
 
-    Replacing the variable outright dropped a developer's own entries — on a login node
-    whose dependencies arrive through ``PYTHONPATH`` the baseline then failed to import
-    them, and the gate reported its copy "not green" with a message pointing at the copy.
+    Replacing the variable outright would drop a developer's own entries — on a login node
+    whose dependencies arrive through ``PYTHONPATH`` the baseline would fail to import
+    them, and the gate would report its copy "not green" with a message pointing at the copy.
     """
     existing = environ.get("PYTHONPATH", "")
     return os.pathsep.join([str(first), existing]) if existing else str(first)
@@ -725,7 +1213,7 @@ def _run_suite(work: Path, env: dict[str, str], target: str | None = None) -> Ve
     if completed.returncode == 5:
         # pytest's "no tests collected": the named file was emptied, or everything in it
         # is deselected by the default addopts. Nothing ran, so nothing was caught — and
-        # "non-zero means red" reported it caught, the false green this gate exists to
+        # "non-zero means red" would report it caught, the false green this gate exists to
         # refuse. `stale_anchors` cannot see it: `is_file()` is true of a 0-byte file.
         # A named file that ran nothing is simply not a catch, and `main` then asks the
         # whole suite, which is where the verdict really comes from; the whole suite

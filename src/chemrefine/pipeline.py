@@ -18,6 +18,7 @@ orchestrator never imports a concrete engine directly.
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import logging
 import os
@@ -29,15 +30,15 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from types import FrameType
-from typing import NoReturn
+from typing import NamedTuple, NoReturn
 
 import numpy as np
 from ase import Atoms
 
-from chemrefine import filtering, io, slurm
+from chemrefine import filtering, ids, io, slurm
 from chemrefine.config import Config, StepConfig
 from chemrefine.engines import preflight_backends, preflight_steps
-from chemrefine.errors import ConfigError, NoUsableCacheError, RunLockError
+from chemrefine.errors import ConfigError, NoUsableCacheError, OutputTreeError, RunLockError
 from chemrefine.quantities import DEFAULT_TEMPERATURE_K
 from chemrefine.state import PipelineState, Structure
 
@@ -50,6 +51,7 @@ from chemrefine.step import (
     RunPlan,
     StepOutcome,
     halt_if_pending,
+    preflight_batches,
     rebuild_cache_step,
     run_step,
 )
@@ -88,10 +90,10 @@ def bootstrap(config: Config) -> PipelineState:
     """
     path = config.input
     if path is None:
-        default = config.template_dir / "step1.xyz"
-        if not default.is_file():
-            raise ConfigError(f"no 'input' declared and default {default} does not exist")
-        path = default
+        path = config.default_input()
+        # A default the filesystem will not answer for is `_seed`'s to refuse, with its reason.
+        if io.unreachable(path) is None and not io.file_there(path):
+            raise ConfigError(f"no 'input' declared and default {path} does not exist")
     try:
         state = _seed(path, config.output_dir / "_seed")
     except (OSError, ValueError, IndexError, KeyError) as e:
@@ -102,8 +104,16 @@ def bootstrap(config: Config) -> PipelineState:
 
 
 def _seed(path: Path, smiles_out_dir: Path) -> PipelineState:
-    """Dispatch on what ``path`` is — a directory, a SMILES CSV or an XYZ file."""
-    if path.is_dir():
+    """Dispatch on what ``path`` is — a directory, a SMILES CSV or an XYZ file.
+
+    A path the filesystem will not answer for — one under a directory this account cannot
+    search — is refused first, with the system's reason: it cannot be told a directory from
+    a file, and dispatched on its name alone a seed directory would be refused as an
+    unsupported format.
+    """
+    if (why := io.unreachable(path)) is not None:
+        raise ConfigError(f"cannot seed from {path}: {why}")
+    if io.dir_there(path):
         return _seed_from_directory(path)
     if path.suffix.lower() == ".csv":
         return _seed_from_smiles_csv(path, smiles_out_dir)
@@ -186,8 +196,35 @@ RUN_LOCK_NAME = ".chemrefine.lock"
 """The advisory lock file :func:`run_lock` holds at the root of ``output_dir``."""
 
 
-def _lock_holder(lock: Path) -> tuple[str, int, str] | None:
-    """The ``(host, pid, started)`` recorded in ``lock``, or ``None`` if unreadable.
+class _Holder(NamedTuple):
+    """Who a run lock names, as :func:`run_lock` writes it and :func:`_lock_holder` reads it."""
+
+    host: str
+    pid: int
+    started: str
+    namespace: str | None = None
+    """The PID namespace ``pid`` was read in (:func:`chemrefine.slurm.pid_namespace`);
+    ``None`` where the kernel names none, and for a lock written before it was recorded."""
+
+    def record(self) -> dict[str, object]:
+        """The lock file's document. The namespace is written only where there is one, so a
+        host that names none writes the record it always wrote."""
+        document: dict[str, object] = {"pid": self.pid, "host": self.host, "started": self.started}
+        return document if self.namespace is None else document | {"pidns": self.namespace}
+
+    def named(self) -> str:
+        """The holder as a refusal names it, saying so when its pid cannot be probed from here."""
+        who = f"pid {self.pid} on {self.host}, started {self.started}"
+        if self.host == socket.gethostname() and _elsewhere(self.namespace):
+            who += (
+                ", in another PID namespace (a container on this host), where its pid cannot "
+                "be probed from here"
+            )
+        return who
+
+
+def _lock_holder(lock: Path) -> _Holder | None:
+    """The holder recorded in ``lock``, or ``None`` if unreadable.
 
     ``None`` covers both a lock vacated between the failed claim and this read, and one
     damaged from outside — a partial copy, a truncating editor. This program never creates
@@ -197,23 +234,51 @@ def _lock_holder(lock: Path) -> tuple[str, int, str] | None:
     """
     try:
         record = json.loads(lock.read_text(encoding="utf-8"))
-        return str(record["host"]), int(record["pid"]), str(record["started"])
-    except (OSError, ValueError, KeyError, TypeError):
+        namespace = record.get("pidns")
+        if type(record["pid"]) is not int or not isinstance(namespace, (str, type(None))):
+            return None
+        return _Holder(str(record["host"]), record["pid"], str(record["started"]), namespace)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
 
-def _pid_alive(pid: int) -> bool:
-    """Whether ``pid`` names a live process on *this* host.
+def _elsewhere(namespace: str | None) -> bool:
+    """Whether a recorded PID namespace is one this process does not run in.
+
+    A record that names none — a host whose kernel exposes none, a record written before
+    they were kept — is taken to be this one's, which is how every such record was read.
+    """
+    return namespace is not None and namespace != slurm.pid_namespace()
+
+
+def _pid_alive(pid: int, namespace: str | None = None) -> bool | None:
+    """Whether ``pid`` names a live process on *this* host; ``None`` where that cannot be asked.
 
     ``PermissionError`` means the process exists and belongs to someone else — alive.
     Only :class:`ProcessLookupError` proves it gone.
+
+    ``None`` is a number the kernel cannot be asked about as one process's: one not above
+    zero, which ``os.kill`` reads as a process group or as every process, and one past its
+    pid type (``OverflowError``). This program records neither, so such a record is
+    damaged from outside, and it proves nothing about the driver or job that wrote it.
+    Three answers rather than two, so no caller takes "cannot be asked" for "gone": a
+    holder is reclaimed, and a lease swept, on ``False`` alone.
+
+    ``None`` too for a pid recorded in another PID ``namespace`` (:func:`_elsewhere`) — a
+    driver or a job inside a container on this host. The number names another process
+    here, or none: asked all the same, a live holder whose pid does not exist outside its
+    container would read as dead and be reclaimed from under it.
     """
+    if pid <= 0 or _elsewhere(namespace):
+        return None
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
         return True
+    except OverflowError:
+        return None
     return True
 
 
@@ -226,10 +291,10 @@ class LockStatus:
     unreadable (every holder field then ``None``: the claim path refuses that file too,
     so held is the answer the two readers must share). ``alive`` is three-valued —
     ``True`` / ``False`` only for a same-host holder, ``None`` when the holder is on
-    another host and liveness cannot be probed from here (still ``held``: the reclaim
-    machinery, not a status read, is the only thing entitled to call a foreign lock
-    stale). Reporting only — claiming the lock remains :func:`run_lock`'s job, with
-    its atomic-rename reclaim dance.
+    another host, or its record names a number no process can have, and liveness cannot
+    be probed from here (still ``held``: the reclaim machinery, not a status read, is the
+    only thing entitled to call a foreign lock stale). Reporting only — claiming the lock
+    remains :func:`run_lock`'s job, with its atomic-rename reclaim dance.
     """
 
     held: bool
@@ -251,70 +316,84 @@ def lock_status(output_dir: Path) -> LockStatus:
     holder field ``None`` — the same side of "held" :func:`run_lock` puts it on. That
     file was damaged from outside (a partial copy, a truncating editor — this program
     never creates the lock without its record), and the claim path refuses it until
-    someone deletes a lock they know is dead; reporting it "not held" here sent
-    :func:`~chemrefine.agent_tools.start_run` past its own gate into a child that exited
-    into a log nobody was watching yet.
+    someone deletes a lock they know is dead; reporting it "not held" here would send
+    :func:`~chemrefine.agent_tools.start_run` past its own gate into a child that exits
+    into a log nobody is watching yet.
     """
     lock = output_dir / RUN_LOCK_NAME
     holder = _lock_holder(lock)
     if holder is None:
-        return LockStatus(held=lock.exists(), host=None, pid=None, started=None, alive=None)
-    host, pid, started = holder
-    alive = _pid_alive(pid) if host == socket.gethostname() else None
+        return LockStatus(held=not io.absent(lock), host=None, pid=None, started=None, alive=None)
+    host, pid, started, namespace = holder
+    alive = _pid_alive(pid, namespace) if host == socket.gethostname() else None
     return LockStatus(held=alive is not False, host=host, pid=pid, started=started, alive=alive)
 
 
-def _reclaim_stale(lock: Path, holder: tuple[str, int, str]) -> bool:
+def _reclaim_stale(lock: Path, holder: _Holder) -> bool:
     """Atomically take a dead holder's lock off its path; ``True`` if this process did.
 
-    Reclaiming by ``unlink()`` was a race: two drivers that both probed the same dead pid
-    could interleave — A unlinks, A creates, B unlinks *A's fresh lock*, B creates — and
+    Reclaiming by ``unlink()`` would be a race: two drivers that both probed the same dead
+    pid could interleave — A unlinks, A creates, B unlinks *A's fresh lock*, B creates — and
     both acquire, which is the one state the lock exists to prevent. ``os.replace`` moves
     the inode to a per-pid claim name instead: exactly one process wins the rename (atomic
     on POSIX, and on NFS where this tree lives), and the loser sees
-    :class:`FileNotFoundError` and re-reads whatever now holds the path.
+    :class:`FileNotFoundError` and re-reads whatever now holds the path. Any other refusal
+    of the rename — a sticky directory guarding another account's lock, a read-only
+    mount — is the output tree's :class:`~chemrefine.errors.OutputTreeError`.
 
     The claim is then verified against ``holder`` — the record that justified it. Between
     the caller's read and the rename, another process can have completed its *own* reclaim
     **and** created a fresh live lock at the same path, and the rename cannot tell those
     apart. A claim whose record no longer matches is therefore put back with ``os.link``,
-    the atomic fail-if-exists primitive. If a third process created a lock in that window,
-    the link fails and the restore is impossible: the swept-up driver is already running
-    with no lock on the path, beside the third one, and nothing here can un-overlap them.
-    That residue is reported rather than swallowed — an error names both drivers, and the
-    claim file is kept as the only surviving copy of the swept-up record. Either way the
-    reclaim is reported as not-ours, and the caller's next pass answers to whatever the
-    path now holds.
+    the atomic fail-if-exists primitive. When the restore fails, the swept-up driver is
+    already running with no lock on the path, and nothing here can un-overlap it. That
+    residue is said rather than swallowed (:func:`_unrestored`): which run it is, and that
+    the claim file is kept as the only surviving copy of its record. A third driver's lock
+    on the path is the ordinary failure: the residue is logged, the reclaim is reported as
+    not-ours, and the caller's next pass answers to that lock. Any other refusal of the
+    restore stops the run as the output tree's, its refusal carrying the residue and what
+    to do about it, where a next pass would link this driver's own lock into the path it
+    emptied, beside the driver it swept up.
     """
     claim = lock.with_name(f"{RUN_LOCK_NAME}.reclaim.{os.getpid()}")
-    try:
-        lock.replace(claim)
-    except FileNotFoundError:
-        return False
+    with io.tree_write(lock):
+        try:
+            lock.replace(claim)
+        except FileNotFoundError:
+            return False
     swept = _lock_holder(claim)
     if swept != holder:
         try:
-            os.link(claim, lock)
-        except OSError:
-            # The restore lost to a third driver's fresh lock. The swept-up driver is
-            # already running unlocked beside it and nothing here can un-overlap them,
-            # so the residue is reported — loudly — and the claim survives as the only
-            # remaining copy of the swept-up record.
-            current = _lock_holder(lock)
-            logger.error(
-                "run lock %s: a stale-lock reclaim swept up a live lock and could not "
-                "restore it (the path is now held by %s); the swept-up run %s may be "
-                "sharing this tree — its record is kept at %s",
-                lock,
-                f"pid {current[1]} on {current[0]}" if current else "an unreadable lock",
-                f"(pid {swept[1]} on {swept[0]}, started {swept[2]})" if swept else "(unreadable)",
-                claim,
-            )
-            return False
-        claim.unlink(missing_ok=True)
+            with io.tree_write(lock):
+                try:
+                    os.link(claim, lock)
+                except FileExistsError:
+                    current = _lock_holder(lock)
+                    logger.error(
+                        "run lock %s: a stale-lock reclaim swept up a live lock and could not "
+                        "restore it, the path now being held by %s, so two drivers may share "
+                        "this tree; %s",
+                        lock,
+                        f"pid {current.pid} on {current.host}" if current else "an unreadable lock",
+                        _unrestored(claim, swept),
+                    )
+                    return False
+        except OutputTreeError as e:
+            raise OutputTreeError(
+                f"{e}. That link was putting back a live lock a stale-lock reclaim had swept "
+                f"up: {_unrestored(claim, swept)}. Wait for that run to end, or stop it, "
+                f"before running the command again."
+            ) from e.__cause__
+        io.remove_tree_file(claim)
         return False
-    claim.unlink(missing_ok=True)
+    io.remove_tree_file(claim)
     return True
+
+
+def _unrestored(claim: Path, swept: _Holder | None) -> str:
+    """What a swept-up live lock that could not be put back leaves: its run and its record."""
+    who = f"pid {swept.pid} on {swept.host}, started {swept.started}" if swept else "unreadable"
+    return f"the run it belongs to ({who}) holds no lock, and its record is kept at {claim}"
 
 
 @contextlib.contextmanager
@@ -322,14 +401,16 @@ def _sigterm_unwinds() -> Generator[None]:
     """Turn SIGTERM into an orderly unwind while a run holds resources.
 
     ``scancel`` and a walltime kill deliver SIGTERM, and Python's default disposition
-    terminates without unwinding — no ``finally``, no ``atexit`` — so the run lock stayed
-    behind (stranding a cross-host resume on a lock nobody could probe) and the local jobs
-    kept burning their cores. Raising :class:`SystemExit` from the handler makes the signal
-    an ordinary exception at whatever bytecode is executing: :func:`run_lock`'s ``finally``
-    releases the lock, :func:`chemrefine.engines._execution.run_batch`'s ``finally`` reaps
-    the local jobs, and ``atexit`` still fires. ``143`` is the conventional ``128+SIGTERM``
-    status, so the driver's exit code still says what stopped it. A genuine SIGKILL remains
-    unhandleable — the same-host dead-pid reclaim stays as the net for that.
+    terminates without unwinding — no ``finally``, no ``atexit`` — so the run lock would
+    stay behind (stranding a cross-host resume on a lock nobody can probe) and the local
+    jobs would keep burning their cores. Raising :class:`SystemExit` from the handler makes
+    the signal an ordinary exception at whatever bytecode is executing: :func:`run_lock`'s
+    ``finally`` releases the lock (a release the filesystem refuses is logged beside the
+    ``143``, never raised over it), :func:`chemrefine.engines._execution.run_batch`'s
+    unwind reaps the local jobs, and ``atexit`` still fires. ``143`` is the
+    conventional ``128+SIGTERM`` status, so the driver's exit code still says what stopped
+    it. A genuine SIGKILL remains unhandleable — the same-host dead-pid reclaim stays as the
+    net for that.
 
     The previous handler is restored on exit, and off the main thread this is a no-op:
     ``signal.signal`` raises there, and a host application driving the pipeline from a
@@ -340,13 +421,86 @@ def _sigterm_unwinds() -> Generator[None]:
         return
 
     def _raise(signum: int, frame: FrameType | None) -> NoReturn:
-        raise SystemExit(143)
+        raise SystemExit(128 + signum)
 
     previous = signal.signal(signal.SIGTERM, _raise)
     try:
         yield
     finally:
         signal.signal(signal.SIGTERM, previous)
+
+
+_LINKS_REFUSED = frozenset({errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EXDEV})
+"""What ``os.link`` answers on a filesystem that cannot link the run lock into place at all.
+
+vfat and exfat answer ``EPERM``; some FUSE and SMB mounts ``EOPNOTSUPP`` or ``ENOSYS``; a
+union mount that would put the link on another branch than its source, ``EXDEV``. Such a
+filesystem can never hold the lock, which is the lock's own refusal,
+:class:`~chemrefine.errors.RunLockError`. Any other refusal of the link — a full disk or
+quota, a read-only mount — is the output tree refusing a write, as for every write the run
+makes.
+"""
+
+
+def _link_claim(claim: Path, lock: Path, output_dir: Path) -> None:
+    """Link the complete record ``claim`` into place as ``lock``, or refuse while one stands.
+
+    ``FileExistsError`` is the lock being held, the ordinary answer, decided past the link:
+    a same-host holder that is dead is reclaimed (:func:`_reclaim_stale`) — one attempt per
+    process, won or lost, since a lost claim means another driver got there first and the
+    next pass answers to its lock — and any other holder is refused by name as
+    :class:`~chemrefine.errors.RunLockError`. So is a filesystem that cannot hard-link at
+    all (:data:`_LINKS_REFUSED`); any other refusal of the link is the output tree's
+    (:func:`chemrefine.io.tree_write`).
+    """
+    reclaimed = False
+    while True:
+        with io.tree_write(lock):
+            try:
+                os.link(claim, lock)
+                return
+            except FileExistsError:
+                pass
+            except OSError as e:
+                if e.errno not in _LINKS_REFUSED:
+                    raise
+                raise RunLockError(
+                    f"cannot lock {output_dir}: the filesystem refuses hard links "
+                    f"({e}), which the run lock is built on. Put output_dir on a "
+                    f"filesystem that supports them."
+                ) from e
+        # Decided past the handler, so the refusal below carries no FileExistsError in its
+        # traceback.
+        holder = _lock_holder(lock)
+        if (
+            holder is not None
+            and holder.host == socket.gethostname()
+            and not reclaimed
+            and _pid_alive(holder.pid, holder.namespace) is False
+        ):
+            reclaimed = True
+            if _reclaim_stale(lock, holder):
+                logger.warning(
+                    "reclaiming stale run lock %s (pid %d on %s, started %s, now dead)",
+                    lock,
+                    holder.pid,
+                    holder.host,
+                    holder.started,
+                )
+            continue
+        raise RunLockError(
+            f"another ChemRefine run holds this output tree: {lock} "
+            + (f"names {holder.named()}" if holder is not None else "exists but is unreadable")
+            + ". Two drivers on one tree archive and resubmit each other's work, so "
+            "this run stops here. Wait for that run to finish — or, if it is known "
+            "dead (e.g. killed on another node), delete the lock file and retry."
+        )
+
+
+_HELD: dict[Path, _Holder] = {}
+"""The run locks this process has taken and not yet released: lock path → the record it
+wrote. What :func:`run_lock` asks to tell its own lock, taken further out, from another
+driver's."""
 
 
 @contextlib.contextmanager
@@ -362,124 +516,100 @@ def run_lock(output_dir: Path) -> Generator[None]:
 
     **Why a pidfile and not ``flock``.** The output tree lives on a shared filesystem on
     HPC, where ``flock`` semantics are the least reliable part of NFS; a fail-if-exists
-    ``os.link`` is atomic on every filesystem that offers it, and one that does not (a
-    vfat or exfat drive, some FUSE and SMB mounts) is refused by name rather than being
-    left to raise from inside the claim. The cost is that a lock can outlive a killed
-    driver.
+    ``os.link`` is atomic on every filesystem that offers it. One that does not (a vfat or
+    exfat drive, some FUSE and SMB mounts) is refused by name, by the errno such a mount
+    answers (:data:`_LINKS_REFUSED`); any other refusal of the claim or the link — a full
+    disk or a read-only mount — is the output tree's
+    :class:`~chemrefine.errors.OutputTreeError`, as for every write the run makes. The cost
+    of a pidfile is that a lock can outlive a killed driver.
     :func:`_sigterm_unwinds` narrows that to SIGKILL alone — a ``scancel`` or walltime
     SIGTERM unwinds and releases — and a SIGKILLed holder on *this* host is probed with
     ``os.kill(pid, 0)`` and reclaimed when dead. A holder on another host cannot be probed
-    from here — that lock is treated as live, and the error says to delete it once its run
-    is known dead.
+    from here, and neither can one in another PID namespace on this host — a driver inside
+    a container, whose pid is another process's number outside it, or no process's. Either
+    lock is treated as live, and the error says to delete it once its run is known dead.
 
     **The record and the lock are one operation.** The record is written to a per-pid
     claim beside the lock and *linked* into place, so the lock never exists without a
     complete record from this program. Created empty and written afterwards, it could:
-    a full disk at that instant left a 0-byte lock the ownership-checked release below
-    could not recognise as its own, and every later driver refused the tree as
-    "unreadable" until someone deleted it by hand. An unreadable lock can now only have
-    been damaged from outside.
+    a full disk at that instant would leave a 0-byte lock the ownership-checked release
+    below cannot recognise as its own, and every later driver would refuse the tree as
+    "unreadable" until someone deleted it by hand. So an unreadable lock can only have been
+    damaged from outside.
 
-    **Reclaim is an atomic rename, and release is ownership-checked.** Deleting a stale
-    lock with ``unlink()`` let two drivers that both probed the same dead pid interleave —
-    one deleted the other's freshly created lock — and both acquire; :func:`_reclaim_stale`
+    **Reclaim is an atomic rename, and release is ownership-checked.** Deleting a stale lock
+    with ``unlink()`` would let two drivers that both probed the same dead pid interleave —
+    one deleting the other's freshly created lock — and both acquire; :func:`_reclaim_stale`
     renames the stale lock to a per-pid claim instead, so exactly one process wins, and
     verifies the claim against the record that justified it in case a fresh lock was swept
-    up in the window. The release mirrors it: unlinking whatever sits at the lock path
-    would let a driver whose lock was deleted out from under it (the error message's own
-    advice, followed against a run that was in fact alive) remove the *current* holder's
-    lock on exit, reopening the tree to a third driver — so the ``finally`` deletes the
-    file only while it still names this process.
+    up in the window. The release mirrors it: unlinking whatever sits at the lock path would
+    let a driver whose lock was deleted out from under it (the error message's own advice,
+    followed against a run that was in fact alive) remove the *current* holder's lock on
+    exit, reopening the tree to a third driver — so the ``finally`` deletes the file only
+    while it still names this process. A release the filesystem refuses after a run that
+    returned is that run's :class:`~chemrefine.errors.OutputTreeError`; while an exception
+    is on its way out it is logged beside it instead (:func:`chemrefine.io.cleanup`), so a
+    SIGTERM's ``143`` stays ``143``.
 
-    **Reentrant by pid**: :func:`chemrefine.recovery.execute` takes the lock around a
-    whole action — ``run``'s cache invalidation mutates the tree *before*
-    :func:`run` starts — and :func:`run` takes it again for callers that drive the
-    pipeline directly. The inner acquisition sees its own pid in the record and yields
-    without ownership, so the one release still happens at the outermost exit.
+    **Reentrant within the process that holds it**: :func:`chemrefine.recovery.execute`
+    takes the lock around a whole action — ``run``'s cache invalidation mutates the tree
+    *before* :func:`run` starts — and :func:`run` takes it again for callers that drive the
+    pipeline directly. The inner acquisition finds the lock among the ones this process
+    took (:data:`_HELD`), still on disk as it wrote it, before it writes anything, and
+    yields without ownership: it writes no claim of its own, and the one release still
+    happens at the outermost exit. What the process holds is decided in the process. Read
+    off the file alone, a lock naming this host and this pid would be taken for this
+    process's own by a driver in another container whose pid is the same number.
 
     **The lock fences drivers, not their jobs.** A dead holder's SLURM jobs run on
     after its lock is reclaimed (and a SIGKILLed holder's local ones too); the leases
-    every submission records are the fence for that window — see
+    every batch and every submission record are the fence for that window — see
     :func:`require_no_live_jobs`, which both takers of this lock call before touching
     the tree.
     """
     with _sigterm_unwinds():
-        output_dir.mkdir(parents=True, exist_ok=True)
         lock = output_dir / RUN_LOCK_NAME
-        # The record in `_lock_holder`'s field order, so the release below compares whole.
-        me = (socket.gethostname(), os.getpid(), datetime.now(UTC).isoformat(timespec="seconds"))
+        mine = _HELD.get(lock)
+        if mine is not None and mine.pid == os.getpid() and _lock_holder(lock) == mine:
+            # Ours, taken further out — see "reentrant within the process" above. The pid
+            # is asked as well as the table: a forked child inherits its parent's table
+            # and holds nothing.
+            yield
+            return
+        with io.tree_write(output_dir):
+            output_dir.mkdir(parents=True, exist_ok=True)
+        me = _Holder(
+            socket.gethostname(),
+            os.getpid(),
+            datetime.now(UTC).isoformat(timespec="seconds"),
+            slurm.pid_namespace(),
+        )
         # Complete on disk before the lock exists — see "the record and the lock are one
         # operation" above. `os.link` is the fail-if-exists primitive `_reclaim_stale`
         # already relies on; exactly one claimant's link lands.
-        claim = lock.with_name(f"{RUN_LOCK_NAME}.claim.{me[1]}")
-        reclaimed = False
+        claim = lock.with_name(f"{RUN_LOCK_NAME}.claim.{me.pid}")
         try:
-            claim.write_text(
-                json.dumps({"pid": me[1], "host": me[0], "started": me[2]}), encoding="utf-8"
-            )
-            while True:
-                try:
-                    os.link(claim, lock)
-                    break
-                except FileExistsError:
-                    holder = _lock_holder(lock)
-                except OSError as e:
-                    # Not "held by someone" but "this filesystem cannot hold a lock at
-                    # all": a mount that refuses hard links (vfat/exfat, some FUSE and SMB
-                    # shares). Named as the lock's own refusal, with its exit code, rather
-                    # than escaping as a traceback from inside the claim.
-                    raise RunLockError(
-                        f"cannot lock {output_dir}: the filesystem refuses hard links "
-                        f"({e}), which the run lock is built on. Put output_dir on a "
-                        f"filesystem that supports them."
-                    ) from e
-                # Every decision about a held lock is made here, past the handler, on purpose.
-                # The reentrant `yield` used to sit inside it, which ran the whole inner action
-                # with the FileExistsError still active — so any error the action raised was
-                # chained to it, and every traceback that escaped a run opened with "During
-                # handling of the above exception (FileExistsError: … run.lock)", pointing the
-                # reader at the lock before the real error. Out here the exception is over,
-                # and the refusal below needs no `from None` to keep it out of its traceback.
-                if holder is not None and holder[0] == socket.gethostname():
-                    host, pid, started = holder
-                    if pid == os.getpid():
-                        # Ours, taken further out — see "reentrant by pid" above.
-                        yield
-                        return
-                    if not reclaimed and not _pid_alive(pid):
-                        # One attempt per process, won or lost: a lost claim means another
-                        # driver got there first, and the next pass answers to its lock.
-                        reclaimed = True
-                        if _reclaim_stale(lock, holder):
-                            logger.warning(
-                                "reclaiming stale run lock %s (pid %d on %s, started %s, now dead)",
-                                lock,
-                                pid,
-                                host,
-                                started,
-                            )
-                        continue
-                raise RunLockError(
-                    f"another ChemRefine run holds this output tree: {lock} "
-                    + (
-                        f"names pid {holder[1]} on {holder[0]}, started {holder[2]}"
-                        if holder is not None
-                        else "exists but is unreadable"
-                    )
-                    + ". Two drivers on one tree archive and resubmit each other's work, so "
-                    "this run stops here. Wait for that run to finish — or, if it is known "
-                    "dead (e.g. killed on another node), delete the lock file and retry."
-                )
-        finally:
-            claim.unlink(missing_ok=True)
+            io.write_tree_file(claim, json.dumps(me.record()))
+            _link_claim(claim, lock, output_dir)
+        except BaseException:
+            with io.cleanup():
+                io.remove_tree_file(claim)
+            raise
+        _HELD[lock] = me
         try:
+            # Linked, the claim is a second name for the lock's record. Removed inside the
+            # release's guard, so a refusal here still lets go of the lock just taken.
+            io.remove_tree_file(claim)
             yield
         finally:
             # On success and on failure alike: a raise must not leave the tree locked, and
             # back-to-back runs in one process (tests, notebooks) must each acquire cleanly.
             # Only while the file is still ours — see "release is ownership-checked".
-            if _lock_holder(lock) == me:
-                lock.unlink(missing_ok=True)
+            if _HELD.get(lock) is me:
+                del _HELD[lock]
+            with io.cleanup():
+                if _lock_holder(lock) == me:
+                    io.remove_tree_file(lock)
 
 
 def require_no_live_jobs(config: Config) -> None:
@@ -490,19 +620,27 @@ def require_no_live_jobs(config: Config) -> None:
     ones too, and the reclaim machinery then hands the lock to the next driver — which
     would archive and re-parse directories the old jobs' exit traps are still copying
     into, the very overlap the lock exists to prevent, reopened through its own release.
-    Every submission therefore records a lease
-    (:func:`chemrefine.slurm.dispatch.record_lease`, released when its batch drains),
+    Every submission therefore records the jobs in flight
+    (:func:`chemrefine.slurm.dispatch.record_leases`, released when its batch drains),
     and this fence — called with the lock already held, before anything mutates the
     tree — walks every step's ledger and answers each lease by kind:
 
-    * a **SLURM id** is put to the queue, all ids in one probe. A host with no
-      ``squeue`` cannot verify them, and a tree copied to a laptop must not be fenced
-      harder than the original — so that case warns and proceeds instead of refusing
-      on evidence no one there can produce, keeping those ids on record for the next
-      run that can ask.
-    * a **local job** is probed by pid on its own host; recorded on another host it
-      cannot be probed from here, and the fence refuses until someone who knows that
-      run is dead deletes the record — the lock's own escape, worded the same way.
+    * a **SLURM lease** is put to the queue, all of them in one probe and of every
+      account's jobs, since the driver that recorded them may have been another's: an id
+      the scheduler returned, and the tag a batch recorded before it asked for its first job
+      (:func:`chemrefine.slurm.dispatch.lease_batch`), which the queue answers by job
+      name. The tag is what finds a job whose id never reached the ledger — the driver
+      was killed, or ``sbatch`` failed, once the scheduler had it — and the refusal names
+      the jobs the queue listed, not the record. A host with no ``squeue`` cannot verify
+      them, and a tree copied to a laptop must not be fenced harder than the original —
+      so that case warns and proceeds instead of refusing on evidence no one there can
+      produce. Those leases stay on record in every step this run submits nothing in; a
+      batch writes its step's ledger as its own.
+    * a **local job** is probed by pid on its own host, and refused unless the probe
+      proves it gone (:func:`_pid_alive`); recorded on another host, or in another PID
+      namespace on this one, it cannot be probed from here, and the fence refuses until
+      someone who knows that run is dead deletes the record — the lock's own escape,
+      worded the same way.
 
     Leases every probe proves dead are garbage from a run that never unwound; the fence
     deletes them (it holds the lock, so they are its to clean), which is also what keeps
@@ -511,7 +649,7 @@ def require_no_live_jobs(config: Config) -> None:
     """
     hostname = socket.gethostname()
     visited: list[Path] = []
-    slurm_ids: dict[str, Path] = {}
+    scheduled: dict[str, Path] = {}
     for step_cfg in config.steps:
         step_dir = config.step_dir(step_cfg)
         leases = slurm.load_leases(step_dir)
@@ -520,7 +658,7 @@ def require_no_live_jobs(config: Config) -> None:
         ledger = slurm.lease_path(step_dir)
         for lease in leases:
             if not lease.local:
-                slurm_ids[lease.id] = ledger
+                scheduled[lease.id] = ledger
             elif lease.host != hostname:
                 raise RunLockError(
                     f"a previous run left local job {lease.id} recorded on {lease.host} "
@@ -528,42 +666,61 @@ def require_no_live_jobs(config: Config) -> None:
                     f"drivers on one tree archive and resubmit each other's work, so this "
                     f"run stops here. If that run is known dead, delete the record and retry."
                 )
-            elif lease.pid is None or _pid_alive(lease.pid):
-                state = (
-                    f"(pid {lease.pid}) is still running" if lease.pid else "is not provably dead"
-                )
-                raise RunLockError(
-                    f"a previous run's local job {lease.id} {state} on this host "
-                    f"({ledger} records it), and its exit trap will still write into "
-                    f"this tree, so this run stops here. Wait for it to finish — or "
-                    f"kill it, delete the record, and retry."
-                )
+            else:
+                alive = None if lease.pid is None else _pid_alive(lease.pid, lease.namespace)
+                if alive is not False:
+                    if alive:
+                        state = f"(pid {lease.pid}) is still running"
+                    elif _elsewhere(lease.namespace):
+                        state = (
+                            "was started in another PID namespace (a container), where its "
+                            "pid cannot be probed from here, and is not provably dead"
+                        )
+                    else:
+                        state = "is not provably dead"
+                    raise RunLockError(
+                        f"a previous run's local job {lease.id} {state} on this host "
+                        f"({ledger} records it), and its exit trap will still write into "
+                        f"this tree, so this run stops here. Wait for it to finish — or "
+                        f"kill it, delete the record, and retry."
+                    )
         visited.append(step_dir)
-    if slurm_ids:
+    if scheduled:
+        ledgers = {str(ledger) for ledger in scheduled.values()}
         if not slurm.scheduler_reachable():
             logger.warning(
-                "cannot verify %d recorded SLURM job(s) from this host (no squeue); "
-                "proceeding — if the run that submitted them is still live on the "
+                "cannot verify the SLURM jobs recorded in %d ledger(s) from this host (no "
+                "squeue); proceeding — if the run that submitted them is still live on the "
                 "cluster, stop this one now",
-                len(slurm_ids),
+                len(ledgers),
             )
             # Every local lease above was proven dead (any other kind raised) and only
-            # the SLURM ids are unverified — so shed exactly the former and keep exactly
+            # the SLURM ones are unverified — so shed exactly the former and keep exactly
             # the latter, whether or not they share a ledger. A dead pid left beside a
-            # SLURM id would be re-probed by every later resume and, once recycled,
+            # SLURM lease would be re-probed by every later resume and, once recycled,
             # refuse a run whose only escape deletes the SLURM evidence with it.
             for step_dir in visited:
                 slurm.release_leases(step_dir, keep_slurm=True)
             return
-        live = sorted(set(slurm_ids) - slurm.finished_jobs(tuple(slurm_ids)))
-        if live:
-            ledgers = ", ".join(sorted({str(slurm_ids[jid]) for jid in live}))
+        queue = slurm.poll_jobs(tuple(scheduled), every_account=True)
+        if queue.rows is None:
             raise RunLockError(
-                f"a previous run's SLURM job(s) {', '.join(live)} are still queued or "
-                f"running (recorded in {ledgers}), and their exit traps still write into "
-                f"this tree, so this run stops here. Wait for them to drain or scancel "
-                f"them — or, if the record is known stale (a transient squeue failure "
-                f"reports every job live), delete it and retry."
+                f"squeue could not say whether a previous run's SLURM jobs are still "
+                f"queued or running (recorded in {', '.join(sorted(ledgers))}), and their "
+                f"exit traps would still write into this tree, so this run stops here. Run "
+                f"the command again once the scheduler answers — or, if the record is known "
+                f"stale, delete it and retry."
+            )
+        if queue.rows:
+            # A row is a job, or one array's task: `12345_7`, `12345_[8-99%4]`.
+            jobs = sorted({row.partition("_")[0] for row in queue.rows})
+            live = {str(scheduled[key]) for key in set(scheduled) - queue.finished}
+            raise RunLockError(
+                f"a previous run's SLURM job(s) {', '.join(jobs)} are still queued or "
+                f"running (recorded in {', '.join(sorted(live))}), and their exit traps "
+                f"still write into this tree, so this run stops here. Wait for them to "
+                f"drain or scancel them — or, if the record is known stale, delete it and "
+                f"retry."
             )
     for step_dir in visited:
         slurm.release_leases(step_dir)
@@ -595,7 +752,7 @@ def _write_step_csv(config: Config, step_cfg: StepConfig, state: PipelineState) 
         energies_hartree=[getattr(s, ranking.attr) for s in state.structures],
         structure_ids=[s.id for s in state.structures],
         step_number=step_cfg.step,
-        output_dir=config.output_dir,
+        path=ids.steps_report_path(config.output_dir),
         temperature_k=temperature_k,
         energy_type=ranking.energy_type,
     )
@@ -629,35 +786,36 @@ def run(config: Config, plan: RunPlan | None = None) -> list[StepOutcome]:
         )
         # Fail fast: every step's backend env must be resolvable before ANY job submits,
         # every step's own preflight refusals (a training step without a device, an
-        # open-shell save_tensors) must fire now rather than at that step's turn, and
-        # `dispatch: slurm` must actually have sbatch available.
+        # open-shell save_tensors) must fire now rather than at that step's turn, and so
+        # must the scheduler's (a layout over max_cores, a CUDA step with no GPU to run
+        # on) — and `dispatch: slurm` must actually have sbatch available.
         #
         # The steps checked are the ones that *can* submit, which is `StepMode.may_submit` and
         # nothing else. A guard for something that will not happen is just a wall: it would
         # make `chemrefine rebuild-cache` refuse to run wherever the backend is not installed,
         # which is exactly where you want to rebuild — a login node, or any machine holding
-        # the output tree but not the MLIP/PySCF stack that produced it.
+        # the output tree but not the backend stack that produced it.
         #
         # Asking `may_submit` rather than excluding `REBUILD` by name is what makes that hold
         # for the whole command. `rebuild-cache N` puts N in `REBUILD` and every *other* step
         # in `CACHE_ONLY`, which equally cannot submit — so excluding only the named step
-        # leaves the wall standing on all the others, and a two-step MLIP config still cannot
-        # be rebuilt off-cluster. Nothing is weakened by the wider exemption: a step that
-        # cannot submit reaches `ChemRefineError` from `run_step` if its cache is unusable,
-        # never the engine — and its own `prepare` repeats the preflight checks anyway.
+        # leaves the wall standing on all the others, and a two-step config of provisioned
+        # backends still cannot be rebuilt off-cluster. Nothing is weakened by the wider
+        # exemption: a step that cannot submit reaches `ChemRefineError` from `run_step` if
+        # its cache is unusable, never the engine, so it never reaches the `prepare` this
+        # walk stands before.
         submittable = [cfg for cfg in config.steps if plan.for_step(cfg.step).may_submit()]
         preflight_backends(submittable)
         preflight_steps(submittable, charge=config.charge, multiplicity=config.multiplicity)
-        # The one config-decidable rule the walk lacked: a key no reader declares changes
-        # nothing, and `chemrefine validate` was the only place that said so — which a
-        # `resume` after an edit, the GUI's Run button and an agent's `start_run` never
-        # pass through. A warning rather than a refusal, for the report's own reason: the
-        # lenient script-engine read is the documented design, and on an ORCA or Q-Chem
-        # step the NMS knobs share this dict with the engine's.
+        # A key no reader declares changes nothing, and the walk says so as `chemrefine
+        # validate` does, because a `resume` after an edit, the GUI's Run button and an
+        # agent's `start_run` never pass through validate. A warning rather than a refusal,
+        # for the report's own reason: the lenient script-engine read is the documented
+        # design, and with `nms: true` the NMS knobs share this dict with the engine's.
         for step_cfg in submittable:
             if (silent := undeclared_options(step_cfg)) is not None:
                 logger.warning("step %d: %s", step_cfg.step, silent)
-        slurm.dispatch_locally(config.dispatch)
+        preflight_batches(config, submittable, local=slurm.dispatch_locally(config.dispatch))
         state = bootstrap(config)
         logger.info("bootstrapped pipeline with %d seed structure(s)", len(state.structures))
 

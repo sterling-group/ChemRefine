@@ -64,7 +64,7 @@ access control.
 - Every `/api/*` request must carry a **per-session token**
   (`secrets.token_urlsafe(16)`), rejected in a `before_request` gate before any
   handler runs, and compared with `secrets.compare_digest` on the **encoded
-  bytes** — same latin-1 reason as above, and the two were fixed a day apart.
+  bytes**, for the same latin-1 reason as above.
 - The token is handed over once in the URL `chemrefine gui` prints, so it reaches
   the page without a login form, and it lasts only as long as the server process. The
   page moves it out of that URL before its first request — into `sessionStorage`,
@@ -143,10 +143,10 @@ And it is asked a third time where a path becomes bash: the script builders
 refuse the *resolved* directory they are about to interpolate. Both load-time
 passes see the path as written and as anchored, with symlinks intact, and the
 directory the script exports is the resolved one — so a symlink whose target
-carries the character reached neither pass and would have reached the script.
-The render-time ask is the same placement the runlog rows have, for the same
-reason: on the exact string bash receives, no route around the loaders reaches
-the script.
+carries the character passes both, and only this third ask keeps it out of the
+script. The render-time ask is the same placement the runlog rows have, for the
+same reason: on the exact string bash receives, no route around the loaders
+reaches the script.
 
 The rule is attached to that property, not to a list of fields — a value that
 reaches bash by a new route inherits it automatically:
@@ -155,7 +155,7 @@ reaches bash by a new route inherits it automatically:
 | --- | --- |
 | `template_dir`, `output_dir`, `scratch_dir` | interpolated into `export WORK_DIR=…` |
 | `executables` | embedded raw in the runlog heredoc, which must stay unquoted so `$(hostname)` and `${SLURM_JOB_ID:-$$}` still expand |
-| `operation` | the same heredoc |
+| `operation` | the same heredoc — asked of the declared value when the config loads, and of the one the step resolves, declared or inferred from its template, where the header is written |
 | `options.tensor_folder` (pyscf) | reaches `cp -r "…"` — and bash substitutes *inside* double quotes, so the quoting there is not protection |
 
 Other values in those same lines are safe by construction and need no check:
@@ -171,10 +171,15 @@ around those fields is load-bearing. Refusing the character at the boundary is.
 
 Every release carries two artifacts beyond the package itself. **Build provenance**
 (PEP 740 plus a GitHub attestation) says the wheel was built by this workflow from this
-commit — verify it with `gh attestation verify`. A **CycloneDX SBOM** says what is inside
-it, resolved at build time; reconstructing that from the version floors in
-`pyproject.toml` after the fact gives the wrong answer, because the floors are not what
-the resolver actually picked.
+commit — verify it with `gh attestation verify`. A **CycloneDX SBOM** says what the
+package brings with it: the release run installs the wheel built from that commit into an
+empty environment and lists what the resolver picked. Reconstructing that from the version
+floors in `pyproject.toml` after the fact gives the wrong answer, because the floors are
+not what the resolver actually picked.
+
+The files that reach an index are the ones the build job made. That job records their
+checksums where no other job of the release run can write, and each publish job compares
+the artifact it downloaded against them before it uploads anything.
 
 ### Managed backend environments are not hash-pinned
 

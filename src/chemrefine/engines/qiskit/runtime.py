@@ -408,7 +408,13 @@ def build_runtime_resource(
     if options.journal_dir is None:
         # ChemRefine archives prior attempts before starting a fresh worker.
         # Search only the injected job's own archives, never an unrelated root.
-        history.extend(sorted(Path(directory).parent.glob("attempt*/provider_jobs")))
+        from chemrefine import io
+
+        history.extend(
+            path / "provider_jobs"
+            for path, is_dir in io.tree_entries(Path(directory).parent)
+            if is_dir and path.name.startswith("attempt") and io.dir_there(path / "provider_jobs")
+        )
     journal = RequestJournal(
         directory,
         history_directories=tuple(history),

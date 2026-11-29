@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import json
+import os
+import re
+from dataclasses import fields
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from unittest.mock import patch
 
+import numpy as np
 import pytest
 from ase import Atoms
 from fake_engine import FakeEngine
 
 from chemrefine import cache, io
 from chemrefine.config import Config, StepConfig
-from chemrefine.engines.api import get_engine
-from chemrefine.errors import CacheError, ChemRefineError
+from chemrefine.engines.api import NmsInputInfo, get_engine
+from chemrefine.errors import CacheError, ChemRefineError, ConfigError, OutputTreeError
 from chemrefine.state import (
     FailureKind,
     FailureRecord,
@@ -105,6 +109,21 @@ def test_build_context_threads_slurm_array():
 # ---------------------------------------------------------------------------
 # run_step end-to-end
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode")
+def test_a_step_directory_the_tree_will_not_create_is_its_refusal(tmp_path: Path):
+    """The step's own directory is its first write, refused as the output tree's."""
+    cfg = _config(tmp_path)
+    cfg.output_dir.mkdir()
+    cfg.output_dir.chmod(0o555)
+    try:
+        with pytest.raises(OutputTreeError) as excinfo:
+            run_step(cfg, cfg.steps[0], _seed_state(["0"]))
+    finally:
+        cfg.output_dir.chmod(0o755)
+    step_dir = step_dir_for(cfg, cfg.steps[0])
+    assert str(excinfo.value) == f"cannot write {step_dir}: Permission denied"
 
 
 def test_run_step_first_run_writes_cache_and_manifest(tmp_path: Path):
@@ -396,25 +415,38 @@ def test_on_failure_best_backfills_the_submitted_input_as_a_geometry_alone(tmp_p
     """A step-N backfill of the submitted input carries no energy from step N-1.
 
     The structures a step is given are the previous step's results, energies and
-    thermochemistry included. Carried whole, a missing-output backfill handed this step
-    the previous level of theory's energy — ranked by this step's filter against this
-    step's energies, and printed in ``steps.csv`` under this step. The geometry and the
-    lineage are the input; every field only this step's calculation could fill stays
+    thermochemistry included. Carried whole, a missing-output backfill would hand this
+    step the previous level of theory's energy — ranked by this step's filter against
+    this step's energies, and printed in ``steps.csv`` under this step. The geometry and
+    the lineage are the input; every field only this step's calculation could fill stays
     unfilled. The best-obtained backfill is different: its values are this step's own.
+
+    Every field of ``Structure`` beside the id and the geometry is given a value here, in
+    ``lineage``, which the backfill carries, or in ``results``, which it leaves unfilled.
+    A field added to ``Structure`` fails the roster check until it is placed on one side,
+    and the backfill is then held to that side.
     """
     from chemrefine.engines.api import ENGINES
 
+    lineage: dict[str, Any] = {"parent_id": "seed"}
+    results: dict[str, Any] = {
+        "energy_hartree": -40.0,
+        "forces_ev_per_a": np.zeros((1, 3)),
+        "converged": True,
+        "terminated_normally": True,
+        "gibbs_hartree": -39.0,
+        "enthalpy_hartree": -39.5,
+        "energy_zpe_hartree": -39.9,
+        "imaginary_freqs": {6: -120.0},
+        "frequencies": {6: -120.0, 7: 900.0},
+        "normal_modes": np.zeros((1, 3, 8)),
+        "resolved_from": "2_m6_pos",
+    }
+    assert {"id", "atoms", *lineage, *results} == {f.name for f in fields(Structure)}, (
+        "place each Structure field in `lineage` (carried) or `results` (left unfilled)"
+    )
     given = tuple(
-        Structure(
-            id=i,
-            atoms=Atoms("H", positions=[[float(i), 0.0, 0.0]]),
-            parent_id="seed",
-            energy_hartree=-40.0 - int(i),
-            gibbs_hartree=-39.0 - int(i),
-            converged=True,
-            terminated_normally=True,
-            resolved_from=f"{i}_m6_pos",
-        )
+        Structure(id=i, atoms=Atoms("H", positions=[[float(i), 0.0, 0.0]]), **lineage, **results)
         for i in ["0", "1", "2"]
     )
     eng = _register_fail_engine()
@@ -426,14 +458,10 @@ def test_on_failure_best_backfills_the_submitted_input_as_a_geometry_alone(tmp_p
         assert set(by_id) == {"0", "1", "2"}
         backfilled = by_id["2"]
         assert backfilled.atoms.get_positions()[0] == pytest.approx([2.0, 0.0, 0.0])
-        assert backfilled.parent_id == "seed"
-        assert (
-            backfilled.energy_hartree,
-            backfilled.gibbs_hartree,
-            backfilled.converged,
-            backfilled.terminated_normally,
-            backfilled.resolved_from,
-        ) == (None, None, None, None, None), "the submitted input is a geometry, not a result"
+        lost = [name for name, sent in lineage.items() if getattr(backfilled, name) is not sent]
+        assert lost == [], f"the submitted input keeps its lineage: {lost}"
+        kept = [name for name in results if getattr(backfilled, name) is not None]
+        assert kept == [], f"the submitted input is a geometry, not a result: {kept}"
         # The best geometry obtained keeps this step's own parse.
         assert by_id["1"].energy_hartree == pytest.approx(-1.0 - 1e-3)
     finally:
@@ -541,26 +569,6 @@ def test_policy_change_under_cache_only_raises_instead_of_serving_it(tmp_path: P
     """A mode that may not submit cannot repair the shape mismatch — it must say so."""
     with pytest.raises(ChemRefineError, match="no cache this configuration can use"):
         _run_policy_change(tmp_path, "stop", "best", mode=StepMode.CACHE_ONLY)
-
-
-def test_policy_change_over_a_legacy_cache_stays_a_hit(tmp_path: Path):
-    """A document written before `on_failure` was recorded serves any policy."""
-    outcome, step_dir = _run_policy_change(tmp_path, "stop", "stop")
-    document = json.loads((step_dir / "_cache" / "step.json").read_text(encoding="utf-8"))
-    document.pop("on_failure")
-    (step_dir / "_cache" / "step.json").write_text(json.dumps(document), encoding="utf-8")
-    from chemrefine.engines.api import ENGINES
-
-    eng = _register_fail_engine()
-    try:
-        eng.fail = {"1": "missing"}
-        cfg = _config(tmp_path, engine="fake-fail", on_failure="best")
-        outcome = run_step(cfg, cfg.steps[0], _seed_state(["0", "1", "2"]), mode=StepMode.RESUME)
-        assert outcome.cache_hit is True
-        assert {s.id for s in outcome.state.structures} == {"0", "2"}
-    finally:
-        eng.fail = {}
-        ENGINES.pop("fake-fail", None)
 
 
 def test_policy_change_over_a_cache_of_unknown_policy_reattempts(tmp_path: Path):
@@ -724,70 +732,86 @@ def test_resume_retries_unconverged_again_into_next_attempt(tmp_path: Path):
         ENGINES.pop("conv-retry", None)
 
 
-def test_check_nms_freq_gate_rejects_when_input_computes_no_frequencies(tmp_path: Path):
-    """B9 (generic): nms + an input that computes no frequencies is rejected up front."""
-    import pytest
+class _Sampling:
+    """An NMS hook whose input does or does not compute frequencies."""
 
-    from chemrefine.engines.api import NmsInputInfo
-    from chemrefine.errors import ConfigError
-    from chemrefine.step import _check_nms_freq_gate, build_context
+    frequency_request = "`Freq` among the keywords"
 
-    class _NoFreqEngine:
-        def nms_input_info(self, ctx):
-            return NmsInputInfo(is_transition_state=False, computes_frequencies=False)
+    def __init__(self, computes_frequencies: bool) -> None:
+        self.computes_frequencies = computes_frequencies
 
-        def artifact_paths(self, ctx, structure_id):
-            step = ctx.step_cfg.step
-            return (
-                ctx.step_dir / structure_id / f"step{step}_{structure_id}.inp",
-                ctx.step_dir / structure_id / f"step{step}_{structure_id}.out",
-            )
-
-    cfg = _config(tmp_path, engine="orca", nms=True, operation=None)
-    ctx = build_context(cfg, cfg.steps[0], _seed_state([]), get_engine(cfg.steps[0].engine))
-    with pytest.raises(ConfigError, match="frequency"):
-        _check_nms_freq_gate(_NoFreqEngine(), ctx, cfg.steps[0])
-
-    class _FreqEngine:
-        def nms_input_info(self, ctx):
-            return NmsInputInfo(is_transition_state=False, computes_frequencies=True)
-
-        def artifact_paths(self, ctx, structure_id):
-            step = ctx.step_cfg.step
-            return (
-                ctx.step_dir / structure_id / f"step{step}_{structure_id}.inp",
-                ctx.step_dir / structure_id / f"step{step}_{structure_id}.out",
-            )
-
-    # Returns None; calling it without raising is the assertion.
-    _check_nms_freq_gate(_FreqEngine(), ctx, cfg.steps[0])
+    def nms_input_info(self, ctx: StepContext) -> NmsInputInfo:
+        return NmsInputInfo(
+            is_transition_state=False, computes_frequencies=self.computes_frequencies
+        )
 
 
-def test_check_nms_freq_gate_not_bypassed_by_explicit_operation(tmp_path: Path):
-    """An explicit `operation` only picks the parser — it never adds frequencies to
-    the input, so it must not bypass the gate (a doomed NMS step would otherwise run
-    to completion and leave every structure unresolved)."""
-    import pytest
+@pytest.mark.parametrize("operation", [None, "opt_sp"], ids=["inferred", "declared"])
+def test_an_input_with_no_frequencies_is_refused_with_how_its_engine_asks_for_them(
+    tmp_path: Path, operation: str | None
+):
+    """Sampling resolves from a frequency table, so an input computing none is refused,
+    quoting the engine's own sentence for asking. An explicit ``operation`` only picks the
+    reader — it never adds frequencies to the input — so it does not bypass the rule."""
+    from chemrefine.nms import require_frequencies
 
-    from chemrefine.engines.api import NmsInputInfo
-    from chemrefine.errors import ConfigError
-    from chemrefine.step import _check_nms_freq_gate, build_context
+    cfg = _config(tmp_path, engine="orca", nms=True, operation=operation)
+    ctx = build_context(cfg, cfg.steps[0], _seed_state([]), get_engine("orca"))
+    with pytest.raises(ConfigError, match=r"Request one — `Freq` among the keywords — or drop"):
+        require_frequencies(_Sampling(computes_frequencies=False), ctx)
+    require_frequencies(_Sampling(computes_frequencies=True), ctx)
 
-    class _NoFreqEngine:
-        def nms_input_info(self, ctx):
-            return NmsInputInfo(is_transition_state=False, computes_frequencies=False)
 
-        def artifact_paths(self, ctx, structure_id):
-            step = ctx.step_cfg.step
-            return (
-                ctx.step_dir / structure_id / f"step{step}_{structure_id}.inp",
-                ctx.step_dir / structure_id / f"step{step}_{structure_id}.out",
-            )
+def _no_frequencies(tmp_path: Path) -> Config:
+    """An ORCA sampling step whose template optimises and computes no frequencies."""
+    _templates(tmp_path, "cpu.slurm.header")
+    (tmp_path / "templates" / "step1.inp").write_text("! B3LYP def2-SVP Opt\n", encoding="utf-8")
+    return _config(tmp_path, engine="orca", nms=True, operation=None)
 
-    cfg = _config(tmp_path, engine="orca", nms=True, operation="opt_sp")
-    ctx = build_context(cfg, cfg.steps[0], _seed_state([]), get_engine(cfg.steps[0].engine))
-    with pytest.raises(ConfigError, match="drop `nms: true`"):
-        _check_nms_freq_gate(_NoFreqEngine(), ctx, cfg.steps[0])
+
+def test_the_walk_refuses_a_sampling_step_whose_input_computes_no_frequencies(tmp_path: Path):
+    """Refused before anything runs, not at the step's turn after the steps before it."""
+    from chemrefine.step import preflight_batches
+
+    cfg = _no_frequencies(tmp_path)
+    with pytest.raises(ConfigError, match="needs a frequency calculation"):
+        preflight_batches(cfg, cfg.steps, local=True)
+
+
+@pytest.mark.parametrize("mode", [StepMode.EXECUTE, StepMode.RESUME])
+def test_the_step_asks_again_at_its_turn_before_any_route_submits(tmp_path: Path, mode: StepMode):
+    """The template is read again at the step's turn, so an edit made after the walk meets
+    the same rule — before the cache, the resume adoption or a submission is tried."""
+    cfg = _no_frequencies(tmp_path)
+    with pytest.raises(ConfigError, match="needs a frequency calculation"):
+        run_step(cfg, cfg.steps[0], _seed_state(["0"]), mode=mode)
+
+
+def test_rebuild_cache_refuses_a_sampling_step_whose_input_computes_no_frequencies(
+    tmp_path: Path,
+):
+    """Its outputs carry no table to resolve from: re-parsed, every structure would be
+    ledgered unresolved. Refused by name before the manifest is read."""
+    from chemrefine.step import rebuild_cache_step
+
+    cfg = _no_frequencies(tmp_path)
+    with pytest.raises(ConfigError, match="needs a frequency calculation"):
+        rebuild_cache_step(cfg, cfg.steps[0], _seed_state(["0"]))
+
+
+def test_the_walk_refuses_an_invalid_nms_knob(tmp_path: Path):
+    """Refused before anything runs, not when the key is derived at the step's turn."""
+    from chemrefine.step import preflight_batches
+
+    _templates(tmp_path, "cpu.slurm.header")
+    (tmp_path / "templates" / "step1.inp").write_text(
+        "! B3LYP def2-SVP Opt Freq\n", encoding="utf-8"
+    )
+    cfg = _config(
+        tmp_path, engine="orca", nms=True, operation=None, options={"displacement_value": 0}
+    )
+    with pytest.raises(ConfigError, match="step 1: invalid NMS options"):
+        preflight_batches(cfg, cfg.steps, local=True)
 
 
 def test_invalid_nms_options_are_refused_when_the_key_is_derived(tmp_path: Path):
@@ -805,6 +829,37 @@ def test_invalid_nms_options_are_refused_when_the_key_is_derived(tmp_path: Path)
     ctx = build_context(cfg, cfg.steps[0], _seed_state([]), get_engine(cfg.steps[0].engine))
     with pytest.raises(ConfigError, match="invalid NMS options"):
         derive_step_key(ctx, cfg.steps[0], get_engine(cfg.steps[0].engine))
+
+
+def test_a_sampling_step_whose_template_cannot_be_reached_keys_as_one_without_it(
+    tmp_path: Path, unsearchable
+):
+    """Behind a directory this account cannot search, a template gives the key nothing.
+
+    The key of a sampling step asks whether its template is there before it infers the
+    target from it. ``Path.is_file`` raises there on Python 3.11 to 3.13, out of the key
+    and before any cache is consulted, and answers ``False`` on 3.14. No bytes, no digest
+    and no inferred target is the key of a template that is not there, on every Python —
+    so the step misses its cache and the reader that renders the template names the
+    refusal.
+    """
+    from chemrefine.step import derive_step_key
+
+    engine = get_engine("orca")
+
+    def key(root: Path) -> cache.StepKey:
+        cfg = _config(root, engine="orca", nms=True, operation=None)
+        ctx = build_context(cfg, cfg.steps[0], _seed_state(["0"]), engine)
+        return derive_step_key(ctx, cfg.steps[0], engine)
+
+    templates = tmp_path / "templates"
+    templates.mkdir()
+    (templates / "step1.inp").write_text("! B3LYP def2-SVP OptTS Freq\n", encoding="utf-8")
+    read = key(tmp_path)
+    unsearchable(templates)
+
+    assert key(tmp_path) == key(tmp_path / "a-project-with-no-templates")
+    assert key(tmp_path).fingerprint != read.fingerprint
 
 
 def test_a_model_path_is_keyed_by_basename_so_a_relocated_tree_derives_the_same_key(
@@ -844,6 +899,72 @@ def test_a_model_path_is_keyed_by_basename_so_a_relocated_tree_derives_the_same_
     assert renamed.row_keys != here.row_keys, "two same-byte files stay distinguishable"
 
 
+#: Options each engine below needs to validate, so a test varies one knob over a valid step.
+_BASE_OPTIONS: dict[str, dict[str, object]] = {
+    "mlip": {"task_name": "mace_off"},
+    "mlip-extopt": {"task_name": "mace_off"},
+    "mlip-train": {"task_name": "mace_off"},
+    "pyscf-extopt": {"method": "dft", "xc": "b3lyp", "basis": "def2-svp"},
+    "qchem": {},
+}
+
+
+def _row_keys(root: Path, engine_name: str, **options: object) -> tuple[str, ...]:
+    """The row keys one seed derives under ``engine_name`` with ``options``."""
+    from chemrefine.step import derive_step_key
+
+    cfg = _config(root, engine=engine_name, options={**_BASE_OPTIONS[engine_name], **options})
+    engine = get_engine(engine_name)
+    ctx = build_context(cfg, cfg.steps[0], _seed_state(["0"]), engine)
+    return derive_step_key(ctx, cfg.steps[0], engine).row_keys
+
+
+@pytest.mark.parametrize(
+    ("engine_name", "knob", "value"),
+    [
+        ("mlip", "backend_python", "/apps/envs/mace/bin/python"),
+        ("mlip", "cores", 8),
+        ("mlip-extopt", "gradient_timeout_seconds", 3600.0),
+        ("qchem", "nprocs", 4),
+    ],
+)
+def test_where_and_how_a_job_runs_is_not_part_of_its_key(
+    tmp_path: Path, engine_name: str, knob: str, value: object
+):
+    """The interpreter, the cores, a timeout: none is what a job computes, so none moves a key.
+
+    Keyed, raising the core count to finish faster — or the timeout a failure named, the
+    one change its message asks for — recomputed every finished row on ``resume``, and
+    ``rebuild-cache`` refused the tree as another configuration's.
+    """
+    assert _row_keys(tmp_path / "a", engine_name, **{knob: value}) == _row_keys(
+        tmp_path / "b", engine_name
+    )
+
+
+@pytest.mark.parametrize(
+    ("engine_name", "knob", "value"),
+    [
+        ("mlip", "device", "cuda"),
+        ("mlip-train", "gpus", 2),
+        ("pyscf-extopt", "tensor_folder", "density"),
+        ("qchem", "save", True),
+    ],
+)
+def test_what_a_job_computes_or_keeps_still_moves_its_key(
+    tmp_path: Path, engine_name: str, knob: str, value: object
+):
+    """What a job computes, or keeps, is its key's business, however near a scheduler it sits.
+
+    A GPU computes other numbers; a training run over more GPUs splits each batch another way
+    and fits another model; a tensor folder is where a row's own files land, and a save is
+    whether they come home at all.
+    """
+    assert _row_keys(tmp_path / "a", engine_name, **{knob: value}) != _row_keys(
+        tmp_path / "b", engine_name
+    )
+
+
 def test_run_step_nms_branch_routes_through_coordinator(tmp_path: Path, monkeypatch):
     """run_step routes an `nms: true` step through the generic coordinator (nms.run_nms),
     then applies the on_failure policy to its survivors/failures."""
@@ -866,6 +987,7 @@ def test_run_step_nms_branch_routes_through_coordinator(tmp_path: Path, monkeypa
     @register("fake-nms")
     class _NmsEngine:
         name = "fake-nms"
+        frequency_request = "a frequency job"
 
         def prepare(self, ctx):
             ctx.step_dir.mkdir(parents=True, exist_ok=True)
@@ -895,6 +1017,41 @@ def test_run_step_nms_branch_routes_through_coordinator(tmp_path: Path, monkeypa
         ENGINES.pop("fake-nms", None)
 
 
+def test_a_step_records_the_operation_its_outputs_were_read_as(tmp_path: Path):
+    """The manifest and the cache document say what the step ran as: the operation its
+    template infers when the step names none, not the absent field."""
+    from typing import ClassVar
+
+    from chemrefine.engines.api import ENGINES, register
+    from chemrefine.ids import StepTemplate
+
+    @register("fake-inferring")
+    class _Inferring(FakeEngine):
+        name: ClassVar[str] = "fake-inferring"
+        label: ClassVar[str] = "Fake"
+        template_suffix: ClassVar[str] = "txt"
+        template_starter: ClassVar[str] = "opt_sp\n"
+
+        def infer_operation(self, template: StepTemplate) -> str:
+            return template.text.strip()
+
+        def reads_alike(self, first: str, second: str) -> bool:
+            return first == second
+
+    try:
+        _templates(tmp_path)
+        (tmp_path / "templates" / "step1.txt").write_text("goat\n", encoding="utf-8")
+        cfg = _config(tmp_path, engine="fake-inferring", operation=None)
+        run_step(cfg, cfg.steps[0], _seed_state(["0"]), engine=ENGINES["fake-inferring"]())
+        step_dir = cfg.output_dir.resolve() / "step1"
+        cached = cache.load(step_dir)
+        assert cached is not None and cached.operation == "goat"
+        manifest = json.loads(cache.manifest_path(step_dir).read_text(encoding="utf-8"))
+        assert manifest["operation"] == "goat"
+    finally:
+        ENGINES.pop("fake-inferring", None)
+
+
 def test_on_failure_best_drops_failure_with_no_fallback(tmp_path: Path):
     """best: a failure with no best geometry and no prior-state entry has
     nothing to backfill — it is dropped while the others are kept."""
@@ -903,13 +1060,9 @@ def test_on_failure_best_drops_failure_with_no_fallback(tmp_path: Path):
 
     cfg = _config(tmp_path, on_failure="best")
     ctx = build_context(cfg, cfg.steps[0], _seed_state(["0"]), get_engine(cfg.steps[0].engine))
-    ctx.step_dir.mkdir(parents=True, exist_ok=True)
     failures = [Failure(sid="ghost", kind=FailureKind.MISSING_OUTPUT, best=None)]
-    results = apply_failure_policy([], failures, ctx, cfg.steps[0])
-    assert results.structures == ()
-    assert [(r.structure_id, r.kind) for r in cache.load_failure_records(ctx.step_dir)] == [
-        ("ghost", FailureKind.MISSING_OUTPUT)
-    ]
+    assert apply_failure_policy([], failures, ctx, cfg.steps[0]) == ()
+    assert not ctx.step_dir.exists(), "resolving reads and writes nothing: the ledger is finalize's"
 
 
 def test_run_step_writes_canonical_result_records(tmp_path: Path):
@@ -1004,21 +1157,37 @@ def test_first_run_over_a_clean_tree_archives_nothing(tmp_path: Path):
 # ---------------------------------------------------------------------------
 
 
-def test_halt_if_pending_skips_a_cache_only_step(tmp_path: Path):
-    cfg = _config(tmp_path, on_failure="stop")
-    # CACHE_ONLY is the mode every step a scoped action isn't targeting runs in;
-    # halting there would stop `rerun-errors N` before it ever reached step N.
-    halt_if_pending(cfg, cfg.steps[0], StepMode.CACHE_ONLY)
+@pytest.mark.parametrize(
+    ("mode", "halts"),
+    [
+        (StepMode.CACHE_ONLY, False),
+        (StepMode.EXECUTE, True),
+        (StepMode.RESUME, True),
+        (StepMode.REBUILD, True),
+    ],
+    ids=lambda v: v.name if isinstance(v, StepMode) else ("halts" if v else "passes"),
+)
+def test_a_pending_stop_step_halts_in_every_mode_but_cache_only(
+    tmp_path: Path, mode: StepMode, halts: bool
+):
+    """With failures on a ``stop`` step's ledger, only ``CACHE_ONLY`` runs on past it.
 
-
-def test_halt_if_pending_raises_when_stop_step_has_pending(tmp_path: Path):
+    CACHE_ONLY is the mode every step a scoped action isn't targeting runs in; halting
+    there would stop `rerun-errors N` before it ever reached step N. The ledger is what
+    makes the exemption observable at all: with none, ``halt_if_pending`` asks the mode and
+    then finds nothing to halt on, so a test without one passes whatever ``can_halt``
+    answers.
+    """
     cfg = _config(tmp_path, on_failure="stop")
-    step_dir = step_dir_for(cfg, cfg.steps[0])
     cache.save_failure_records(
-        step_dir, [FailureRecord(structure_id="1", kind=FailureKind.FAILED, reason="x")]
+        step_dir_for(cfg, cfg.steps[0]),
+        [FailureRecord(structure_id="1", kind=FailureKind.FAILED, reason="x")],
     )
-    with pytest.raises(ChemRefineError, match="halted"):
-        halt_if_pending(cfg, cfg.steps[0], StepMode.RESUME)
+    if halts:
+        with pytest.raises(ChemRefineError, match="halted"):
+            halt_if_pending(cfg, cfg.steps[0], mode)
+    else:
+        halt_if_pending(cfg, cfg.steps[0], mode)
 
 
 def test_halt_if_pending_no_pending_returns(tmp_path: Path):
@@ -1113,6 +1282,7 @@ def _branch_ctx(
         step_dir=tmp_path / "outputs" / "step1",
         template_dir=tmp_path / "templates",
         template=None,
+        operation=step_cfg.operation,
         scratch_dir=None,
         prev_state=PipelineState(structures=()),
         charge=0,
@@ -1256,6 +1426,7 @@ def test_rebuild_cache_step_nms_branch(tmp_path: Path):
 
     template_dir = tmp_path / "templates"
     template_dir.mkdir(parents=True, exist_ok=True)
+    (template_dir / "step1.inp").write_text("! Opt Freq\n", encoding="utf-8")
     cfg = Config(
         output_dir=tmp_path / "outputs",
         template_dir=template_dir,
@@ -1282,13 +1453,76 @@ def test_rebuild_cache_step_nms_branch(tmp_path: Path):
         encoding="utf-8",
     )
     inp.write_text("! Opt Freq\n", encoding="utf-8")
+    # Unstamped, as a tree that predates provenance is: rebuild-cache adopts it explicitly.
     cache.save_manifest(
-        StepInputs(files=((inp, out, "0"),)), step_dir, operation="freq", engine="orca"
+        StepInputs(files=((inp, out, "0"),)),
+        step_dir,
+        operation="freq",
+        engine="orca",
+        stamp=cache.ManifestStamp(fingerprint="", search_key="", rows={}),
     )
     seed = Structure(id="0", atoms=Atoms("H2", positions=[[0, 0, 0], [0.74, 0, 0]]))
     outcome = step.rebuild_cache_step(cfg, step_cfg, PipelineState(structures=(seed,)))
     assert outcome.cache_hit is False
     assert {s.id for s in outcome.state.structures} == {"0"}  # resolved, id kept
+
+
+@pytest.mark.parametrize("stamped", [False, True], ids=["unprovenanced", "provenanced"])
+def test_rebuild_cache_step_refuses_a_step_whose_template_is_missing(tmp_path: Path, stamped: bool):
+    """Refused by the template's name, before any key is derived over its empty digest.
+
+    Over a missing template the rebuild would stamp every adopted row with a key the
+    restored template no longer matches, and the next ``resume`` would condemn them all.
+    A manifest whose rows disagree is refused for the template too, not blamed on the
+    configuration, which the provenance check reached first would have done."""
+    from chemrefine import step
+    from chemrefine.ids import structure_artifact_path
+
+    cfg = Config(
+        output_dir=tmp_path / "outputs",
+        template_dir=tmp_path / "templates",
+        steps=[StepConfig(step=1, engine="orca", operation="sp")],
+    )
+    step_cfg = cfg.steps[0]
+    step_dir = (cfg.output_dir / step_cfg.dir_name()).resolve()
+    out = structure_artifact_path(step_dir, 1, "0", "out")
+    inp = structure_artifact_path(step_dir, 1, "0", "inp")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("never read\n", encoding="utf-8")
+    inp.write_text("! SP\n", encoding="utf-8")
+    rows = {"0": ("another-row-key", "another-digest")} if stamped else {}
+    cache.save_manifest(
+        StepInputs(files=((inp, out, "0"),)),
+        step_dir,
+        operation="sp",
+        engine="orca",
+        stamp=cache.ManifestStamp(fingerprint="", search_key="", rows=rows),
+    )
+    seed = Structure(id="0", atoms=Atoms("H2", positions=[[0, 0, 0], [0.74, 0, 0]]))
+    with pytest.raises(ConfigError, match=r"ORCA template not found: .*step1\.inp"):
+        step.rebuild_cache_step(cfg, step_cfg, PipelineState(structures=(seed,)))
+
+
+def test_rebuild_cache_step_refuses_a_training_step_whose_template_is_missing(
+    tmp_path: Path,
+):
+    """The artifact branch would re-cache a product under the same empty-digest key."""
+    from chemrefine import step
+
+    cfg = Config(
+        output_dir=tmp_path / "outputs",
+        template_dir=tmp_path / "templates",
+        steps=[
+            StepConfig(
+                step=1,
+                engine="mlip-train",
+                operation="mlip_train",
+                options={"task_name": "mace_off", "device": "cpu"},
+            )
+        ],
+    )
+    with pytest.raises(ConfigError, match="MLIP training template not found"):
+        step.rebuild_cache_step(cfg, cfg.steps[0], PipelineState(structures=()))
 
 
 def _nms_rebuild_tree(tmp_path: Path, **options) -> tuple[Config, Path, cache.StepKey]:
@@ -1336,7 +1570,7 @@ def _nms_rebuild_tree(tmp_path: Path, **options) -> tuple[Config, Path, cache.St
         step_dir,
         operation="freq",
         engine="orca",
-        **key.manifest_stamp(),
+        stamp=key.manifest_stamp(),
     )
     return cfg, step_dir, key
 
@@ -1422,24 +1656,24 @@ _H2_SEED = PipelineState(
 
 
 def test_the_resolution_stamp_waits_for_the_resolution(tmp_path: Path):
-    """The resolution half of the stamp is written once the resolution it describes exists.
+    """The search half of the stamp is written once the attempts it describes exist.
 
     The row half already waits for the archive; this is the same discipline one grain
-    up. Stamped current before `resume_nms`, a driver killed in the hours that pass
-    would leave the previous search's attempts under the current search's stamp. So the
-    first stamp carries the stored halves forward and the current ones land after
-    finalize — completed runs end with exactly the manifest they always had.
+    up. Stamped current before the resolution pass, a driver killed in the hours that
+    pass would leave the previous search's attempts under the current search's stamp. So
+    the first stamp carries the stored search key forward and the current one lands after
+    finalize — a completed run ends with the manifest a full run writes.
     """
     from chemrefine import step
 
     cfg, step_dir, stored = _nms_rebuild_tree(tmp_path, displacement_value=1.0)
     retuned = _retuned(cfg, target="minimum", displacement_value=0.25)
-    stamps: list[dict[str, str]] = []
+    stamps: list[str] = []
     real = cache.save_manifest
 
     def _spying(inputs, sd, **kwargs):
-        if kwargs.get("rows"):
-            stamps.append({k: kwargs[k] for k in ("criterion_key", "search_key")})
+        if kwargs["stamp"]["rows"]:
+            stamps.append(kwargs["stamp"]["search_key"])
         return real(inputs, sd, **kwargs)
 
     with patch.object(cache, "save_manifest", _spying):
@@ -1451,12 +1685,8 @@ def test_the_resolution_stamp_waits_for_the_resolution(tmp_path: Path):
         get_engine("orca"),
     )
     assert stored.search_key != current.search_key, "precondition: a search retune"
-    assert stamps[0] == {"criterion_key": stored.criterion_key, "search_key": stored.search_key}
-    provenance = cache.load_manifest_provenance(step_dir)
-    assert (provenance.criterion_key, provenance.search_key) == (
-        current.criterion_key,
-        current.search_key,
-    )
+    assert stamps == [stored.search_key, current.search_key]
+    assert cache.load_manifest_provenance(step_dir).search_key == current.search_key
 
 
 def _crash_before_the_resolution(tmp_path: Path, **options) -> tuple[Config, Path, cache.StepKey]:
@@ -1464,7 +1694,7 @@ def _crash_before_the_resolution(tmp_path: Path, **options) -> tuple[Config, Pat
     cfg, step_dir, stored = _nms_rebuild_tree(tmp_path, displacement_value=1.0)
     retuned = _retuned(cfg, **options)
     with (
-        patch("chemrefine.nms.resume_nms", side_effect=SystemExit(143)),
+        patch("chemrefine.nms.run_nms", side_effect=SystemExit(143)),
         pytest.raises(SystemExit),
     ):
         run_step(retuned, retuned.steps[0], _H2_SEED, mode=StepMode.RESUME)
@@ -1486,29 +1716,6 @@ def test_a_crash_before_the_resolution_leaves_the_old_search_key(tmp_path: Path)
     assert cache.load_manifest_provenance(step_dir).search_key == stored.search_key
     with pytest.raises(CacheError, match="different search settings"):
         step.rebuild_cache_step(retuned, retuned.steps[0], _H2_SEED)
-
-
-def test_a_crash_before_the_resolution_keeps_the_labels_untrusted(tmp_path: Path):
-    """After a criterion retune crashes mid-resume, the next resume still distrusts labels.
-
-    The stored criterion is the one the attempts' labels were written under; stamped
-    current before the resolution ran, the next resume would have worn them.
-    """
-    from chemrefine import nms
-
-    retuned, _step_dir, _stored = _crash_before_the_resolution(
-        tmp_path, target="ts", ts_mode_index=6
-    )
-    seen: list[bool] = []
-    real = nms.resume_nms
-
-    def _spying(*args, **kwargs):
-        seen.append(kwargs["trust_resolutions"])
-        return real(*args, **kwargs)
-
-    with patch("chemrefine.nms.resume_nms", _spying):
-        run_step(retuned, retuned.steps[0], _H2_SEED, mode=StepMode.RESUME)
-    assert seen == [False]
 
 
 def test_the_scoped_action_advice_never_names_a_rebuild_that_refuses(tmp_path: Path):
@@ -1624,10 +1831,16 @@ def test_resume_recomputes_rows_whose_key_the_config_change_moved(tmp_path: Path
 
 
 class _CountingEngine(FakeEngine):
-    """The fake engine, with a record of which structures each submit carried."""
+    """The fake engine, with a record of which structures each prepare and submit carried."""
 
     def __init__(self) -> None:
+        self.prepared: list[list[str]] = []
         self.submitted: list[list[str]] = []
+
+    def prepare(self, ctx):
+        """Record which structures the call asks inputs for, then write them."""
+        self.prepared.append([s.id for s in ctx.prev_state.structures])
+        return super().prepare(ctx)
 
     def submit(self, inputs, ctx):
         """Record the batch's structure ids, then run the fake calculation."""
@@ -1661,6 +1874,76 @@ def test_a_partially_changed_parent_set_computes_exactly_the_changed_rows(tmp_pa
 
     assert engine.submitted == [["2"]], "exactly the changed row computes"
     assert [s.id for s in outcome.state.structures] == ["0", "1", "2"]
+
+
+def test_resume_prepares_only_the_rows_it_recomputes(tmp_path: Path):
+    """{A, B, C} → {A, B', C} prepares B' alone; A and C are read back as they stand.
+
+    The inputs beside an adopted output belong to the job that wrote it, and preparing the
+    row again would put this run's rendering of the parent in their place. So the engine is
+    asked for the condemned row only, and the adopted rows keep the jobs the manifest records
+    for them, listed with the prepared one in the parents' order.
+    """
+    cfg = _config(tmp_path)
+    seeds = _seed_state(["0", "1", "2"])
+    run_step(cfg, cfg.steps[0], seeds, mode=StepMode.EXECUTE)
+    step_dir = step_dir_for(cfg, cfg.steps[0])
+    cache.invalidate(step_dir)
+    stored = cache.load_manifest(step_dir)
+    assert stored is not None and [sid for _inp, _out, sid in stored.files] == ["0", "1", "2"]
+
+    moved = Atoms("H")
+    moved.positions[0] = (0.0, 0.0, 0.5)
+    changed = PipelineState(
+        structures=(seeds.structures[0], Structure(id="1", atoms=moved), seeds.structures[2])
+    )
+    engine = _CountingEngine()
+    outcome = run_step(cfg, cfg.steps[0], changed, mode=StepMode.RESUME, engine=engine)
+
+    assert {sid for batch in engine.prepared for sid in batch} == {"1"}
+    assert engine.submitted == [["1"]]
+    assert cache.load_manifest(step_dir) == stored, "every row, in the parents' order"
+    assert [s.id for s in outcome.state.structures] == ["0", "1", "2"]
+
+
+def test_resume_reads_an_adopted_row_where_the_manifest_records_it(tmp_path: Path):
+    """A row's job is the one the manifest records, for as long as its key vouches for it.
+
+    A hand-written adoption manifest may name outputs wherever they are, and `rebuild-cache`
+    stamps those rows with their keys. A resume reads an adopted row at the recorded path:
+    looked for where a fresh prepare would write it, the output would be missing, and
+    finished work would be archived and run again. A condemned row's recorded job belongs to
+    the configuration that wrote it, so that row is listed under the job prepared for it.
+    """
+    cfg = _config(tmp_path)
+    seeds = _seed_state(["0", "1"])
+    run_step(cfg, cfg.steps[0], seeds, mode=StepMode.EXECUTE)
+    step_dir = step_dir_for(cfg, cfg.steps[0])
+    cache.invalidate(step_dir)
+    manifest_file = cache.manifest_path(step_dir)
+    recorded = json.loads(manifest_file.read_text(encoding="utf-8"))
+    for row in recorded["files"]:
+        kept_as = f"{row['id']}/adopted.log"
+        (step_dir / row["output"]).rename(step_dir / kept_as)
+        row["output"] = kept_as
+    manifest_file.write_text(json.dumps(recorded), encoding="utf-8")
+
+    moved = Atoms("H")
+    moved.positions[0] = (0.0, 0.0, 0.5)
+    changed = PipelineState(structures=(seeds.structures[0], Structure(id="1", atoms=moved)))
+    engine = _CountingEngine()
+    outcome = run_step(cfg, cfg.steps[0], changed, mode=StepMode.RESUME, engine=engine)
+
+    assert engine.submitted == [["1"]], "the adopted row is read, not run again"
+    assert (step_dir / "0" / "adopted.log").is_file()
+    assert not list((step_dir / "0").glob("attempt*")), "and none of it is archived"
+    manifest = cache.load_manifest(step_dir)
+    assert manifest is not None
+    assert [out for _inp, out, _sid in manifest.files] == [
+        step_dir / "0" / "adopted.log",
+        step_dir / "1" / "step1_1.out",
+    ]
+    assert [s.id for s in outcome.state.structures] == ["0", "1"]
 
 
 def _partially_changed(tmp_path: Path) -> tuple[Config, PipelineState, Path]:
@@ -1702,7 +1985,7 @@ def test_the_manifest_is_stamped_only_after_condemned_outputs_are_archived(tmp_p
     def _spying(inputs, sd, **kwargs):
         # The first stamp is the one under test; the resolution stamp after finalize
         # lands once the condemned row has been recomputed at canonical.
-        if kwargs.get("rows") and not at_stamp:
+        if kwargs["stamp"]["rows"] and not at_stamp:
             at_stamp["canonical"] = stale_out.is_file()
             at_stamp["archived"] = any((step_dir / "2").glob("attempt*/step1_2.out"))
         return real(inputs, sd, **kwargs)
@@ -2025,12 +2308,12 @@ def test_a_run_killed_between_a_retrys_archive_and_its_output_recovers_on_resume
 
     Preparing a retry archives round 1's output into ``attempt1/`` and writes a fresh input at
     the canonical path, so between those two moments the structure has *no* output where the
-    manifest says one should be. Streaming does not create that window — ``rerun_from_best``
-    has always had it — but it moves it from the tail of the step to almost all of it, because
-    retries now start as soon as their own job frees a slot.
+    manifest says one should be. Streaming does not create that window — the batch retry,
+    ``retry_unconverged``, has it too — but it moves it from the tail of the step to almost
+    all of it, because retries now start as soon as their own job frees a slot.
 
     Resume must therefore treat "manifest entry with no output" as work to redo, not as a
-    verdict. It does: ``_partial_step_outcome`` files it ``MISSING_OUTPUT`` and
+    verdict. It does: ``_incremental_step_outcome`` files it ``MISSING_OUTPUT`` and
     ``_resubmit_failed`` re-runs it, because only ``NOT_CONVERGED`` is held back for the
     retry pass.
     """
@@ -2227,3 +2510,392 @@ def test_the_orca_engines_template_aux_files_reach_the_step_key(tmp_path: Path):
     after = step.derive_step_key(ctx, cfg.steps[0], engine)
     assert before.fingerprint != after.fingerprint
     assert before.row_keys != after.row_keys
+
+
+def _key_over(
+    root: Path, engine_name: str, template: str | None, **step_fields: object
+) -> cache.StepKey:
+    """The key a one-step config over one H2 seed derives, with ``template`` as its input."""
+    from chemrefine import step
+
+    engine = get_engine(engine_name)
+    template_dir = root / "templates"
+    template_dir.mkdir(parents=True)
+    if template is not None:
+        (template_dir / f"step1.{engine.template_suffix}").write_text(template, encoding="utf-8")
+    cfg = Config(
+        output_dir=root / "outputs",
+        template_dir=template_dir,
+        steps=[StepConfig(step=1, engine=engine_name, **step_fields)],
+    )
+    seed = Structure(id="0", atoms=Atoms("H2", positions=[[0, 0, 0], [0.74, 0, 0]]))
+    ctx = build_context(cfg, cfg.steps[0], PipelineState(structures=(seed,)), engine)
+    return step.derive_step_key(ctx, cfg.steps[0], engine)
+
+
+@pytest.mark.parametrize(
+    ("engine_name", "template", "spellings"),
+    [
+        ("orca", "! GOAT XTB\n", (None, "goat", "GOAT")),
+        ("orca", "! Opt XTB2\n", (None, "opt_sp", "OPT+SP")),
+        ("qchem", "$rem\n  jobtype opt\n$end\n", (None, "opt_sp", "OPT+SP")),
+    ],
+)
+def test_a_step_keys_the_operation_its_outputs_are_read_as(
+    tmp_path: Path, engine_name: str, template: str, spellings: tuple[str | None, ...]
+):
+    """Leaving out the operation the template implies, or spelling it any legal way, is free.
+
+    The operation selects the reader, and the reader is what the key has to pin. Keyed as
+    spelled, the omission and the spelled-out operation were two configurations: writing
+    out what the template already implied re-keyed every row and recomputed the step.
+    """
+    keys = [
+        _key_over(tmp_path / str(i), engine_name, template, operation=spelling)
+        for i, spelling in enumerate(spellings)
+    ]
+    assert len({key.row_keys for key in keys}) == 1
+    assert len({key.fingerprint for key in keys}) == 1
+
+
+def test_a_change_in_what_the_template_infers_moves_the_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The same template read as another operation is another result, so another key.
+
+    Keyed as spelled, an omitted operation keyed the omission: an inspector that learned to
+    read the template differently moved no key, and ``resume`` served results read by the
+    previous reader.
+    """
+    import dataclasses
+
+    from chemrefine.engines.orca import inspect
+
+    before = _key_over(tmp_path / "before", "orca", "! Opt XTB2\n")
+    read_as = inspect.inspect_template
+    monkeypatch.setattr(
+        inspect,
+        "inspect_template",
+        lambda text: dataclasses.replace(read_as(text), operation="goat"),
+    )
+    after = _key_over(tmp_path / "after", "orca", "! Opt XTB2\n")
+    assert before.row_keys != after.row_keys
+
+
+def test_an_nms_step_keys_the_target_it_resolves_to(tmp_path: Path):
+    """An ``OptTS`` template with no ``target`` resolves ``ts``, and keys ``ts``.
+
+    It keyed the default ``minimum`` it never used, so spelling out the ``ts`` it did use
+    moved the criterion key, and ``resume`` distrusted every resolution on disk.
+    """
+    template = "! OptTS Freq XTB2\n"
+
+    def keyed(name: str, **options: object) -> str:
+        key = _key_over(tmp_path / name, "orca", template, nms=True, options=options)
+        return key.fingerprint
+
+    inferred = keyed("inferred")
+    assert inferred == keyed("spelled", target="ts")
+    assert inferred != keyed("other", target="minimum")
+
+
+def test_a_step_whose_template_is_missing_still_derives_a_key(tmp_path: Path):
+    """Nothing is inferred from a template that is not there, and nothing is refused either.
+
+    The missing template contributes no digest, so the step misses its cache, and the
+    actionable error arrives when the input is rendered — the key is not where a step
+    that asked for nothing to run learns its template is gone.
+    """
+    missing = _key_over(tmp_path / "missing", "orca", None, nms=True)
+    present = _key_over(tmp_path / "present", "orca", "! Opt Freq XTB2\n", nms=True)
+    assert missing.row_keys != present.row_keys
+    assert missing.fingerprint != present.fingerprint
+
+
+# ---------------------------------------------------------------------------
+# preflight_batches — the scheduler's refusals at t=0
+# ---------------------------------------------------------------------------
+
+
+def _templates(tmp_path: Path, *names: str) -> None:
+    """Write ``names`` into the config's template directory, as a scaffold would."""
+    templates = tmp_path / "templates"
+    templates.mkdir(exist_ok=True)
+    for name in names:
+        (templates / name).write_text("# starter\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("present", "refusal"),
+    [
+        (("cpu.slurm.header",), r"template not found: .*step2\.py"),
+        (("step2.py",), "SLURM header template not found"),
+    ],
+    ids=["step-template", "slurm-header"],
+)
+def test_the_walk_refuses_what_would_stop_a_steps_jobs(
+    tmp_path: Path, present: tuple[str, ...], refusal: str
+):
+    """A step's template and its batch's header are checked at t=0, not at the step's turn.
+
+    Both are refused by the step itself — the template by its ``prepare``, the header by
+    its batch plan — after every step before it has run, when the config decided them
+    before anything started.
+    """
+    from chemrefine.errors import ConfigError
+    from chemrefine.step import preflight_batches
+
+    _templates(tmp_path, *present)
+    mlip = StepConfig(step=2, engine="mlip", options={"device": "cpu"})
+    with pytest.raises(ConfigError, match=refusal):
+        preflight_batches(_config(tmp_path), [mlip], local=True)
+
+
+@pytest.mark.parametrize("latin1", ["step2.py", "cpu.slurm.header"])
+def test_the_walk_refuses_a_template_or_header_its_job_could_not_read(tmp_path: Path, latin1: str):
+    """Not UTF-8 text is refused at t=0, where the job's own reader would refuse it later.
+
+    Checked for existence only, a latin-1 ``Å`` in a comment passed the walk: the run
+    bootstrapped its seeds and was refused at the step's ``prepare`` (the template), or at
+    its first submission with the step's manifest already stamped (the header).
+    """
+    from chemrefine.errors import ConfigError
+    from chemrefine.step import preflight_batches
+
+    _templates(tmp_path, "step2.py", "cpu.slurm.header")
+    (tmp_path / "templates" / latin1).write_bytes("# Ångström\n".encode("latin-1"))
+    mlip = StepConfig(step=2, engine="mlip", options={"device": "cpu"})
+    with pytest.raises(ConfigError, match=rf"{re.escape(latin1)} is not UTF-8 text"):
+        preflight_batches(_config(tmp_path), [mlip], local=True)
+
+
+@pytest.mark.parametrize(
+    ("unreadable", "what"),
+    [("step2.py", "MLIP template"), ("cpu.slurm.header", "SLURM header template")],
+)
+def test_the_walk_refuses_a_template_or_header_this_account_cannot_read(
+    tmp_path: Path, unreadable: str, what: str
+):
+    """Another account's file is a ConfigError at t=0 naming it, not a bare PermissionError.
+
+    The walk reads both files as their consumers do, and an ``OSError`` out of that read
+    would escape the exit-code contract: ``chemrefine run`` would end in a traceback.
+    """
+    if os.geteuid() == 0:
+        pytest.skip("root reads everything; the permission wall cannot be built")
+    from chemrefine.errors import ConfigError
+    from chemrefine.step import preflight_batches
+
+    _templates(tmp_path, "step2.py", "cpu.slurm.header")
+    target = tmp_path / "templates" / unreadable
+    target.chmod(0)
+    mlip = StepConfig(step=2, engine="mlip", options={"device": "cpu"})
+    try:
+        with pytest.raises(ConfigError, match=re.escape(f"cannot read {what} {target}")):
+            preflight_batches(_config(tmp_path), [mlip], local=True)
+    finally:
+        target.chmod(0o644)
+
+
+_TRAINING_FACTS = "name: $RUN_NAME\nwork_dir: $RUN_DIR\ndevice: $DEVICE\nseed: $SEED\n"
+"""A MACE training template carrying the plan facts, and neither the dataset nor the start."""
+
+
+@pytest.mark.parametrize(
+    ("template", "refusal"),
+    [
+        (_TRAINING_FACTS, r"never references \$TRAIN_SET"),
+        (
+            f"{_TRAINING_FACTS}train_file: $TRAIN_SET\nfoundation_model: small_off\n",
+            r"never references \$FOUNDATION_MODEL",
+        ),
+    ],
+    ids=["dataset", "start"],
+)
+def test_the_walk_holds_a_training_template_to_its_trainers_rules(
+    tmp_path: Path, template: str, refusal: str
+):
+    """Refused at t=0, not at the step's ``prepare`` after the labelling steps have run."""
+    from chemrefine.errors import ConfigError
+    from chemrefine.step import preflight_batches
+
+    _templates(tmp_path, "cpu.slurm.header")
+    (tmp_path / "templates" / "step2.yaml").write_text(template, encoding="utf-8")
+    train = StepConfig(
+        step=2,
+        engine="mlip-train",
+        options={"task_name": "mace_off", "model_name": "small", "device": "cpu"},
+    )
+    with pytest.raises(ConfigError, match=refusal):
+        preflight_batches(_config(tmp_path), [train], local=True)
+
+
+@pytest.mark.parametrize(
+    ("engine", "template", "operation", "resolved"),
+    [
+        ("orca", {"step1.inp": b"! GOAT XTB\n"}, None, "goat"),
+        ("orca", {"step1.inp": b"! GOAT XTB\n"}, "OPT+SP", "opt_sp"),
+        ("qchem", {"step1.in": b"$rem\n  jobtype opt\n$end\n"}, None, "opt_sp"),
+        ("qchem", {"step1.in": b"$rem\n  jobtype opt\n$end\n"}, "sp", "sp"),
+        ("orca", {}, None, None),
+        ("orca", {"step1.inp": b"! Opt # \xc5\n"}, None, None),
+        ("fake", {}, "opt_sp", "opt_sp"),
+    ],
+    ids=[
+        "inferred",
+        "declared-wins",
+        "qchem-inferred",
+        "qchem-declared",
+        "missing",
+        "not-utf8",
+        "a-label",
+    ],
+)
+def test_a_context_carries_the_operation_its_outputs_are_read_as(
+    tmp_path: Path,
+    engine: str,
+    template: dict[str, bytes],
+    operation: str | None,
+    resolved: str | None,
+):
+    """Declared wins; omitted, the template decides; a template that cannot be read infers
+    nothing; an engine that infers nothing reads the field as a label."""
+    _templates(tmp_path)
+    for name, content in template.items():
+        (tmp_path / "templates" / name).write_bytes(content)
+    cfg = _config(tmp_path, engine=engine, operation=operation)
+    ctx = build_context(cfg, cfg.steps[0], PipelineState(), get_engine(engine))
+    assert ctx.operation == resolved
+
+
+def test_a_context_reads_its_template_only_to_infer_its_operation(
+    tmp_path: Path, text_reads: list[Path]
+):
+    """A declared operation leaves the template unread; an omitted one reads it once."""
+    _templates(tmp_path)
+    (tmp_path / "templates" / "step1.inp").write_text("! GOAT XTB\n", encoding="utf-8")
+    declared = _config(tmp_path, engine="orca", operation="goat")
+    ctx = build_context(declared, declared.steps[0], PipelineState(), get_engine("orca"))
+    assert ctx.template not in text_reads
+    omitted = _config(tmp_path, engine="orca", operation=None)
+    ctx = build_context(omitted, omitted.steps[0], PipelineState(), get_engine("orca"))
+    assert text_reads.count(ctx.template) == 1
+
+
+def test_the_key_holds_the_operation_the_context_carries(tmp_path: Path):
+    """The key reads the context's operation, the value every parse of the step reads."""
+    from dataclasses import replace
+
+    from chemrefine.step import derive_step_key
+
+    _templates(tmp_path)
+    (tmp_path / "templates" / "step1.inp").write_text("! Opt XTB2\n", encoding="utf-8")
+    cfg = _config(tmp_path, engine="orca", operation=None)
+    engine = get_engine("orca")
+    ctx = build_context(cfg, cfg.steps[0], _seed_state(["0"]), engine)
+    assert ctx.operation == "opt_sp"
+    rows = derive_step_key(ctx, cfg.steps[0], engine).manifest_rows()
+    goat = derive_step_key(replace(ctx, operation="goat"), cfg.steps[0], engine).manifest_rows()
+    assert rows["0"][0] != goat["0"][0]
+
+
+def test_the_walk_refuses_a_template_its_operation_could_not_be_inferred_from(tmp_path: Path):
+    """The context builds over a template that is not UTF-8 text; the walk's own read of it
+    refuses it by name, before anything runs."""
+    from chemrefine.step import preflight_batches
+
+    _templates(tmp_path, "cpu.slurm.header")
+    (tmp_path / "templates" / "step1.inp").write_bytes("! Opt # \u00c5\n".encode("latin-1"))
+    cfg = _config(tmp_path, engine="orca", operation=None)
+    with pytest.raises(ConfigError, match=r"step1\.inp is not UTF-8 text"):
+        preflight_batches(cfg, cfg.steps, local=True)
+
+
+def test_the_walk_names_an_inferred_operation_without_a_reader_once(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    """Said once, when the run starts, rather than once per output the step reads."""
+    import logging
+
+    from chemrefine.step import preflight_batches
+
+    _templates(tmp_path, "cpu.slurm.header")
+    (tmp_path / "templates" / "step1.inp").write_text("! B3LYP def2-SVP IRC\n", encoding="utf-8")
+    cfg = _config(tmp_path, engine="orca", operation=None)
+    with caplog.at_level(logging.WARNING, logger="chemrefine.step"):
+        preflight_batches(cfg, cfg.steps, local=True)
+    assert caplog.text.count("final structure") == 1 and "'irc'" in caplog.text
+
+
+def test_a_gpu_step_meets_the_budget_the_run_resolves(tmp_path: Path):
+    from chemrefine.errors import ConfigError
+    from chemrefine.step import preflight_batches
+
+    _templates(tmp_path, "step2.py", "cuda.slurm.header")
+    cfg = _config(tmp_path).model_copy(update={"max_gpus": 0})
+    cuda = StepConfig(step=2, engine="mlip", options={"device": "cuda"})
+    with pytest.raises(ConfigError, match=r"step 2 needs 1 GPU\(s\) but the budget is 0"):
+        preflight_batches(cfg, [cuda], local=True)
+
+
+def test_a_walk_with_nothing_to_refuse_passes(tmp_path: Path):
+    """A runnable scheduled step passes, and an inline engine (the fake) is not scheduled."""
+    from chemrefine.step import preflight_batches
+
+    _templates(tmp_path, "step2.py", "cpu.slurm.header")
+    cfg = _config(tmp_path)
+    preflight_batches(cfg, [*cfg.steps, StepConfig(step=2, engine="mlip")], local=True)
+
+
+def test_a_scheduled_engine_that_reads_no_template_is_not_asked_for_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Being template-driven is a capability, not a given: the walk asks it of the engine.
+
+    Every bundled job engine reads a template, but :class:`~chemrefine.engines.api.
+    TemplateDriven` is optional by design — an engine that fabricates or passes structures
+    through reads none — so a scheduled engine without one still has its batch planned.
+    """
+    from chemrefine import step as step_module
+
+    asked: list[str] = []
+
+    class Templateless:
+        """Satisfies the scheduler's protocol and declares no template."""
+
+        name = "templateless"
+        output_globs = ("*.out",)
+
+        def prepare(self, ctx): ...
+        def submit(self, inputs, ctx): ...
+        def parse(self, inputs, ctx): ...
+        def run_block(self, ctx, inp_path, out_path): ...
+        def pal(self, ctx):
+            return 1
+
+        def slurm_layout(self, ctx):
+            asked.append("slurm_layout")
+            return (1, 1)
+
+        def single_node(self, ctx):
+            return False
+
+        def gpus(self, ctx):
+            return 0
+
+        def memory_mb(self, ctx):
+            asked.append("memory_mb")
+            return
+
+        def output_dirs(self, ctx):
+            return ()
+
+        def extra_header_fields(self, ctx):
+            return ()
+
+    monkeypatch.setattr(step_module, "get_engine", lambda _name: Templateless())
+    _templates(tmp_path, "cpu.slurm.header")
+    step_module.preflight_batches(
+        _config(tmp_path), [StepConfig(step=2, engine="fake")], local=True
+    )
+    assert {"slurm_layout", "memory_mb"} <= set(asked), "its batch was planned"

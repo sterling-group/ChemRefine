@@ -8,21 +8,25 @@ version is tagged.
 
 ## [2.0.0] — Unreleased
 
-A ground-up rewrite of the v1.3.1 pipeline. Legacy YAML configs and
-flag-style CLI invocations keep working through a translation layer that
-warns once per deprecated spelling — see
+A ground-up rewrite of the v1.3.1 pipeline. A translation layer rewrites
+the v1.3.1 spellings in a YAML config or a flag-style CLI invocation to
+the current ones and reports every rewrite as a deprecation warning. What
+it cannot translate — `calculation_type`, an `engine:` left to v1.3.1's
+`dft` default, a training template — is a hand edit; see
 [migrating from v1 to v2](https://sterling-group.github.io/ChemRefine/get-started/upgrading-from-v1/)
-for the full map.
+for those and the full map.
 
 ### Deprecated
 
 - The v1.3.1 compatibility layer — legacy YAML keys (`calculation_type` aside,
-  which already raises), the `mlff*`/`dft` engine spellings, the `sample_type`
+  which already raises), the `MLFF`/`DFT` engine spellings, the `sample_type`
   block, and the flag-style CLI (`chemrefine CONFIG --rebuild_cache N`) — is
-  scheduled for removal in **3.0.0**. It warns once per rewritten feature today.
-  Flags the translator does not map pass through to the subcommand CLI, so the
-  current flags work in the legacy spelling (`chemrefine cfg.yaml --dry-run`)
-  and a flag neither CLI knows is refused loudly rather than silently dropped.
+  scheduled for removal in **3.0.0**. Until then it reports every rewrite as a
+  deprecation warning, and a file that sets a v1.3.1 key and its current spelling to
+  different values is refused, naming both. Flags the translator does not map pass
+  through to the subcommand CLI, so the current flags work in the legacy spelling
+  (`chemrefine cfg.yaml --dry-run`), and a flag neither CLI knows is refused,
+  where v1.3.1 ignored an unknown flag silently.
   See [migrating from v1 to v2](https://sterling-group.github.io/ChemRefine/get-started/upgrading-from-v1/).
 
 ### Added
@@ -178,34 +182,27 @@ for the full map.
   checks, relative paths and scratch copy-back support.
 
 - **A per-step gradient timeout for the ExtOpt engines.** `gradient_timeout_seconds`
-  (default `600`) bounds one call of the bridge ORCA invokes per geometry. The old bound
-  was fixed, and its expiry read as "server unreachable" — or, for a gradient the server
-  was still computing, as a traceback in the wrapper. Expiry is now recorded as a timeout
-  that names the knob. The cache key of every `mlip-extopt` / `pyscf-extopt` step moves
-  with the new knob — the options payload it digests gained a field — so a tree cached
-  before it recomputes those steps on `resume`, and `rebuild-cache` refuses such a tree as
-  foreign: `rerun N` is the migration.
+  (default `600`) bounds one call of the bridge ORCA invokes per geometry, where v1.3.1's
+  wrapper waited on its server indefinitely. Expiry is recorded as a timeout that names
+  the knob.
 - **Every declared knob is a script placeholder, and the whole model is `$OPTIONS_JSON`.**
   A `stepN.py` for `mlip` or `pyscf` reads any field of its engine's options model as
   `$UPPERCASE` (`$MODEL_NAME`, `$BASIS`, `$GPU`, `$CORES`, …; an unset knob renders
-  empty) where each engine used to list a few names by hand, and
-  `options = json.loads("$OPTIONS_JSON")` takes the validated options whole — escaped
-  so quotes, backslashes, newlines and `$` in a value survive the literal. Only declared
-  knobs are placeholders: any other `$WORD` stays as written, and a key the model does
-  not declare never reaches the script. For a template's own settings, `mlip` and
+  empty), and `options = json.loads("$OPTIONS_JSON")` takes the validated options whole —
+  escaped so quotes, backslashes, newlines and `$` in a value survive the literal. Only
+  declared knobs are placeholders: any other `$WORD` stays as written, and a key the model
+  does not declare never reaches the script. For a template's own settings, `mlip` and
   `pyscf` steps take an `extra:` mapping — rendered as `$EXTRA` (a Python dict literal)
   and inside `$OPTIONS_JSON` — so a key you invent is deliberate and a typo of a real
-  knob still warns; the engines that render no template refuse it. The cache key of
-  every `mlip`/`pyscf` step moves with the new knob — the options payload it digests
-  gained `extra` — so a tree cached before it recomputes those steps on `resume`, and
-  `rebuild-cache` refuses such a tree as foreign: `rerun N` is the migration.
+  knob still warns; the engines that render no template refuse it.
 - **Config tooling** (`chemrefine validate | scaffold | schema | engines`):
   `validate` reports every finding at once — pydantic errors with field locations,
   unknown engines, bad values for declared option knobs, invalid NMS knobs — plus
   warnings for the silent no-ops (undeclared option keys, `nms: true` on an engine
   that cannot NMS, a seed `input:`, step templates and SLURM headers that do not exist
   yet, resolved the way dispatch resolves them); warnings never block, an unrunnable
-  config exits 2.
+  config exits 2. A run logs the same undeclared-key warning when it starts, so a
+  `resume`, the GUI's Run button and an agent's `start_run` report a misspelt knob too.
   `validate` and `load_config` enforce the same refusals: a non-string top-level
   key — an unquoted `on:`, `yes:` or `no:`, which YAML 1.1 parses as a boolean —
   is the documented validation error, and `template_dir` / `output_dir` /
@@ -230,13 +227,15 @@ for the full map.
   (minimum-vs-TS from cached imaginary modes) and `analyze_mode` (which atoms and
   bonds a normal mode moves — reaction-coordinate validation). Contracts the tools
   pin down: `start_run` refuses a `target` carrying a `run`/`resume` subcommand,
-  `run_status(log_tail_lines=0)` returns an empty tail, a disk failure from
-  `save_config`/`write_template`/`scaffold_templates` surfaces as the documented
-  `ConfigError`, and a `build_structures` call owns its output directory's seed
-  set — earlier `structure_*.xyz` are cleared and a call that fails partway
-  leaves none behind, so `input:` directory-seeding reads exactly what the call
-  reported. The packaged operating guide ships as the `chemrefine://guide`
-  resource, with its vocabulary pinned to the code by tests.
+  `run_status(log_tail_lines=0)` returns an empty tail, a file the filesystem
+  refuses to `save_config`, `write_template`, `scaffold_templates` or
+  `build_structures` is the documented write refusal (`WriteRefusedError`, exit
+  code 11) naming it, and a `build_structures` call owns its output directory's
+  seed set — earlier `structure_*.xyz` are cleared and a call that stops
+  partway, a full disk included, leaves none behind, so `input:`
+  directory-seeding reads exactly what the call reported. The packaged
+  operating guide ships as the `chemrefine://guide` resource, with its
+  vocabulary pinned to the code by tests.
 - **Workflow-builder GUI** (`chemrefine gui`, extra `chemrefine[gui]`): a local
   two-pane web app (127.0.0.1 behind a per-session token, which the page moves out
   of the launch URL into the tab's `sessionStorage` on load so a bookmark or a
@@ -244,7 +243,8 @@ for the full map.
   forwarding setup written once keeps working; kernel-assigned when that port is
   taken) — click-through forms
   rendered from the live schema on the left, the `input.yaml` on the right, emitted
-  and parsed server-side only. Validate anchors findings to fields; Save…/scaffold/
+  and parsed server-side only; the executables row suggests the keys the registered
+  engines read. Validate anchors findings to fields; Save…/scaffold/
   inline template editing; a run dashboard (start/resume/rerun-errors behind
   confirmations, polling status, paginated `steps.csv` results); and, with the
   `[agent]` extra, an agent chat panel whose mutating tool calls arrive as allow/deny
@@ -263,11 +263,28 @@ for the full map.
   every path (CLI flags, the `CHEMREFINE_LLM_*` variables, the GUI chat panel).
   `--check` verifies the configured endpoint and names the fix without downloading
   anything — model choice and site policy stay the user's (see the new
-  platforms/model-policy docs page).
+  platforms/model-policy docs page). A failed turn reads the same in the terminal and
+  the GUI panel — a tool's crash as that tool's, with its traceback in the log, anything
+  else as the model endpoint failing — and so does a model the provider cannot place,
+  found before the first turn.
+- **A step that omits `operation:` takes it from its template.** v1.3.1 required
+  `operation:` on every step. An ORCA-family step reads its run kind from the template's
+  `!` keywords and the blocks ORCA accepts in their place — a `%geom … Scan` is a relaxed
+  scan, a `%docker` or `%solvator` block a docking or a solvation (a `! GOAT`, `! DOCKER`
+  or `! SOLVATOR` keyword outranks either block, and `%solvator` outranks `%docker`), and
+  a reaction path, a band of images or a trajectory is named for what it is
+  (`irc` / `neb` / `md`) and read as its final structure until a reader of its own joins,
+  while a run that ends in a TS optimisation — `OptTS`, `ScanTS`, `NEB-TS` — is read as
+  that saddle and targets `ts` for normal-mode sampling;
+  a Q-Chem step reads its `JOBTYPE`. An explicit `operation:` always wins; one that
+  reads the outputs unlike what the template runs (`opt_sp` over a `! GOAT` template reads
+  one structure, never the ensemble) draws a warning when the run starts and from
+  `chemrefine validate`.
 - **Q-Chem engine** (`engine: qchem`): per-structure Q-Chem jobs from a `stepN.in`
   template, with the geometry generated into job 1's `$molecule` block (only job 1 of a
   multi-job `@@@` chain is edited — a later `$molecule read $end` survives untouched —
-  and a block partitioned into fragments is refused by name). Parallelism is
+  and a block partitioned into fragments is refused by name when the run starts).
+  Parallelism is
   CLI-side, as Q-Chem wants it: `options.cores` renders `-nt N` and is allocated as
   `--ntasks=1 --cpus-per-task=N`; `options.nprocs` opts into MPI (`-mpi -np P [-nt N]`,
   allocated `P×N` — partial method support, so never a default). The install environment
@@ -275,30 +292,34 @@ for the full map.
   own documented `QCAUX=$QC/qcaux` default, `qcaux` overrides it for sibling layouts —
   or from a `module load` in the SLURM header; `device: cuda` and `backend_python`,
   inherited knobs nothing here reads, are refused at preflight. `QCSCRATCH` is the
-  per-job work dir; the
-  job always runs with a savename so key scratch (MOs) survives, and `options.save`
-  copies it back to the structure dir. The `operation:` vocabulary is
-  `sp` / `opt_sp` / `freq` — the GUI dropdown and the schema document pick it up —
-  an unknown operation is refused at the run's preflight, and a step that omits
-  `operation:` has its run type inferred from the template's `JOBTYPE` — `pes_scan`
+  per-job work dir; the job always runs with a savename so key scratch (MOs) survives,
+  and `options.save` copies it back to the structure dir. The `operation:` vocabulary is
+  `sp` / `opt_sp` / `freq` — the GUI dropdown and the schema document pick it up — an
+  unknown operation is refused at the run's preflight, and a step that omits
+  `operation:` has its run type inferred from the template's `JOBTYPE`: `pes_scan`
   infers `pes`, `rpath` infers `irc`, `aimd` infers `md` and the string methods keep
-  their names, engine-neutral words that fan a multi-geometry output out into its
-  geometries; a job type the inspector does not list runs as `sp`. NMS-capable:
-  `jobtype ts` targets the sampling and a frequency job — `jobtype freq` in an `@@@`
-  chain, or `final_vibrational_analysis true` in the optimisation's own `$geom_opt`
-  block — gates it; the frequency parse maps Q-Chem's 3N−6 vibrational modes onto the
-  trivial-modes-first tensor the coordinator expects. Geometry is exchanged in Ångström only — a template setting
-  `$rem input_bohr` is refused by name, since the writer emits Å and the reader
-  assumes it. The output reader is deliberately minimal (final energy + last
-  geometry) pending the full parser set.
-- **Memory-aware SLURM requests**: an input that declares its memory now shapes its
-  allocation. ORCA's `%maxcore` requests `ceil(maxcore × pal ÷ 0.75)` (maxcore is a
-  promise ORCA overshoots per process — the 75% rule); Q-Chem's `mem_total` requests its
-  declared peak (the scaffolded Q-Chem starter declares one: without it Q-Chem runs at
-  its own 2000 MB default, however much SLURM grants). A header whose own `--mem`/`--mem-per-cpu` already covers the
-  requirement stands untouched; a short or absent one is extended to `--mem-per-cpu`,
-  with the override logged. Inputs that declare nothing keep the header's policy,
-  exactly as before.
+  their names — the engine-neutral words for a multi-geometry run, each read as its final
+  structure with a warning that says so — and a job type the inspector does not list
+  runs as `sp`. NMS-capable: `jobtype ts` targets the sampling and a frequency job —
+  `jobtype freq` in an `@@@` chain, or `final_vibrational_analysis true` in the
+  optimisation's own `$geom_opt` block — gates it; the frequency parse numbers Q-Chem's
+  vibrational modes behind six zero columns, so the tensor and the frequency table share
+  one index. Geometry is exchanged in Ångström only — a template setting
+  `$rem input_bohr` is refused by name when the run starts, since the writer emits Å and
+  the reader assumes it. Each output is read in one pass: the final energy and geometry, the forces,
+  thermochemistry and frequency table where the run printed them, and whether it
+  converged and terminated normally.
+- **Memory-aware SLURM requests**: an input that declares its memory shapes its
+  allocation, where v1.3.1 submitted every job with the header's memory as written.
+  ORCA's `%maxcore` requests `ceil(maxcore × pal ÷ 0.75)` (maxcore is a promise ORCA
+  overshoots per process — the 75% rule); Q-Chem's `mem_total` requests its declared
+  peak (the scaffolded Q-Chem starter declares one: without it Q-Chem runs at its own
+  2000 MB default, however much SLURM grants). A header whose own `--mem`/`--mem-per-cpu`
+  already covers the requirement stands untouched; a short or absent one is extended to
+  `--mem-per-cpu`, with the override logged. A header that grants its memory with
+  `--mem-per-gpu` stands as written — `sbatch` takes one memory directive — and a
+  warning says the requirement is not enforced. Inputs that declare nothing keep the
+  header's policy.
 - Per-step ensemble XYZ files: every step leaves `stepN_ensemble.xyz` (all of
   its final structures, one multi-frame XYZ) and `stepN_survivors.xyz` (the
   subset the `sample:` filter kept) in its step directory. Frames are sorted
@@ -309,21 +330,35 @@ for the full map.
 - One driver per output tree: every run holds an advisory lock
   (`<output_dir>/.chemrefine.lock`) for its whole duration, and a second
   `chemrefine` pointed at the same tree exits with code `10` instead of
-  archiving and resubmitting the first one's in-flight work. A lock left by a
-  driver that died on the same host is reclaimed automatically; one left on
-  another host must be deleted by hand once that run is known dead (the error
-  says so). A `scancel`-ed (SIGTERM'd) driver exits in an orderly way (code
-  143), releasing the lock and terminating its local jobs — only a genuine
-  SIGKILL can strand a lock, and the same-host dead-pid reclaim covers that
-  case. `run_status`'s holder payload carries a three-valued `alive` field:
-  `true`/`false` for a same-host holder, `null` for a holder on a foreign host
-  no status read can probe.
+  archiving and resubmitting the first one's in-flight work. The lock is a
+  hard link, so the tree must sit on a filesystem that supports them: on one
+  that does not (vfat/exfat, some FUSE and SMB shares) the run is refused with
+  code `10` before anything runs. A lock left by a driver that died on the
+  same host is reclaimed automatically; one left on another host must be
+  deleted by hand once that run is known dead (the error says so). A
+  `scancel`-ed (SIGTERM'd) driver exits in an orderly way (code 143),
+  releasing the lock and terminating its local jobs — only a genuine SIGKILL
+  can strand a lock, and the same-host dead-pid reclaim covers that case. A
+  driver's jobs hold the tree after it as well: each batch records a tag before
+  it asks `sbatch` for its first job and names every job under it
+  (`step1_0.cr1f3a9c21b0`, where v1.3.1 named a job after its input file
+  alone), each submission records the job's id or a local job's pid, and a new
+  run that finds a recorded job still queued or running — by id, by pid, or by
+  a name under a recorded tag, whichever account submitted it — exits with code
+  `10` before it touches the tree.
+  `run_status`'s holder payload carries a three-valued `alive` field:
+  `true`/`false` for a same-host holder, `null` for a holder no status read can
+  probe: one on a foreign host, or one whose lock names a number no process
+  can have.
 - Engine plugin system: a `CalculationEngine` protocol plus a registry, with
   four documented base shapes for new engines (`engines/api.py`). Plugins and
   MLIP backends are **auto-discovered** — a new engine package or backend
   module is dropped in and registers itself, with no central import list to
   edit. Bundled engines: `orca`, `mlip`, `mlip-extopt`, `mlip-train`,
-  `pyscf`, `pyscf-extopt`, `qchem`, `qiskit`.
+  `pyscf`, `pyscf-extopt`, `qchem`, `qiskit`, `qiskit-experiment`. A template-driven engine declares the starter
+  `chemrefine scaffold` writes for it, and registration refuses an engine that
+  declares part of a capability: a template engine without its starter, a
+  preflight hook without its sentence.
 - Modular Qiskit Nature ground-state single points: strict registries make the
   mapper, algorithm, ansatz/operator pool, initial state, estimator, optimizer,
   and initial point independently selectable in YAML. Built-ins cover exact
@@ -346,77 +381,108 @@ for the full map.
   tutorial reports all three solver results through the normal CLI outputs.
 - Subcommand CLI — `run`, `resume`, `rerun [step]`, `rerun-errors [step]`,
   `rebuild-cache [step]`, `rebuild-nms [step]` — with documented process
-  exit codes per failure class.
-- Per-step result cache fingerprinted over the step config **and** the
-  parent structures' content; `resume` re-executes only what changed.
-  Filter-only (`sample:`) edits refilter cached results without re-running
-  calculations.
-- Per-step failure policy `on_failure: stop | skip | best` with a
-  `failed_jobs.json` ledger; `resume` / `rerun-errors` re-attempt only the
-  still-failed structures of a `stop` step. Changing a step's `on_failure` and
+  exit codes per failure class, among them `11` for a write the filesystem
+  refuses (a full disk or quota, a read-only mount, a directory this account
+  cannot write) — in the run's output tree, or of the templates `scaffold`
+  writes; the refusal names the file.
+- Per-step result cache: filter-only (`sample:`) edits refilter cached results
+  without re-running calculations, and a step cache that is corrupt or cannot
+  be read is treated as missing, where v1.3.1 stopped with a traceback; any
+  other `_cache/` document that cannot be read, a directory of the run's tree
+  that cannot be listed, or a trained model that cannot be read to record it,
+  stops the run as a cache error (exit code 7).
+- Per-step failure policy `on_failure: stop | skip | best`. Failures are
+  ledgered in `failed_jobs.json`, and `resume` / `rerun-errors` re-attempt only
+  the still-failed structures of a `stop` step. A job whose script recorded a
+  non-zero exit status, or started and was cut down before it recorded any, is
+  a failure wherever its engine cannot read from the output how the program
+  ended, however complete that output reads. Changing a step's `on_failure` and
   resuming takes effect even over a cached step: ledgered failures are
   re-attempted and the step is re-finalized under the new policy, and successes
   are never recomputed (`stop` ↔ `skip` edits are a free cache hit, since both
   store the same results). Under `best`, a backfilled structure carries no
   thermochemistry and is simply excluded from rankings on `gibbs`, `enthalpy`
   or `electronic_zero_point`; only a step where *nothing* has the requested
-  energy is a config error.
+  energy is a config error. A backfill of the submitted input is that input's
+  geometry and lineage alone, as a step-1 seed arrives, so it is cached and
+  ledgered but never ranked on an energy from the step before.
 - Automatic convergence retries: a structure that fails to converge is
   re-attempted, and the retry joins the step's own throttled queue the moment
-  a slot frees, overlapping the rest of the batch. Results return in manifest
-  order, so a step that retried changes `parents_digest` and re-runs its
-  downstream steps once, settling after one run. `job_timeout_seconds` is a
-  **stall deadline** — the longest a step may go with *nothing* finishing —
-  whose clock restarts on every completion (and follows the array's *tasks*
-  under `slurm_array: true`); a batch that keeps draining never trips it,
-  however long the step takes.
+  a slot frees, overlapping the rest of the batch. Results keep manifest
+  order, so a retry never reorders the step's structures. `job_timeout_seconds`
+  is a **stall deadline** — the longest a step may go with *nothing*
+  finishing — whose clock restarts on every completion (and follows the
+  array's *tasks* under `slurm_array: true`); a batch that keeps draining
+  never trips it, however long the step takes.
 - Two-round normal-mode sampling (`nms: true`) with target-aware displacement
   (`minimum` / `ts` / `random`); tuning the search parameters re-attempts only
-  the unresolved parents. `random` draws displacement modes only from a
-  molecule's vibrational modes — translations and rotations are never
-  candidates, and a structure with none to draw from (a diatomic) simply
-  yields no displacements. A `ts_mode_index` that names no imaginary mode of
-  the structure is rejected up front, so the mode the setting exists to
-  preserve — the reaction coordinate — is never displaced. After sampling,
-  `stepN/<id>/` describes a single calculation: the round-1 frequency job is
-  archived in the same `attemptK/` as its displaced children, and the winning
-  child's geometry, output, orbitals and Hessian are promoted to the
-  structure's canonical path, so the files there all agree.
-- Shared ExtOpt HTTP server: ORCA optimises on gradients served by an MLIP
-  or PySCF backend in the same SLURM job (kernel-assigned ports, health
-  probe, clean teardown). A single-environment ExtOpt step requires flask and
-  waitress at preflight — the run fails before submission with an error naming
-  both fixes (`pip install "chemrefine[server]"`, or
-  `chemrefine backends install <extra>`) — and a server that cannot start
-  logs one actionable line to its `--log-file`, the file the job's failure
-  path tails.
+  the unresolved parents. `random` draws displacement modes from the frequency
+  table the engine's parse names — the vibrations and any imaginary modes;
+  translations and rotations are never candidates, and a structure with no
+  table yields no displacements, with a warning. Its children are computed in
+  the second round like any target's, where v1.3.1's `random` mode handed the
+  displaced geometries to the next step without computing them. A
+  `ts_mode_index` that names no imaginary mode of the structure is rejected up
+  front, so the mode the setting exists to preserve — the reaction coordinate —
+  is never displaced. After sampling, `stepN/<id>/` describes a single
+  calculation: the round-1 frequency job is archived in the same `attemptK/` as
+  its displaced children, and the winning child's geometry, output, orbitals
+  and Hessian are promoted to the structure's canonical path, so the files
+  there all agree. The structure's cache record names the child it was resolved
+  from (`resolved_from`), and its `attemptK/` keeps a `resolution.json` saying
+  the same; v1.3.1 named the winner only in its log. An ORCA template requests the
+  frequencies sampling needs with a `Freq`, `NumFreq` or `AnFreq` keyword, or with
+  `NumFreq true` / `AnFreq true` in a `%freq` block. A step whose input requests none is
+  refused when the run starts, and `chemrefine validate` reports it on the step's `nms`
+  field, where v1.3.1 ran the step and skipped each structure for want of a frequency
+  table.
+- Shared ExtOpt HTTP server: ORCA optimises on gradients served by an MLIP or
+  PySCF backend in the same SLURM job (kernel-assigned ports, where v1.3.1
+  bound every server to the step's `bind` address, `127.0.0.1:8888` by
+  default; health probe, clean teardown). The job starts ORCA once the server
+  answers its health probe, where v1.3.1 started it after a fixed 10 s; it
+  waits up to an hour for a server still loading its model (on a cold cache,
+  downloading it) and gives up on one that answers nothing for two minutes.
+  The server answers one call at a time from one loaded model, where v1.3.1
+  ran four worker threads that could each load their own. `/calculate` serves
+  only a request carrying the run's bearer token, written `0600` beside
+  `server.url`, so another user on a shared node cannot drive the server;
+  v1.3.1's served any process on the node. A single-environment ExtOpt step
+  requires flask and waitress at preflight — the run fails before submission
+  with an error naming both fixes (`pip install "chemrefine[server]"`, or
+  `chemrefine backends install <extra>`) — and a server that cannot start logs
+  one actionable line to its `--log-file`, the file the job's failure path
+  tails. Both ExtOpt engines read their options strictly, the NMS knobs beside
+  the server's own, so a misspelled key is refused before anything is
+  submitted, where v1.3.1's `mlff` block ignored a key it did not read. A
+  template whose `!` line does not name `ExtOpt` is refused when the run starts,
+  where v1.3.1 ran ORCA's own method under the MLFF label while its server idled.
 - PySCF engines: `pyscf` runs each structure through the step's own rendered
-  Python script, and `pyscf-extopt` serves gradients to ORCA through the ExtOpt
-  server. `pyscf-extopt` validates its options strictly — an unrecognized or
-  misspelled option fails the step rather than silently running with defaults.
-  Both engines require the level of theory to be named — `basis`, and `xc`
-  for `method: dft` — the direct engine refusing at preflight: every other
-  engine makes the user say it (ORCA in the template's `!` line, Q-Chem in
-  `$rem`), and a silent default would compute at a level nobody chose. The
-  options model carries no `xc`/`basis` defaults anywhere any more, which
-  also re-keys the cache rows of pyscf steps recorded under the old implicit
-  `pbe` — `chemrefine rerun` such a step, or strip its manifest's row
-  provenance and `rebuild-cache` to adopt the outputs under the new keys.
-  `strict_scf`
-  (default on) refuses to serve a gradient from an SCF that did not converge:
-  PySCF returns the last iterate rather than raising, and ORCA's `.out` records
-  only its own geometry convergence, so an unconverged result would otherwise
-  rank unmarked against converged siblings; set `strict_scf: false` to accept
-  such gradients knowingly. `save_tensors` is restricted-only — an open-shell
-  (UHF/UKS) step is refused at prepare, before anything submits, naming the
-  knob and the multiplicity. A `device: cuda` step requires the gpu4pyscf
-  stack: the preflight derives the requirement from the step's options and
-  fails by name, pointing at the `pyscf-gpu` extra, when the environment lacks
-  it. Step scripts (`mlip` and `pyscf` alike) return positions and gradients
-  as `(N, 3)` arrays — a flat `(3N,)` gradient is an ordinary `UNPARSEABLE`
-  ledger entry naming the atom count — and a required output field must be
-  present and non-null: a malformed output document is a ledgered per-structure
-  parse failure, never a crash.
+  Python script, and `pyscf-extopt` serves gradients to ORCA through the
+  ExtOpt server. Both engines require the level of theory to be named —
+  `basis`, and `xc` for `method: dft` — the direct engine refusing at
+  preflight: every other engine makes the user say it (ORCA in the template's
+  `!` line, Q-Chem in `$rem`), and a silent default would compute at a level
+  nobody chose. `strict_scf` (default on) refuses to serve a gradient from an
+  SCF that did not converge: PySCF returns the last iterate rather than
+  raising, and ORCA's `.out` records only its own geometry convergence, so an
+  unconverged result would otherwise rank unmarked against converged siblings;
+  set `strict_scf: false` to accept such gradients knowingly. `save_tensors`
+  is restricted-only — an open-shell (UHF/UKS) step is refused when the run
+  starts and by `chemrefine validate`, naming the knob and the multiplicity. A
+  `device: cuda` step requires the gpu4pyscf stack: the preflight derives the
+  requirement from the step's options and fails by name, pointing at the
+  `pyscf-gpu` extra, when the environment lacks it. Step scripts (`mlip` and
+  `pyscf` alike) return positions and gradients as `(N, 3)` arrays — a flat
+  `(3N,)` gradient is an ordinary `UNPARSEABLE` ledger entry naming the atom
+  count — and a required output field must be present and non-null: a
+  malformed output document is a ledgered per-structure parse failure, never a
+  crash. A script reports its own convergence as `converged`, a boolean the
+  `mlip` starter takes from its optimiser and the `pyscf` starter from its
+  SCF, so an optimiser that runs out of steps, or an SCF that does not
+  converge, is ledgered as a convergence failure and retried once from its
+  best geometry; a `converged` that is not a boolean is that structure's parse
+  failure, and one left unset reports nothing.
 - Per-backend MLIP extras (`mlip-fairchem`, `mlip-mace`, `mlip-sevenn`,
   `mlip-orb`, `mlip-chgnet`) and a backend-agnostic calculator factory. Each
   backend installs into its own dedicated environment (their torch/e3nn trees
@@ -426,29 +492,36 @@ for the full map.
   provisions one env per backend (built with the same tool that created the
   current env — conda / uv / venv) and steps resolve them **by name**, so
   conflicting MLIP stacks (e.g. MACE + UMA) run side by side in one pipeline.
-  Every run validates its steps' backends before any job submits. Each env is
-  built on **the Python its backend supports**, not the orchestrator's: every
-  backend extra states which Pythons it installs on (`mlip-orb` 3.12 only;
-  `mlip-chgnet` up to 3.12; `mlip-mace` up to 3.13), `backends install` builds
-  on the newest one it claims — stopping with the ways out when no such
-  interpreter is available — and `--python` (a version, a command name, or a
-  path) overrides the choice. An env built on a Python its backend excludes is
-  refused rather than installed into, because pip succeeds there having
-  installed nothing.
+  Every run validates its steps' backends before any job submits. That
+  check covers the ChemRefine inside each env: an editable install is
+  mirrored into it as an editable install of the same checkout, and an env
+  holding another source or version is refused, naming the
+  `chemrefine backends install <extra>` that reconciles it. Each env is
+  built on **the Python its backend supports**, not the orchestrator's:
+  every backend extra states which Pythons it installs on (`mlip-orb` 3.12
+  only; `mlip-chgnet` up to 3.12),
+  `backends install` builds on the newest one it claims — stopping with the
+  ways out when no such interpreter is available — and `--python` (a
+  version, a command name, or a path) overrides the choice. An env built on
+  a Python its backend excludes is refused rather than installed into,
+  because pip succeeds there having installed nothing.
 - **Every shipped MLIP backend fine-tunes** — v1 trained MACE only.
   `task_name: sevenn | chgnet | orb` join MACE and the FAIRChem heads as
   `mlip-train` selections, so the family `[mlip]` installs by default trains
   too; the `mlip-sevenn` floor is 0.11.1, the release with the unified
   `sevenn train` CLI. Libraries without a charge/spin channel warn instead of
-  silently fitting an ion as neutral data, and running what you trained is the
-  same `model_path:` line for all five. FAIRChem's dataset is an ASE database
-  per split — labels on a `SinglePointCalculator`, `metadata.npz` beside each,
-  one directory per split because FAIRChem resolves a missing `metadata_path`
+  silently fitting an ion as neutral data, and running what you trained is
+  the same `model_path:` line for all five. An ORB model with a stress
+  output fine-tunes with that output switched off, and the job warns; the
+  `mlip-orb` floor is orb-models 0.6.2, the first release with
+  `disable_stress()`. FAIRChem's dataset is an ASE database per split —
+  labels on a `SinglePointCalculator`, `metadata.npz` beside each, one
+  directory per split because FAIRChem resolves a missing `metadata_path`
   against the database's *parent*. The worked example ships at
   `examples/tutorials/fairchem_finetune` — label with UMA, fine-tune through
-  fairchem's own recipe collapsed into one commented config, run the produced
-  checkpoint (the UMA weights themselves stay behind a gated Hugging Face
-  repo).
+  fairchem's own recipe collapsed into one commented config, run the
+  produced checkpoint (the UMA weights themselves stay behind a gated
+  Hugging Face repo).
 - SLURM-optional execution: the generated scripts run unchanged under
   `bash` with the same core/GPU throttling, runlogs, and artifacts. Local GPU
   jobs run inside the allocation the run inherited: `CUDA_VISIBLE_DEVICES` is
@@ -465,114 +538,143 @@ for the full map.
   arrays divides `max_cores` among the chunks, so together they never exceed
   the budget; a share is not returned when a sibling chunk drains early, so
   the tail of an N-chunk step runs at up to 1/N of the budget.
-- Seeding from a multi-frame `.xyz`, a directory of `.xyz` files (all
-  frames), or a CSV of SMILES (deterministic 3D embedding).
+- Seeding takes every frame as a structure — of a multi-frame `.xyz`, and of
+  each file in a directory of `.xyz` files — where v1.3.1 seeded one structure
+  per file; a CSV of SMILES embeds deterministically, where v1.3.1's 3D
+  embedding was unseeded. Every seed is read when the run starts, and one it
+  cannot use (missing, malformed, not text, a CSV without a `smiles` column, a
+  file holding no structure) is a config error (exit code 2) naming it, where
+  v1.3.1 stopped with a traceback on a missing seed and passed a malformed
+  `.xyz` to ORCA unread.
 
 ### Changed
 
-- **The ExtOpt wrapper starts in less than half the time.** ORCA spawns it once per
-  optimizer step, and its import chain reached `ase.io` twice — through the XYZ helpers
-  and through the MACE backend — for half a second it never used. Both import it on the
-  first call that reads or writes a frame, so the wrapper never pays for it (0.30 s where
-  it took 0.72 s), and a test holds its whole import chain free of it.
+- **An explicit `operation:` is held to its engine's vocabulary.** A value outside the
+  vocabulary an engine declares is refused when the run starts, before any step computes,
+  and `chemrefine validate` reports it on the step's `operation` field; v1.3.1 checked one
+  list for every engine, and only once the run reached the step. An operation is read in
+  any case with `+` for `_` (`OPT+SP` is `opt_sp`): a rule of the config itself rather than
+  of the v1 compatibility layer, so it stays past 3.0.
+- **A batch reads its SLURM header once.** Every job script of a step's batch is built from
+  the header as the batch read it when it started, where v1.3.1 re-read the file for each
+  job; an edit reaches the step's next batch or the next run.
+- **An ExtOpt step writes its own wrapper.** The script ORCA runs for each gradient is
+  written into the step directory and launches the bridge with the interpreter that runs
+  ChemRefine, where v1.3.1 pointed every step's `ProgExt` at the packaged `uma.sh`, which
+  ran whichever `python` came first on the job's `PATH`.
+- **The ExtOpt wrapper loads no analysis libraries.** ORCA spawns it once per optimizer
+  step, and it imports none of pandas, RDKit, scikit-learn or `ase.io`, all of which
+  v1.3.1's wrapper imported with the package on every step.
+- **A failed ExtOpt gradient call ends the job with a one-line reason.** When the bridge
+  ORCA runs for each gradient fails — no reply within `gradient_timeout_seconds`, a server
+  it cannot reach, a refused request, a connection reset, a geometry it cannot read, a
+  gradient file its work directory will not take — it prints the reason on one line and
+  exits with its code, which ORCA stops on and the step's ledger quotes, where v1.3.1's
+  client printed a traceback with every failure.
 - **A threaded job is one SLURM task with N CPUs.** The `pyscf` and `mlip` script engines
-  and `mlip-train` used to request `--ntasks=N --cpus-per-task=1` — MPI's shape — for a
-  single OpenMP/torch process, which a scheduler may place across nodes, leaving the
-  process the first node's share of a budget the throttler charged in full. They now
-  request `--ntasks=1 --cpus-per-task=N`, the shape Q-Chem's threaded jobs already used,
-  so the allocation is one node by construction. The core count, the thread exports and
-  the budget charged are unchanged; only the directive pair moves. An ExtOpt step keeps
-  the ranks' spelling — ORCA still runs its `%pal` MPI processes in `ProgExt` mode — and
-  its script now pins `#SBATCH --nodes=1`, since the gradient server threads that same
-  count in one process; an engine declares this through `single_node`.
+  and `mlip-train` request `--ntasks=1 --cpus-per-task=N` for their single OpenMP/torch
+  process, so the allocation is one node by construction; v1.3.1's training script added
+  no task shape to its header. An ExtOpt step keeps the ranks' spelling,
+  `--ntasks=N --cpus-per-task=1`, as v1.3.1 did, because ORCA runs its `%pal` MPI
+  processes in `ProgExt` mode; its script also pins `#SBATCH --nodes=1`, which v1.3.1
+  left to the header, since the gradient server threads that same count in one process.
+  An engine declares this through `single_node`.
 - **The quickstart runs on a base install and ORCA.** `examples/first_run/` is the
   README's two-step pipeline — an xTB screen (ORCA's bundled GFN2-xTB) and a DFT
   refinement of three ethylene-glycol conformers, under a minute on a laptop, nothing
   to install beyond ORCA — and the README, the docs index and *Your first run* show
-  those files verbatim (a test holds them together). The annotated tour of the config
-  schema that sat at `examples/quickstart/` is `examples/schema_tour/`.
-- **An ORCA template that walks a reaction path, a band or a trajectory is named for what
-  it is.** `! IRC`, the `NEB` family and a `%md` block infer `operation: irc`, `neb` and
-  `md` where they used to fall through to `sp`, so the run log and the step's records say
-  what the output is. None of the three has a reader of its own yet: the output is read
-  as its final structure with a warning, and the step fans out into its geometries the day
-  a reader joins the dispatch, with no config change. An explicit `operation:` is still
-  held to the readers' vocabulary. Both ExtOpt engines inherit the inspection.
-- **The cache identity is per-structure, and `resume` is incremental.** A step's key is
-  layered the way its work is: a **row key** per structure (engine, template bytes,
-  effective charge/multiplicity, the options as the engine's declared model reads them,
-  option-file digests, the parent's content), a **resolution key** for what NMS reads
-  (criterion and search), and a step fingerprint composed from the ordered rows. The
-  manifest records that identity per row, and `resume` adopts every row whose stored
-  key matches — re-parsed from disk, never resubmitted — computing only the rest. What
-  that means in practice: turning `nms: true` on over a finished frequency step
-  submits only the imaginary parents' displacement children (round 1 and the clean
-  minima are adopted, byte-identical); follow-up steps recompute only rows whose
-  parent actually changed; a search retune re-reads round 1; a criterion change
-  re-resolves and nothing more; an interrupted NMS step adopts its finished round 1;
-  a typo'd option key nothing declares invalidates nothing (`validate` already warns
-  about it). Row keys hash the **effective** charge and multiplicity each job
-  renders — inherited workflow-level values included — so editing a workflow-level
-  `charge:`/`multiplicity:` invalidates every step that inherits it. A tree from
-  before these rules is adopted once, explicitly, by `rebuild-cache` — which
-  re-parses under the current rules, submits nothing, and writes the provenance —
-  and `resume` names exactly that command instead of silently archiving finished
-  work.
-- **The manifest moves with the tree.** `_cache/manifest.json` spells its input and
-  output files relative to the step directory, so a copied or moved output tree can be
-  `rebuild-cache`d, `rerun` and inspected where it lands; it used to record the absolute
-  paths of the machine the step ran on. Manifests written before this — and hand-written
-  v1 adoption manifests — carry absolute paths and are read exactly as before.
-- **A `task_name` you state wins over the `model_path` shortcut.** A checkpoint with no
-  library named still means MACE, as it always has; naming one loads the checkpoint with
-  *that* library. The old rule sent any `model_path` to MACE, which was right while MACE was
-  the only library that could produce one and would now silently load a FAIRChem model with
-  the wrong loader.
+  those files verbatim (a test holds them together). v1.3.1's quick start listed the
+  files to write, and v1.3.1 ran under SLURM only. Its `Examples/` is `examples/`: the
+  annotated `input.yaml` is `examples/schema_tour/`, and the tutorials sit under
+  `examples/tutorials/` with snake_case names.
+- **The cache identity is per-structure, and `resume` is incremental.** A step's key
+  is layered the way its work is: a **row key** per structure (engine, template bytes,
+  effective charge/multiplicity, the options as the engine's declared model reads
+  them — less those that choose where or how a job runs, such as its cores or a
+  timeout — option-file digests, the parent's content), a **resolution key** for what NMS
+  reads (criterion and search), and a step fingerprint composed from the ordered rows.
+  The manifest records that identity per row, and `resume` adopts every row whose stored
+  key matches — a usable output is re-parsed from disk, with nothing prepared or
+  submitted for it — computing only the rest. What that means in practice: turning
+  `nms: true` on over a finished frequency step submits only the imaginary parents'
+  displacement children (round 1 and the clean minima are adopted, byte-identical);
+  follow-up steps recompute only rows whose parent actually changed; a search retune
+  re-reads round 1; a criterion change re-resolves and nothing more; an interrupted NMS
+  step adopts its finished round 1; a retrained model re-runs the steps whose options
+  name its file; an edited file an ORCA template names by quoted reference (a
+  `%DOCKER GUEST` geometry, a `%pointcharges` file) re-runs the steps that read it; a
+  typo'd option key nothing declares invalidates nothing (`validate` already warns
+  about it). Row keys hash the **effective** charge and multiplicity each job renders —
+  inherited workflow-level values included — so editing a workflow-level
+  `charge:`/`multiplicity:` invalidates every step that inherits it. v1.3.1 stored one
+  sha1 per step and never compared it: `--skip` restored whatever cache a step held.
+- **An output tree has a new layout.** Each structure has a directory of its own
+  (`step1/0/step1_0.out` where v1.3.1 wrote `step1/step1_structure_0.out`), and each step
+  a `_cache/manifest.json` with paths relative to the step directory. A reason in
+  `failed_jobs.json` names an output the same way, as `<structure>/<file>` under the step
+  directory, where v1.3.1 quoted a missing output by its absolute path. 2.0 reads neither
+  v1.3.1's `stepN_manifest.json` nor its pickle, and
+  [adopting a v1 output tree](https://sterling-group.github.io/ChemRefine/get-started/upgrading-from-v1/#adopting-a-v1-output-tree)
+  brings a finished v1.3.1 run across for `rebuild-cache` to re-parse.
 - **`mlip-train` is rebuilt.** It runs through the same scheduler and throttle as every
-  other engine, so a training job is charged against `max_cores` / `max_gpus`, gets the
-  device-aware SLURM header, the runlog, the scratch handling, local dispatch and
-  `job_timeout_seconds` — none of which it had. Which library trains is now `task_name`,
+  other engine — the `max_cores` / `max_gpus` budgets, the runlog, the scratch handling,
+  local dispatch and `job_timeout_seconds` — where v1.3.1 submitted one SLURM script that
+  ran a bare `mace_run_train` in whatever environment its header activated, and polled
+  until it ended. Its backend is checked by the preflight like any other step's, and the
+  trainer runs under that backend's own interpreter. Which library trains is `task_name`,
   resolved through a registry keyed exactly like the calculator's: one word names the
   library whether a step trains a model or runs one. Adding a trainable backend is one
   dropped-in module under `engines/mlip/backends/`, beside the calculators for the same
   library — the environment it needs is then declared once for both.
 
   The step's YAML changes: `task_name` and `device` are required (neither has a
-  default worth guessing); `model_name` is optional — the foundation model a
-  fine-tune starts from, and unset means training from scratch (`started_from:
-  scratch` in the runlog) rather than silently inheriting a FAIRChem checkpoint
-  name as everyone's foundation; `job_name` is gone (the job is named like every
-  other); `valid_fraction` now means what it says, and `test_fraction` is the
-  separate held-out set it used to be confused with. The template is the
-  trainer's own config `stepN.yaml`, **rendered** through `$PLACEHOLDERS` rather
-  than patched — patching is what could not work across libraries, since the
-  keys the old code inserted are meaningful to MACE and rejected outright by
-  FAIRChem. The step's own facts — `device`, `seed`, and the foundation
-  weights — are authoritative over the template: for the libraries trained
-  through a Python API (CHGNet, ORB) chemrefine delivers them to the training
-  process directly and refuses by name a template value that disagrees; for the
-  libraries that read their own config file (MACE, SevenNet, FAIRChem) the
-  template must reference the placeholders that carry them (`$DEVICE`, and
-  `$SEED` where the library reads one), so a `device: cuda` step cannot
-  silently train on CPU with the GPU booked. `operation: mlip_train` is a
-  legacy spelling and still translated.
+  default worth guessing); `model_name` is optional — the foundation model a fine-tune
+  starts from, and unset means the trainer's own declared start (the docs' backend
+  table lists it: a released model, or scratch), recorded as `started_from`;
+  `valid_fraction` sizes the validation set and `test_fraction` a separate held-out
+  test set, where v1.3.1's `valid_fraction` sized the test set. The template is the
+  trainer's own config `stepN.yaml`, **rendered** through `$PLACEHOLDERS`, where
+  v1.3.1 read a MACE config from `stepN.inp` and patched dataset and output paths into
+  it. A v1.3.1 training step gets `task_name: mace_off` and its device written out,
+  and needs a `stepN.yaml` that references its trainer's placeholders. The step's own
+  facts — `device`, `seed`, and the foundation weights —
+  are authoritative over the template: for the libraries trained through a Python API
+  (CHGNet, ORB) chemrefine delivers them to the training process directly and refuses
+  by name a template value that disagrees; for the libraries that read their own
+  config file (MACE, SevenNet, FAIRChem) the template must reference the placeholders
+  that carry them (`$DEVICE`, `$SEED` where the library reads one, and, unless the
+  step trains from scratch, its start: `$FOUNDATION_MODEL` for MACE and SevenNet, and
+  for FAIRChem `$STARTING_CHECKPOINT`, or `$FOUNDATION_MODEL` for a release), so a
+  `device: cuda` step cannot silently train on CPU with the GPU booked. v1.3.1's
+  `operation: MLFF_TRAIN` (or `MLIP_TRAIN`) translates to `engine: mlip-train` with a
+  deprecation warning.
 
-  A training step produces no structures of its own — the previous step's
-  ensemble passes through unchanged to the following step. Its success test is
-  the trained model's existence: `resume` retrains after a failed training, and
-  a training that completed before the driver died is adopted by
-  `rebuild-cache` without recomputing it. The step's fingerprint includes its
-  training-config template, so retuning epochs or learning rate and resuming
-  re-runs the training and replaces the model on disk. The preflight refuses a
-  training step whose backend can run but not train — before any step
-  submits — and names which backends can.
+  A training step's success test is the trained model at its path together with its
+  job's own word that it finished, the footer of the job's runlog: a training that was
+  stopped or died is a failed step even when it left a checkpoint, and so is one whose
+  results did not all come home. `resume` retrains after a failed training and adopts
+  one that had finished — before the driver died, or before a write the output tree
+  refused — without recomputing it; `rebuild-cache` adopts, on your word, a model
+  nothing vouches for. The step's fingerprint includes its training-config template, so
+  retuning epochs or learning rate and resuming re-runs the training and replaces the
+  model on disk. v1.3.1 counted a training step done once its job ended, so `--skip`
+  passed over a failed training and an edited template alike. The preflight refuses a
+  training step whose backend can run but not train — before any step submits — and
+  names which backends can, and one whose library cannot train without a validation set
+  when its `valid_fraction` is `0`.
 
-- **`task_name` is now the only key that selects an MLIP backend.** `model_path` says where
-  the named library's weights come from and selects nothing; every library's builder loads a
-  local checkpoint itself, so there is no `custom_<library>` task for any of them.
+- **`task_name` is now the only key that selects an MLIP backend.** `model_path` says
+  where the named library's weights come from and selects nothing; every library's builder
+  loads a local checkpoint itself. Under `mace_off` and `mace_omol` a `model_name` is one
+  of the family's releases — MACE-OFF's `small`, `medium` or `large`, MACE-OMOL's
+  `extra_large` — or is refused when the run starts and by `chemrefine validate`: a
+  checkpoint goes in `model_path`. v1.3.1 read no `model_path` from the config, so a
+  checkpoint ran only as a MACE `model_name`: one that named no `mace_off` release loaded
+  as a file, and `mace_omol` ignored the name.
 
-  **Migration:** a step that names a `model_path` and no `task_name` used to resolve MACE,
-  and now resolves the `task_name` default (`omol`, FAIRChem). Add the library that produced
+  **Migration:** v1.3.1 named a checkpoint as `model_name` under `mace_off` or `mace_mp`,
+  and the v1 layer moves such a value to `model_path`. A `model_path` with no `task_name`
+  resolves the `task_name` default (`omol`, FAIRChem), so name the library that produced
   the checkpoint — the same word the `mlip-train` step trained with:
 
   ```yaml
@@ -581,51 +683,83 @@ for the full map.
     model_path: ./outputs/step4/train/train_stagetwo.model
   ```
 
-  `custom_mace` still resolves, as a MACE alias kept for v1 configs; it now needs a
-  `model_path`, since that is the only thing it can mean. `model_name` names weights
-  *within* the selected library and is optional — unset means the library's own
-  default (FAIRChem's builder keeps `uma-s-1p2`; SevenNet loads its own default
-  release). In v1 the `model_name` prefix (`sevenn…`, `orb…`) doubled as the backend
-  selector; it no longer selects anything.
+  `model_name` names weights *within* the selected library and is optional — unset
+  means the library's own default (FAIRChem's builder keeps `uma-s-1p2`; SevenNet loads
+  its own default release). In v1 the `model_name` prefix (`sevenn…`, `orb…`) doubled
+  as the backend selector; it no longer selects anything, and the v1 layer translates
+  v1.3.1's SevenNet spelling to `task_name: sevenn` with the release as `model_name`.
 
-- The scoped recovery actions cover the steps around their target deliberately:
+- **Each recovery command covers the steps around its target.** v1.3.1's flags each acted
+  on one step and exited: `--rerun_errors` left the step's cache to `--rebuild_cache`, and
+  every flag left the rest of the run to `--skip`.
   - `rerun-errors N` repairs step N and then continues the run — the steps after
     it are exactly the ones the halt stopped from ever running.
-  - `rebuild-cache N` rebuilds step N, then walks the steps after it read-only:
+  - `rebuild-cache N` rebuilds step N, then walks the steps after it from cache:
     each is served from its cache — a load, never a re-parse, and never a
     submission — and the first cache the current configuration cannot serve ends
     the run quietly, its message naming the cheapest repair (`rebuild-cache` for
     outputs that still match this configuration, `resume` when upstream results
-    changed). Re-deriving a cache from a finished run tree is read-only: it
-    modifies nothing else, including each structure's `.result.json` records.
+    changed). Re-deriving a cache from a finished run tree leaves the outputs it
+    re-parses as they are. It rewrites what it derives from them — step N's cache
+    and, for a calculation step, its manifest and each structure's `.result.json`
+    record, an NMS step's displaced children excepted — and, as every run does,
+    `steps.csv` and each step's ensemble files.
   - `rebuild-nms [N]` re-resolves an NMS step from the outputs already on disk and
     submits nothing — the same rebuild `rebuild-cache` performs, aimed at the step
-    setting `nms: true` rather than the last one. `--rebuild_nms` from the v1 CLI
-    maps here, and means what it meant there.
+    setting `nms: true` rather than the last one. Neither rebuild promotes a
+    child: a structure whose winning child is not at its canonical path is ledgered
+    `NMS: winning child not promoted` and left to the step's `on_failure` policy,
+    so under `stop` the next `resume` or `rerun-errors` resolves it, running its
+    displacement children again. `--rebuild_nms`
+    from the v1 CLI maps here; v1.3.1's flag re-ran the sampling, resubmitting the
+    displaced jobs under `calc_type: rm_imag`, and defaulted to step 2.
   - `resume` and `rerun-errors` decide what is left to do by what actually
-    parsed, not by whether an output file exists — a structure whose output is
-    present but truncated or otherwise unusable is re-run rather than reported
-    failed.
-- v2 YAML schema: `engine:` + `operation:` replace `calculation_type`;
-  `sample:` replaces `sample_type:`; `nms:` + `options:` replace
-  `normal_mode_sampling*`; `executables:` replaces `orca_executable`;
-  `input:` replaces `initial_xyz`. Legacy spellings are rewritten with a
-  deprecation warning — except `calculation_type`, which raises with a
-  pointer to the migration guide.
-- `mlff` renamed to `mlip` everywhere (engines, extras, YAML); the old
-  spellings remain as aliases.
+    parsed: a structure whose output is present but truncated or otherwise
+    unusable is re-run rather than reported failed.
+- **v1.3.1's config keys are renamed.** `sample:` replaces `sample_type:` (its methods and
+  parameters renamed too), `nms:` + `options:` replace `normal_mode_sampling*`,
+  `executables:` replaces `orca_executable`, `input:` replaces `initial_xyz`, and a step's
+  `mlff:`, `mlip:` or `trainer:` block becomes its `options:`. The loader rewrites each old
+  spelling with a deprecation warning. It refuses `calculation_type`, a v1.0 key v1.3.1
+  did not read (it took `engine:` + `operation:`), with a pointer to the migration guide.
+  A v1.3.1 `energy_window` keeps its unit: `energy` is read as hartree unless
+  `unit: kcal/mol` says otherwise, as v1.3.1 read it, and is converted into
+  `window_kcalmol` with a warning that names both values. A rewritten legacy config is
+  validated like a current one: a number where `sample_type.parameters` or
+  `normal_mode_sampling_parameters` holds a mapping is refused at load, naming the key,
+  where v1.3.1 failed with a traceback once that step's jobs had run. A training step
+  needs editing by hand (see `mlip-train` above).
+- v1.3.1's `engine: MLFF` — ORCA over a machine-learned gradient server — is
+  `mlip-extopt`, and its `mlff:` block becomes the step's `options:`. The defaults
+  v1.3.1 read a missing key as (`task_name: mace_off`, `model_name: medium` under
+  the MACE families whose loader took it, `device: cuda`) are written out, each
+  reported, so a translated step runs the model v1.3.1 ran; a block on a step v1.3.1
+  never used it on is dropped, reported. v1.3.1's `engine: MLIP` with an `mlip:` block,
+  whose server v1.3.1 never started, is translated the same way; a bare `mlip` names
+  v2's direct engine. The step-level `model_name` / `task_name` v1.3.1's README put on an
+  MLFF step, which v1.3.1 ignored, move into `options:`, so the step runs the model it
+  names. A v1.3.1 training step keeps its partition: `trainer.valid_fraction`,
+  v1.3.1's *test* split, is `test_fraction`, `valid_fraction: 0` leaves validation to the
+  template as before, and `task_name: mace_off` and `device: cuda` are written out where
+  the step names none.
 - `options.device` defaults to `cpu` on all four MLIP/PySCF engines (`mlip`,
   `mlip-extopt`, `pyscf`, `pyscf-extopt`). It is read by both the rendered
   script and the scheduler, so one setting drives the header and the run;
   request a GPU explicitly with `device: cuda`.
-- Keeping scratch artifacts is engine-owned — an engine declares what it copies
-  back (`output_dirs`, or its run block's cleanup) — not a flag on the SLURM
-  script builders: v1's `save_scratch` has no v2 spelling, and
-  `chemrefine.slurm.build_script` takes no such parameter.
-- ChemRefine now publishes to PyPI — v1 installed from `git+https` only.
-  Supported Python is 3.11 through 3.14 (v1 declared 3.9–3.12). The sdist
-  carries the test suite and the shipped examples, so the suite can be run
-  from the unpacked tarball; `docs/` stays out of the tarball on size.
+- **Each engine declares what comes back from scratch.** A job's scratch directory is
+  removed when it ends, on the per-job and array paths alike, once the results its engine
+  declares are copied home — files by pattern, whole directories through `output_dirs`,
+  anything else through its run block's own teardown. v1.3.1's `save_scratch`, a
+  parameter of its `OrcaJobSubmitter` class that no config key or flag reached, has no
+  2.0 equivalent. A scratch that filled the job's own filesystem takes the evidence with
+  it — v1.3.1 left a failed job's scratch, and the full disk, in place — so the job first
+  asks `df` what that filesystem has left and, when that is nothing, says so in its `.err`
+  once the scratch is gone.
+- **ChemRefine installs from PyPI.** `pip install chemrefine` replaces v1.3.1's
+  `git+https` install. Supported Python is 3.11 through 3.14 (v1.3.1 declared 3.9–3.12).
+  The sdist carries the test suite, the shipped examples and the documentation sources
+  (`docs/`, `mkdocs.yml`), so the suite runs and the site builds from the unpacked
+  tarball.
 
 ### Fixed
 
@@ -641,334 +775,107 @@ for the full map.
   and sampled evolution. Local requests use distinct reproducible child seeds,
   correcting repeated shot randomness and invalid shadow uncertainty estimates.
 
-- **An API key holding a character HTTP headers cannot carry is refused by name.** A
-  curly quote or an em dash pasted into the key made `chemrefine agent --check` blame the
-  endpoint ("the reply is not a model listing") for a request it never sent; the key is
-  refused where it is resolved, as a newline in it already was.
-- **Every read the agent tools and the GUI make answers in the documented shape.** A
-  template, `steps.csv` or run log this account cannot read is the tools' `ConfigError`
-  naming the file, where it was a 500 with a traceback in the GUI and a generic tool
-  failure over MCP; a GET without its query argument is the same `{error, exit_code}`
-  refusal the POST endpoints give, not an HTML page the page cannot read; and a run the
-  OS refuses to spawn leaves no empty log behind for `run_status` to serve as the newest.
-- **A relaxed scan is read inside the `%geom` block that declares it.** The detector
-  accepted the word `scan` anywhere after a `%geom` block, so an `Opt Freq` template whose
-  `%pointcharges` path, `%base` name or coordinate file contained it was read by the scan
-  parser: the final energy survived, the frequency table did not, and NMS refused the step
-  for a reason that was not true. The keyword now counts only inside the block's own body.
-- **A legacy key that holds a mapping refuses a scalar by name, from both loaders.**
-  `executables` behind `orca_executable`, `normal_mode_sampling_parameters` and
-  `sample_type.parameters` given a number raised a bare `TypeError` — a traceback out of
-  `load_config` and a 500 out of `validate`, whose contract is never to raise. Each is now
-  the same field error `options: 3` already was, naming the key.
-- **An agent approval is a JSON boolean, never a truthy value.** The GUI's chat endpoint
-  read each verdict with `bool()`, so the string `"false"` approved a suspended
-  `save_config`, `write_template`, `scaffold_templates` or `start_run`. A verdict that is
-  not a JSON boolean is refused in the documented error shape, with nothing run.
-- **The developer tooling fails where it used to lie.** The docs viewer hook names the
-  mode file when its header is missing or not a count, instead of a bare traceback from
-  `mkdocs build --strict`; the mutation gate stops on an entry that would change nothing
-  and puts its scratch copy *ahead of* an existing `PYTHONPATH` rather than in its place;
-  the logo checker's resemblance gate skips only when numpy or Pillow is missing, not on
-  any error inside it; and the logo generator writes the hand-authored SVGs after every
-  inkscape step has succeeded, bounds each render with a timeout, and refuses an empty
-  glyph query. The security page now says what the cache rule never covered: a model
-  checkpoint is unpickled by its library, so it is code.
-- **An output tree on a filesystem without hard links is refused by the run lock, with its
-  exit code.** The lock is a fail-if-exists `os.link`, and a mount that refuses the call
-  (vfat/exfat, some FUSE and SMB shares) escaped as a traceback from inside the claim.
-- **A structure's cache digest no longer depends on the Python type of its energy.** The
-  digest hashed `repr(energy)`, and a numpy scalar spells itself differently from the
-  float it becomes after a cache round trip — a parser handing the driver one would have
-  re-keyed every downstream row on every resume. Today's parsers hand over plain floats,
-  so no existing key moves.
-- **Four engine contracts brought back into line.** An ORCA `Opt` output no longer
-  carries forces: its last gradient block is printed inside the last optimisation cycle
-  and describes the geometry *before* the converged one, so the forces stored beside the
-  result were computed at a different point (label a training set with a single point, as
-  the tutorial does). An ORCA frequency banner with no mode under it is now "no data"
-  rather than a verified minimum, as the Q-Chem reader already answered. Q-Chem reads its
-  knobs strictly, so a misspelled `cores` is refused up front instead of dropping the job
-  to one thread. An unknown ORB `model_name` is a `ConfigError` with the exit code every
-  config mistake carries, not a bare `ValueError`.
-- **The ExtOpt gradient server answers one call at a time, refuses a non-finite answer,
-  and is given the time its backend takes to load.** The server served one stateful ASE
-  calculator on four worker threads, so two overlapping gradient calls could answer one
-  geometry with another's energy and forces; it now runs one worker. A model that could
-  not evaluate a geometry answered `nan`, which the bridge accepted and wrote into ORCA's
-  `.engrad`; both the server and the bridge now refuse a non-finite energy or gradient as
-  the classified backend failure. And the model load — on a cold cache, its download —
-  was counted against the two-minute readiness budget, so a first run on a slow link died
-  as "did not become ready" for a download that would have finished; the server now
-  reports while it is loading and the job waits through that separately.
-- **An `on_failure: best` backfill of the submitted input is a geometry alone.** On a
-  step after the first, the structure a failed job was given is the previous step's
-  result, and the backfill carried it whole — so this step's filter ranked, and
-  `steps.csv` reported under this step, an energy from the previous level of theory. The
-  backfill now keeps the geometry and the lineage and nothing a calculation of this step
-  could have filled, exactly as a step-1 seed arrives; the best geometry obtained keeps
-  this step's own values. The next step's cache rows for such backfilled parents move
-  once on an existing `best` tree (the parent's digest covers its energy), so a `resume`
-  recomputes exactly those rows.
-- **A periodic-only library refuses a molecular dataset before anything is written.**
-  `mlip-train` with `task_name: chgnet` over the pipeline's own structures — molecules with
-  no cell, which is every seed read from `.xyz` or built from SMILES — passed every
-  pre-run check, wrote its splits, submitted, and died inside the training job with a
-  singular-matrix error naming neither the structure nor the library, after the labelling
-  steps were paid for. The trainer now declares that its model is periodic and the shared
-  dataset writer refuses, naming the structures and the reason.
-- **A native output that cannot be read as the molecule it claims is that structure's
-  parse failure, never a smaller molecule or a dead run.** A PES scan point whose
-  coordinate row overflowed (`*****`) or parsed to `nan` used to ship with one atom fewer
-  and the whole molecule's energy; every scan point is now held to the first point's atom
-  count and a corrupt row is refused. A dummy centre in the coordinate table (ORCA prints
-  `DA` as `XX`) used to end the whole run in a traceback from inside ASE, discarding the
-  step's successes; it is now refused where the structure is assembled, for every engine,
-  as an unparseable output naming the symbol. A non-finite component in an ORCA normal-mode
-  table withholds the tensor instead of displacing every NMS child along it.
-- **A step's cached survivor order no longer depends on how its structures converged.**
-  A `resume` or `rerun-errors` that retried a convergence failure cached the retried
-  structure *last*, and an NMS re-attempt cached the re-run parents after the kept ones,
-  while a fresh run and `rebuild-cache` keep manifest order. That order is part of the
-  next step's cache key, so the same results cached under different histories keyed the
-  tail differently: after such a resume, `rebuild-cache N` flipped the order back,
-  refused `rebuild-cache N+1` as "a different configuration" and left `resume` to
-  recompute a tail nothing had changed. Survivors are now put in their parents' order at
-  the one point every path ends, so no history can move them — including a fan-out frame
-  retried mid-queue, which used to land after its siblings. A tree that already holds a
-  retry-ordered cache recomputes its tail once more on its next `rebuild-cache`, which is
-  the state it is in today.
-- **A run started with a numeric step target launches.** `start_run` — and so the GUI's
-  Run panel over `/api/run` — accepted a step number as an integer (the same selector
-  `/api/results` takes) but appended it to the child's argv unrendered, so `Popen`
-  raised after the run log had been created: a 500 for the request and an empty
-  `agent_runs/*.log` that `run_status` then reported as the newest run. The target is
-  rendered as text like the two budgets are.
-- **A managed backend environment runs the ChemRefine that drives it.** An editable
-  orchestrator (`pip install -e .`) got a *snapshot* of its checkout in every managed
-  environment, frozen at provisioning: the direct MLIP scripts and the ExtOpt server
-  import ChemRefine inside that environment, so the next API change on that side failed
-  every job with an `AttributeError` that nothing traced back to the environment, while
-  preflight had passed it by name. An editable install is now mirrored as an editable
-  install of the same checkout, and every run checks that each managed environment holds
-  the same ChemRefine as the one running — same source, or same version from an index —
-  refusing up front with `chemrefine backends install <extra>` (which installs into the
-  environment that is there) where it does not. Environments built before this change
-  are refused once, until that command is run.
-- **`chemrefine backends install` accepts a conda-made env for what it is.** conda
-  writes a `lib/python3.1 -> python3.12` alias symlink into the envs it creates; read
-  first, it made the env "built on Python 3.1", which no backend supports, so installing
-  into an existing conda env (a `pyscf-gpu` on top of `pyscf`, a refresh of any env) was
-  refused with advice to delete it. The env's one real `lib/` directory is now the answer.
-- **An unknown step target exits 2 from every entry point, `--dry-run` included.** The
-  same mistake — `rerun cfg.yaml ghost` when no step is called `ghost` — exited 0 under
-  `--dry-run` (the target was echoed as though it would run, after the dry run had
-  promised to validate), 1 from the CLI (after the run lock was already taken), and
-  carried exit code 2 from the agent tools. It is now the documented `ConfigError` (2)
-  everywhere, refused before the dry-run summary and before anything touches the tree.
-- **A negative `seed` is refused at config load.** The NMS `seed` and the training
-  step's `seed` accepted any integer, and both hand it to `numpy.random.default_rng`,
-  which refuses a negative with a bare `ValueError`: an NMS step died at its first
-  fan-out after round 1 had run, a training step in `prepare` after every labelling
-  step upstream — each as a traceback outside the exit-code contract. Both fields are
-  now `>= 0`, so `chemrefine validate` and the run's preflight name the field before
-  anything is submitted. No cache key moves.
-- **A float knob refuses `.inf` and `.nan`.** `gradient_timeout_seconds: .inf` — an
-  ordinary spelling of "no timeout" — reached the bridge as a socket timeout Python cannot
-  represent, and every ExtOpt geometry step died in the wrapper with a traceback naming
-  neither the knob nor the value; an NMS `displacement_value` of `.nan`, `.inf` or `0`
-  submitted a full round-2 batch of unusable children. Those two, `window_kcalmol`,
-  `temperature_k` and `job_timeout_seconds` are now held finite (and `displacement_value`
-  positive) at config load, naming the field. There is no unbounded timeout: write `null`
-  for `job_timeout_seconds` to wait indefinitely, and raise `gradient_timeout_seconds`
-  rather than removing it.
-- **The ExtOpt readiness probe no longer needs `curl`.** The generated job polled
-  `/healthz` with `curl`, which nothing declared or checked for: on a node image without
-  it every iteration failed, the loop ran its full 120 s, and the job died with "did not
-  become ready" — the wrong diagnosis for a missing binary. The probe is now a stdlib
-  `urllib` one-liner under the interpreter that hosts the server, which the job resolves
-  anyway.
-- **A step naming a `model_path` keeps its cache when the tree moves.** The loader
-  resolves `model_path` to an absolute path so the job can open it, and that string rode
-  into the step's cache row key — so the same config over the same model bytes derived a
-  different key at every directory it ran from. A tree copied off a cluster recomputed
-  the step that runs the model on `resume`, and `rebuild-cache` refused it as a different
-  configuration. The key now carries the option by its basename; the model's bytes were
-  always pinned separately, so retraining still re-runs the consumer. The cache key of
-  every step naming `model_path` moves once with this change — a tree cached before it
-  recomputes those steps on `resume`, and `rebuild-cache` refuses such a tree as foreign:
-  `rerun N` is the migration.
-- **A script template's `converged` must be a boolean.** The flag had no shape guard, and
-  the lifecycle's verdict reads only a literal `false` as a failure — so a `stepN.py`
-  assigning `converged = 0` or `"false"` ranked its structure as a converged survivor
-  instead of the NOT_CONVERGED retry the field exists to trigger. Anything but `True`,
-  `False` or unassigned is now refused at the parse boundary, naming the field, and lands
-  in the ledger as that structure's UNPARSEABLE failure. The shipped starters already
-  assign a bool (`bool(mf.converged)`, `mlip.last_converged`); a template writing `0`/`1`
-  fails loudly from here on.
-- **A GUI string field of the wrong JSON type is a 400, not a traceback.** A number,
-  list or object sent where an endpoint reads a string — `yaml_text`, `path`,
-  `config_path`, `text`, `name`, `base_dir`, a chat `model` or `base_url` — went straight
-  into `yaml.safe_load`, `Path()` or `.encode` and raised the stdlib's `TypeError` out of
-  the handler as a logged-traceback 500, at fifteen sites, while the counts and step
-  selectors beside them answered 400. Every field read now carries the type contract the
-  wire-number guard always had, and the refusal names the field and the shape; the agent
-  preflight answers such a value as a finding, like every other unusable setting.
-- **A GUI request missing a field it needs is a 400 that names the field.** Every
-  `payload["…"]` read in the web app raised `KeyError`, re-raised as a logged-traceback
-  500 — a rule one test pinned as deliberate while the newer endpoints on the same app
-  answered the same class of input with the documented 400 (`/api/structure-file` with an
-  empty body, the wire-number guard). One helper now serves every endpoint: a missing key,
-  or a body that is not a JSON object at all, is refused as `{error, exit_code}`; a
-  genuine bug inside a tool still surfaces as itself.
-- **A step selector that is neither a number nor a name is refused, not crashed on.**
-  `/api/results`, `/api/failures` and the agent's `get_results`/`get_failures` handed
-  their `step` straight to the lookup, so a JSON float, list or mapping raised a bare
-  `AttributeError` — a logged-traceback 500 from the GUI — and a JSON `true`, an `int`
-  to `isinstance`, quietly selected step 1. `Config.find_step`, the one funnel every
-  wire selector passes through, now refuses such a value as a `ConfigError`, so every
-  caller answers the documented 400 / exit 2.
-- **`rerun-errors` on an NMS step re-runs every round-1 job that left no usable result.**
-  The NMS re-attempt resubmitted only the parents with *no* output and re-parsed
-  everyone else's round-1 file, so a parent whose output a walltime kill had truncated,
-  or whose program had died, failed the same way on every `resume` and `rerun-errors` —
-  the command the exit-6 advice names as the repair. It now applies the rule the non-NMS
-  resume applies: missing, unreadable and not-terminated round-1 jobs are sealed into
-  `attemptK/` and re-run from a regenerated input, unconverged ones are still retried
-  from their best geometry, and unresolved parents still keep their round-1 frequency
-  output and re-run only round 2.
-- **`mlip-extopt` refuses `extra`, as documented.** The engine read the direct `mlip`
-  model, whose `extra` mapping is legitimate, and its server command emits only the flags
-  it knows — so an `extra:` on an `mlip-extopt` step was accepted and read by nothing,
-  the silent no-op the declared-key rule exists to catch. It now reads its own model,
-  which refuses the mapping the way `mlip-train` and `pyscf-extopt` already do.
-- **A `~name` the host cannot resolve is a refusal at every path a user types.**
-  `expanduser` raises `RuntimeError` for an unknown account — neither an `OSError` nor a
-  ChemRefine error — and the guard for it had landed on one GUI endpoint of five sites:
-  the GUI's browse and save boxes answered a logged-traceback 500, and the
-  `read_structure_file` and `save_config` tools the generic crash text. One helper
-  (`agent_tools.expand_user_path`) now answers for all of them with the documented 400
-  and a typed tool refusal.
-- **A traceback that escapes a run starts at the error, not at the run lock.** The
-  reentrant acquisition of the run lock (`recovery.execute` holds it, `pipeline.run` takes
-  it again) yielded from inside its `except FileExistsError`, so every error raised under
-  it was chained to that exception and every escaping traceback opened with "During
-  handling of the above exception (FileExistsError: … run.lock)". It yields after the
-  handler now.
-- **An unreadable or unwritable `_cache/` document is the cache's own error, exit 7.**
-  `read_json` refused malformed JSON as a `CacheError` but let a `PermissionError` (a
-  mode-000 document, another account's tree) or a `UnicodeDecodeError` (bytes that are
-  not text) escape, and no `_cache/` writer converted an `OSError` at all — so a `resume`
-  over a colleague's cache, or a `rerun` into a read-only `_cache/`, was a traceback with
-  exit 1 where the docs promise "cache corrupt or unwritable", exit 7 and the
-  `rebuild-cache` advice. Both halves now raise `CacheError`; `load_if_valid` treats an
-  unreadable cache as it treats a corrupt one, and recomputes.
-- **A seed the run cannot use is a config error, not a traceback — and never a run that
-  computes nothing.** `input:` pointing at a file that is missing, malformed (a frame
-  short of its atom count, a coordinate that is not a number, bytes that are not text),
-  a CSV without a `smiles` column, or a `.xyz` holding no structure reached the user as
-  ASE's or pandas' own exception with exit 1 — outside the exit-code contract the
-  template and header checks honour — while an empty file read as zero frames and the
-  run exited 0 having computed nothing. All of them are now a `ConfigError` naming the
-  seed (exit 2; a 400 from the GUI and the MCP tools), and `chemrefine validate` warns
-  about an `input:` that does not exist yet, as it does about a template.
-- **NMS knobs on an ExtOpt step are the sampler's, not strangers to the server model.**
-  `mlip-extopt` and `pyscf-extopt` read their `options:` strictly — a typoed server knob
-  must fail before anything is paid for — but the NMS knobs live in the same mapping, so
-  `nms: true` with `target: ts` (or any other knob) was refused at preflight and by
-  `chemrefine validate` as "Extra inputs are not permitted": an engine the table marks
-  NMS-capable could sample only with every knob at its default. Every strict read now
-  takes the engine's share of the options (`StepConfig.engine_options`), and a key
-  neither reader declares is still refused.
-- **An MLIP optimisation that runs out of steps is a failure, not a survivor.**
-  `MlipCalculator.optimize` discarded the verdict ase's `LBFGS.run` returns, and the
-  script output contract had no field to carry one, so the last geometry of an
-  unconverged relaxation parsed as a result: ranked against converged siblings, cached,
-  and handed to the next step with nothing ledgered. The shared contract now carries
-  `converged` (a flag, exempt from the finiteness sweep; a template that never assigns
-  it still reports nothing), the helper keeps the verdict on `atoms.info["converged"]`
-  and `last_converged`, and the `mlip`/`pyscf` starters and the quickstart template
-  assign it — so an exhausted optimiser or a loose SCF is ledgered as a convergence
-  failure and retried once from its best geometry, as the retry docs already describe.
-- **A run warns about option keys nothing reads, not only `chemrefine validate`.**
-  The undeclared-key rule — a key outside the engine's declared model (and NMS's, on an
-  `nms: true` step) changes nothing, and a typo of a real knob looks exactly the same —
-  was computed by the validate report alone, which a `resume` after an edit, the GUI's
-  Run button and an agent's `start_run` never pass through; `target: ts` misspelt on an
-  NMS step ran a minimum search in silence. The run's own preflight walk now logs the
-  same sentence at its start (a warning, not a refusal: the lenient script-engine read
-  is the documented design), and the sentence names the readers instead of hedging on a
-  placeholder path that never existed.
-- **Parsing a step is linear in its parent count.** The driver parses one job at a time,
-  and every parse rebuilt the parent index from the whole previous state — the assembler
-  once per job, a script engine once per structure — so a step over eight thousand
-  parents spent seconds indexing per parse and a three-step `rebuild-cache` of such a
-  tree tens of seconds on nothing. The state now indexes its structures once
-  (`PipelineState.by_id`) and every reader shares it.
-- **A v1 `energy_window` value keeps its hartree meaning across migration.** v1 read
-  `energy` as hartree unless `unit: kcal/mol` was explicit; the translation layer
-  carried the bare number into `window_kcalmol` — kcal/mol by definition — so a config
-  that relied on v1's default filtered with a window ~627.5× too narrow, silently, while
-  the deprecation warning ("use `window_kcalmol`") read as an endorsement of the value.
-  The number now converts (mirroring v1's own rule: only an explicit `kcal/mol` crosses
-  unchanged), and the warning names both values so the translation is checkable.
-- **`model_path` reaches every MLIP builder — in v1, SevenNet and ORB silently ignored
-  it** and loaded the *named release* instead of the checkpoint. SevenNet now takes the
-  path through its own `model=` (typed `str | Path`, filesystem checked before release
-  names) and ORB through the loaders' `weights_path=`, each behind the existence check
-  MACE and FAIRChem already had; an orb-models too old for the keyword is a named
-  version limitation, not a `TypeError`. CHGNet's checkpoint support was broken by
-  another route — `CHGNet.load(path)` is keyword-only and resolves *release names* —
-  and local checkpoints now load through `CHGNet.from_file`, whose `{"model":
-  as_dict()}` shape is exactly what the new trainer saves.
+- **A linear molecule keeps its lowest vibration.** v1.3.1's `random` sampling skipped the
+  first six of ORCA's modes for every molecule, but a linear one has five translations and
+  rotations, which ORCA states in its output ("The molecule is recognized as being
+  linear"): a linear molecule never drew its lowest vibration, and a diatomic, left with
+  no mode to draw, ended the run. 2.0 takes the count from ORCA's statement, and `random`
+  draws from the frequency table the parse names.
+- **Normal-mode sampling no longer ends the run on a structure it cannot resolve.**
+  v1.3.1's `rm_imag` raised on a structure with no imaginary mode, and aborted the run
+  when neither displaced child had exactly one ("Imaginary frequency removal failed.
+  Aborting."). 2.0 passes a structure already at its target through and ledgers one it
+  cannot resolve, under the step's `on_failure` policy.
+- **An ORB step builds its calculator.** v1.3.1 never built one: it sent a `model_name`
+  starting with `orb` to SevenNet's calculator, which it asked for a model named after
+  the step's `task_name`, and refused `task_name: orb` with any other name as an
+  unsupported task, so an ORB step failed at its first gradient. 2.0 builds orb-models'
+  own calculator, finding the `model_name` among orb-models' loaders by function name or
+  registry key, with hyphens or underscores, and refusing by name one it does not know or
+  has deprecated. The model loads uncompiled: ORB compiles by default, a compile is paid
+  once per process, and a ChemRefine process serves one job — on CPU the compile cost
+  70 s of an 80 s single point of water.
+- **An ORCA structure is read from one evaluation, the last with an energy.** v1.3.1 took
+  the last coordinate block, the last `FINAL SINGLE POINT ENERGY` and the last gradient
+  block of an output each on its own and checked neither termination nor convergence, so
+  an output that did not end on a complete evaluation passed on values from different
+  geometries: a job killed mid-optimisation — a walltime, a failed external program —
+  carried one cycle's energy on the next cycle's geometry, and an ExtOpt optimisation that
+  stopped at its cycle limit, whose later cycles print their energy only as the
+  optimiser's `Current Energy`, carried its first cycle's energy on its last geometry. 2.0
+  ledgers such a run as failed, and reads every value from the last evaluation ORCA
+  printed an energy for, which is the structure `on_failure: best` carries on. A
+  coordinate or gradient block cut off by a kill is read in linear time, where v1.3.1's
+  parse of a few dozen atoms never finished.
+- **An ORCA `Opt` output carries no forces.** v1.3.1 stored an optimisation's last
+  gradient block beside its final geometry, but ORCA prints that gradient inside the last
+  cycle, at the geometry before the converged one, so a training set labelled from an
+  `Opt` step paired each geometry with forces computed at another point. 2.0 reads forces
+  only from a gradient printed after the last geometry (an `EnGrad` single point, a
+  `Freq`); label a training set with a single point on the optimised geometries, as the
+  tutorial does.
+- **A periodic-only MLIP runs a molecule in a vacuum box.** v1.3.1 handed CHGNet every
+  molecule without a cell, which CHGNet cannot evaluate, so an ExtOpt step on CHGNet
+  failed at its first gradient call with an error naming neither the structure nor the
+  library. 2.0 evaluates and fits a structure with no cell in a cubic box with 10 Å of
+  vacuum on every side, with a warning, and the structure carried forward keeps its own
+  coordinates.
+- **An output that cannot be read as the molecule it claims is that structure's parse
+  failure.** v1.3.1 skipped a PES scan coordinate row it could not read (an overflowed
+  `*****` field), so that scan point shipped one atom short with the whole molecule's
+  energy, and it carried a dummy centre (ORCA prints `DA` as `XX`) into the next step as
+  an atom. 2.0 holds every scan point to the first point's atom count, refuses a row
+  whose coordinate overflowed or is not finite, and refuses a symbol that names no
+  element, each as that structure's unparseable output.
+- **An unknown step target is a config error.** Given a step with no directory,
+  v1.3.1's `--rebuild_cache`, `--rebuild_nms` and `--rerun_errors` logged an error and
+  exited 0. 2.0 refuses a step number or name the config does not define with exit
+  code 2, from every entry point and under `--dry-run` too, before anything touches the
+  tree.
+- **A negative `seed` is refused before the run starts.** v1.3.1 handed a training step's `seed`
+  to its train/test split, which refused a negative one with a traceback once every
+  labelling step upstream had run. 2.0 holds the training and NMS `seed` to `>= 0`, so
+  `chemrefine validate` and the run's preflight name the field before anything is
+  submitted.
+- **A float knob refuses `.inf` and `.nan`.** v1.3.1 took any number as the NMS
+  displacement (`displacement_vector`), so `.nan`, `.inf` or `0` sent out a full batch of
+  displaced children whose coordinates were not finite or were their parent's unchanged.
+  2.0 holds `displacement_value` positive and finite, and `window_kcalmol`,
+  `temperature_k`, `job_timeout_seconds` and `gradient_timeout_seconds` finite, naming
+  the field before anything is submitted. To wait without a bound, write `null` for `job_timeout_seconds`;
+  `gradient_timeout_seconds` always has one, so raise it instead.
 - **`model_name` reaches CHGNet.** In v1 the CHGNet branch never consumed it —
-  `CHGNet.load()` ran bare, so a pinned `model_name: "0.3.0"` silently served the
-  latest release instead. A release name now routes through
+  `CHGNet.load()` ran bare, so a pinned `model_name: "0.2.0"` silently served the
+  default release instead. A release name now routes through
   `CHGNet.load(model_name=...)`.
-- **An ORCA step under a path containing whitespace fails with its reason, not ORCA's.**
-  ORCA reads each geometry through `* xyzfile <path>`, which is whitespace-delimited and not
-  a quotable field — it truncates at the first space (`CANNOT OPEN FILE`, naming the prefix,
-  with or without quotes around the value) — and it execs an ExtOpt wrapper through `sh`,
-  which splits on one (`sh: 1: /path/my: not found`). Both paths derive from `output_dir`, so
-  every `orca` / `mlip-extopt` / `pyscf-extopt` step under such a tree failed once per
-  structure, naming a path nobody wrote. The ORCA input writer now refuses before it emits
-  the directive, `chemrefine validate` warns about the affected steps beforehand, and the
-  check runs on the **resolved** path — so a directory reached through a symlinked parent,
-  which contains no whitespace anywhere in the YAML, is caught too.
-  Deliberately scoped to the engines that write paths into an ORCA input: `mlip`, `pyscf`
-  and `qchem` steps run fine from such a tree (Q-Chem inlines the geometry, the script
-  engines quote the path, the generated bash quotes everything it interpolates), and so do
-  `template_dir` and `scratch_dir`.
-- **A diverged calculation's geometry is refused instead of stored.** A non-finite
-  energy has long been a parse failure; the *coordinates* were not — a `NaN`
-  geometry could be kept, carried through the cache with a perfectly stable
-  fingerprint, and every later step computed from coordinates that are not
-  numbers with nothing anywhere saying so. Non-finite geometries are now refused
-  where they enter — the ORCA, Q-Chem and script parse boundaries raise the same
-  error a `*****` overflow token already raises, and a seed `.xyz` is refused by
-  name — with the cache as a backstop that refuses to store what did get through.
-  The ensemble readers keep skipping rather than failing a whole step for one bad
-  conformer; `nan` now simply follows the rule `*****` always had.
-- **A non-ASCII token is a 401 from both token gates, not a 500.** The GUI's
-  `X-ChemRefine-Token` check and the gradient server's `Authorization` check answer a
-  token containing a byte above 0x7F like any other wrong token. Both gates are
-  reachable by any user on the node, which makes them exactly the place that has to
-  answer plainly whatever they are handed.
-- **A step naming a model file works where crypto policy restricts SHA-1.** ChemRefine
-  hashes file contents only to decide what to re-run, and says so: every content hash
-  is declared `usedforsecurity=False`, so caching and resume work on hosts whose
-  crypto policy restricts SHA-1 to non-security use. Cache keys are unchanged — the
-  flag is a policy hint, not an input to the hash.
-- **`_cache/` documents are readable on a shared tree.** The atomic writer's temp file
-  is created 0600 and the rename preserved it, so the cache, manifest and failure
-  ledger were owner-only beside world-readable outputs; they now honour the umask like
-  any other written file (the server's token sidecar stays 0600 on purpose).
-- **An ExtOpt gradient server runs on the step's own core budget.** The server — the
-  compute half of an `mlip-extopt` / `pyscf-extopt` job — inherited an uncapped thread
-  environment, so torch/MKL took every core the allocation allowed while the scheduler
-  charged the job its `%pal`. The job script now exports the pal thread count before
-  launching the server, and `1` for ORCA alone, which in ExtOpt mode is only the
-  stepper.
+- **An ORCA step under a path containing whitespace is refused with its reason.** v1.3.1
+  wrote the step directory unquoted into each job script and into ORCA's `* xyzfile`
+  directive — a whitespace-delimited field ORCA does not treat as quotable — so every job
+  of a step under an `output_dir` containing whitespace failed, naming a truncated path.
+  2.0 refuses an `orca`, `mlip-extopt` or `pyscf-extopt` step there when the run starts,
+  before any step runs, `chemrefine validate` warns about the step beforehand, and both
+  check the **resolved** path, so a directory reached through a symlinked parent with a
+  space in it is caught too. `mlip`, `pyscf` and `qchem` steps run from such a tree, and so does a
+  step whose `template_dir` or `scratch_dir` contains whitespace.
+- **A geometry, energy or gradient that is not a finite number fails its structure.**
+  v1.3.1 kept the coordinates it read from an ORCA output as text and checked none of
+  them: an overflowed `*****` field put its atom at the origin of the next step's
+  geometry, with only a log warning, and a `nan` was written through as is. Its ExtOpt
+  wrapper likewise wrote a model's `nan` energy or gradient into ORCA's `.engrad`. 2.0
+  refuses an overflowed or non-finite coordinate, and a non-finite energy or gradient,
+  wherever it reads one: the structure is ledgered as a parse failure, or, for a gradient
+  the ExtOpt server computed, its job fails as a backend failure. A seed `.xyz` holding
+  one is refused by name, and the cache refuses to store one that got through.
+- **Caching works where crypto policy restricts SHA-1.** v1.3.1 computed each step's
+  fingerprint with a plain `hashlib.sha1` call, which a host whose crypto policy restricts
+  SHA-1 to non-security use refuses, so a run there failed at its first step. 2.0 hashes
+  file and structure contents only to decide what to re-run, and declares every such
+  hash `usedforsecurity=False`.
+- **`_cache/` files are readable on a shared tree.** v1.3.1 wrote each step's cache —
+  `_cache/stepN.pkl` and its `stepN.json` sidecar — through `mkstemp`, whose owner-only
+  `0600` survived the rename, so a colleague sharing the tree could read its outputs but
+  not its cache. 2.0 writes every `_cache/` document under the umask, like any other file
+  it writes; the ExtOpt server's token sidecar stays `0600` on purpose.
 - **The training dataset is readable by the trainer.** v1 wrote `DFT_energy` /
   `DFT_Forces` while MACE's defaults are `REF_energy` / `REF_forces`, and the shipped
   template declared a third pair — MACE refuses a file in which it finds none of its
@@ -978,88 +885,98 @@ for the full map.
   `total_spin` and silently defaults them to a neutral singlet, so a v1 fine-tune on an
   ion or an open-shell system was fitted against the wrong species with nothing said in
   any log.
-- **The training command resolves.** v1 emitted a bare `mace_run_train`, which is on
-  nobody's `PATH` once MACE lives in its own environment — which it must, since its `e3nn`
-  pin cannot share a prefix with FAIRChem's. `mlip-train` is now a provisionable engine:
-  its backend is checked by the preflight and its job launches from the managed env.
-- **Retraining re-runs the steps that use the model.** A step naming a file in its options
-  now has that file's contents in its cache key, so a step consuming a retrained model no
-  longer serves a result computed with the previous weights.
-- **Editing a template-referenced file re-runs the steps that read it.** The same rule for
-  the files an ORCA template names by quoted reference — a `%DOCKER GUEST` geometry, a
-  `%pointcharges` file: their bytes are part of the step's cache key, so editing one in
-  place makes `resume` re-run the step instead of serving results computed from the old
-  file. One-time cost: a tree whose templates reference aux files re-runs those steps once
-  when first resumed under this version (steps naming none are keyed exactly as before).
-- A relative path in a step's `options` — `model_path` — resolves against the
-  **config file's** directory, like every other path a config names, instead of the
-  process working directory. A v1 config that named a model relative to the run or
-  step directory (as the shipped MLIPTraining tutorial did with
-  `../step3/checkpoints_dir/...`) must be rewritten relative to the config file.
-- A FAIRChem model can be given as a checkpoint file path as well as a registry
-  name — which is how a fine-tuned FAIRChem checkpoint is run. v1 resolved
-  registry names only.
-- NMS round 2 runs in the step's own queue instead of after the whole step drains.
-  A structure needing displacement gets its `attemptK/` and its ± children
-  submitted the moment its own round-1 job finishes, alongside whatever is still
-  running — in v1 no child started until every round-1 job had drained, so the
-  slots freed by early finishers idled until the last one landed. Picking each
-  winner still happens once, after the queue drains, so survivors come back in
-  manifest order and downstream fingerprints do not move.
-- A calculation that diverges to a non-finite energy is refused at the parse
-  boundary and ledgered, instead of poisoning the step's energy ranking (every
-  comparison against `nan` is false). Gradients are held to the same rule, since
-  a non-finite force is what an `mlip-train` step would go on to fit.
-- A malformed gradient row in an ORCA output is reported as a parse error for
-  that structure instead of being silently mis-read — v1 skipped the row and
-  produced a wrong-shaped array. The opt-keyword surface ChemRefine recognises
-  is the one ORCA 6.1.1 actually accepts — `SloppyOpt` and `VeryTightOpt`
-  included — checked against the binary.
-- Frequencies are read from the **last** Hessian in an ORCA output, matching
-  the energy, geometry and thermochemistry parsers. A TS search recomputes the
-  Hessian as it goes and prints one table per recompute; v1.3.1 accumulated
-  across all of them, so imaginary modes a structure had *before* it converged
-  were still reported after. A converged transition state came back with
-  several imaginary modes instead of one, and normal-mode sampling then went off
-  resolving modes that no longer existed — on one real TS run, 66 of 72 round-2
-  jobs were spent on structures already at the target.
-- Each structure's cache record names the displaced child a normal-mode-sampling
-  run resolved it from (`resolved_from`), and the attempt directory keeps a
-  `resolution.json` saying the same. A resolved parent keeps its own ID and the
-  winning child's files are promoted to the parent's names, so nothing else
-  recorded which of the ± children actually produced them.
-- The step cache is plain data instead of a pickle — loading it can never
-  execute code from the file. It is two files: `_cache/step.json` for the
-  metadata and `_cache/arrays.npz` for coordinates and forces, which at 10,000
-  structures is 31 MB and 0.36 s to load against 69 MB and 1.73 s for a single
-  JSON document. `step.json` is written without indentation — read it with `jq`
-  or `json.load`; each structure also gets an indented `.result.json` beside its
-  output files. The document records the digest of the `arrays.npz` it was saved
-  with, and a pair from different saves — a save interrupted by a walltime kill
-  or Ctrl-C — is refused on read-back and the step rebuilds, rather than
-  structures loading another structure's geometry.
-- ORCA's `.opt` restart file and `.property.txt` are copied back out of the
-  scratch directory with the rest of the results. `.opt` is what lets a stalled
-  optimisation resume where it stopped rather than start over.
-- Cluster SLURM headers using `--ntasks-per-node` / `--ntasks-per-core` keep
-  those directives in generated scripts.
-- An ORCA template requesting more `%pal` ranks than `max_cores` is clamped
-  to the budget instead of oversubscribing its allocation.
-- Corrupt output files (overflowed coordinate tokens, malformed ensemble
-  frames) land in the failed-jobs ledger instead of crashing the run.
-- The ExtOpt server requires a per-run bearer token on `/calculate` (written
-  `0600` next to `server.url`), so other users on a shared compute node can
-  no longer drive it.
-- The ORCA executable and `$OUTPUT_DIR` are shell-quoted in the generated run
-  scripts — the plain ORCA and ExtOpt run blocks alike — so a path containing
-  a space no longer breaks either kind of step.
-- Normal-mode sampling seeds its RNG per structure, so `rebuild-cache` re-derives
-  the same displaced children a run did even when it skips a structure the run
-  visited (previously it reported resolved structures as unresolved).
-- A missing input template or SLURM header exits with the documented config-error
-  code instead of an uncaught traceback.
-- A truncated `.extinp.tmp` is a classified job failure rather than an
-  `IndexError` inside the ExtOpt wrapper.
+- **A relative `model_path` resolves against the config file's directory**, like every
+  other path a config names. The checkpoint v1.3.1 read from a `model_name` resolved
+  against the job's scratch directory instead, so the MLIPTraining tutorial's
+  `../step3/checkpoints_dir/…` is moved to `model_path` as written and must be rewritten
+  relative to the config file.
+- **A leading `~` in a path is the home directory.** v1.3.1 resolved `output_dir: ~/runs`
+  against the working directory, into a folder literally named `~`. 2.0 reads every path
+  a config names — its directories, `input`, the templates and SLURM headers,
+  `executables`, and a step's `model_path`, `backend_python` and `tensor_folder` — as a
+  shell does: a leading `~` is a home directory, `./~/runs` still names a folder called
+  `~`, and a `~name` the host does not know is refused at the key that holds it.
+- **A FAIRChem checkpoint runs from a path.** A FAIRChem model can be given as a
+  checkpoint file path as well as a registry name — which is how a fine-tuned FAIRChem
+  checkpoint is run. v1 resolved registry names only.
+- **NMS round 2 runs in the step's own queue.** v1.3.1 started no displaced child until
+  every round-1 job of the step had finished, so the slots early finishers freed sat idle
+  until the last one landed. 2.0 submits a structure's `attemptK/` and its ± children the
+  moment its own round-1 job finishes, alongside whatever is still running. Each winner
+  is picked once the queue drains, so survivors come back in manifest order whichever
+  child finishes first.
+- **An unreadable gradient row fails its structure.** v1.3.1 skipped any
+  `CARTESIAN GRADIENT` row its pattern could not read — a `*****` overflow, a `nan` — and
+  kept a force array shorter than its geometry. 2.0 counts the rows against the atoms and
+  reports a short or non-finite gradient as a parse error for that structure.
+- **Frequencies are read from the last evaluation of an ORCA output.** A TS search
+  recomputes the Hessian as it goes and prints one frequency table per recompute; v1.3.1
+  collected the imaginary modes of every table, so a converged transition state came back
+  with the imaginary modes it had on the way there, and normal-mode sampling displaced
+  along modes that no longer existed. 2.0 reads a structure's frequencies from its last
+  evaluation alone, like every other value.
+- **The step cache is plain data, not a pickle.** v1.3.1 stored each step's cache as
+  `_cache/stepN.pkl` and loaded it with `pickle`, which can execute code from the file.
+  2.0 writes `_cache/step.json` for the metadata and `_cache/arrays.npz` for coordinates
+  and forces, and loading either executes nothing. `step.json` is written without
+  indentation — read it with `jq` or `json.load` — and each structure also gets an
+  indented `.result.json` beside its output files. `step.json` records the digest of the
+  `arrays.npz` saved with it, so a pair from different saves, left by a walltime kill or
+  Ctrl-C mid-save, is refused on read-back and the step rebuilds.
+- **ORCA's restart, orbital and property files come back from scratch.** v1.3.1 copied
+  only `.out` and `.xyz` files out of the scratch directory before deleting it, so the
+  `.gbw`, the `.hess`, the property files and the `.opt` restart file went with it. 2.0
+  copies those back too; `.opt` is what lets a stalled optimisation resume where it
+  stopped rather than start over. A result the structure's directory refuses — a full
+  disk, a quota — fails its job instead of being passed over: the job exits `74` (or
+  with its program's own status when that had already failed), its runlog ends with
+  `scratch_kept=true`, and the scratch directory, which then holds the only whole copy,
+  is left in place.
+- **A cluster header keeps its `--ntasks-per-node` and `--ntasks-per-core`.** v1.3.1
+  dropped every `#SBATCH` line of the header containing `--ntasks` or `--cpus-per-task`,
+  so those directives — and anything else on the same line — never reached the job. 2.0
+  strips only the options it sets itself (`--ntasks`, `--cpus-per-task`, `--job-name`,
+  `--output`, `--error`) and keeps the rest of each line.
+- **An ORCA job starts the ranks it was allocated.** v1.3.1 read a template's rank count
+  from `nprocs` alone and capped only the job's `--ntasks` at `max_cores`, leaving the
+  input's count as written: a template asking for more ranks than `max_cores` started
+  more MPI processes than the job owned, and a `! PALn` template was allocated one task.
+  2.0 reads `nprocs` and `! PALn` alike and rewrites a count above `max_cores` down to it
+  in the generated input.
+- **An output that cannot be read fails its structure, not the run.** v1.3.1 recorded an
+  unparseable output in `failed_jobs.json` and then stopped the whole run with a
+  traceback before caching any of the step; one malformed frame failed an entire GOAT or
+  docking ensemble that way. 2.0 ledgers the structure as a parse failure, caches the
+  step's other results and lets the step's `on_failure` policy decide what follows; its
+  GOAT, docking and solvation readers skip a frame they cannot read and fail the
+  structure only when no frame is left. An output the filesystem will not let the run
+  read (another account's file, a directory it cannot search) is ledgered `unreadable`
+  and left where it is: `resume` and `rerun-errors` do not run its job again, and once
+  access is restored `resume` reads it for an `on_failure: stop` step and `rebuild-cache N`
+  for a `skip` or `best` one.
+- **An ORCA executable whose path contains a space runs.** v1.3.1 wrote the ORCA
+  executable and the step's output directory into its job scripts unquoted, so a space
+  in the executable's path broke every job of every ORCA and MLFF step. 2.0 quotes both,
+  in the plain ORCA and the ExtOpt run blocks alike.
+- **Random-mode NMS derives the same displacements every time.** v1.3.1 picked
+  random-mode displacements with Python's unseeded global generator, so `--rebuild_nms`
+  derived different displaced structures than the run had computed. 2.0 seeds each
+  structure's draw from the step's `seed` and the structure's ID, so a run and any
+  `rebuild-cache` or `rebuild-nms` of it derive the same children, whichever structures
+  the rebuild visits.
+- **A step's template, SLURM header and job layout are checked before any step runs.**
+  v1.3.1 looked for a step's `stepN.inp` and SLURM header only on reaching that step,
+  after every earlier step had run, and reported a missing one as a `FileNotFoundError`
+  traceback — or, for a later step's template, a bare exit 1. Before the first step runs,
+  2.0 reads the template and SLURM header of every step that may submit, as its jobs
+  will, and lays those jobs out against the core and GPU budget: a missing or unreadable
+  file, a template its engine's rules reject, or a layout the budget cannot hold is a
+  config error, exit 2.
+- **A truncated ExtOpt input fails its job by name.** v1.3.1's ExtOpt wrapper read the
+  five lines of ORCA's `.extinp.tmp` by index, so a file cut short — ORCA killed
+  mid-write, a full disk — ended in an `IndexError` traceback. 2.0's wrapper refuses it
+  as a job failure naming the file and how many lines it holds, and the step's ledgered
+  reason quotes that line.
 
 ## [1.3.1] and earlier
 

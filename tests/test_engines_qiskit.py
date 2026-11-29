@@ -98,6 +98,7 @@ from chemrefine.engines.qiskit.registry import (
     validate_component_graph,
 )
 from chemrefine.errors import ConfigError
+from chemrefine.ids import require_template
 from chemrefine.state import PipelineState, StepContext, Structure
 
 
@@ -146,6 +147,7 @@ def _ctx(tmp_path: Path, *, options: dict[str, Any] | None = None) -> StepContex
         step_dir=tmp_path / "outputs" / "step1",
         template_dir=template_dir,
         template=template,
+        operation=None,
         scratch_dir=None,
         prev_state=PipelineState(structures=(_seed(),)),
         charge=0,
@@ -643,7 +645,7 @@ def test_qiskit_engine_is_registered_and_provisionable() -> None:
     assert "chemrefine[qiskit]" in extras["qiskit-aer"]
 
 
-def test_shipped_qiskit_template_is_valid_python() -> None:
+def test_shipped_qiskit_template_renders_valid_python(tmp_path: Path) -> None:
     template = (
         Path(__file__).resolve().parents[1]
         / "examples"
@@ -655,7 +657,11 @@ def test_shipped_qiskit_template_is_valid_python() -> None:
     source = template.read_text(encoding="utf-8")
 
     assert "$OPTIONS_JSON" in source
-    ast.parse(source)
+    ctx = _ctx(tmp_path)
+    assert ctx.template is not None
+    ctx.template.write_text(source, encoding="utf-8")
+    ((script, _, _),) = get_engine("qiskit").prepare(ctx).files
+    ast.parse(script.read_text(encoding="utf-8"))
 
 
 def test_prepare_renders_a_complete_json_job_spec(tmp_path: Path) -> None:
@@ -763,7 +769,7 @@ def test_only_qiskit_harvests_its_metadata(tmp_path: Path, monkeypatch: pytest.M
         output = tmp_path / f"{name}.json"
         engine.build_input(
             xyz_path=tmp_path / "seed.xyz",
-            template_path=ctx.template,
+            template=require_template(ctx.template, label=name),
             input_path=script,
             output_path=output,
             ctx=ctx,

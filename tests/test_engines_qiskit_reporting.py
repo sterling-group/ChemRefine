@@ -140,7 +140,7 @@ def test_vqe_reports_only_available_optimizer_convergence_and_original_logical_c
     raw = SimpleNamespace(
         optimal_circuit=optimal_circuit,
         optimizer_result=SimpleNamespace(success=verdict),
-        cost_function_evals=7,
+        cost_function_evals=np.int64(7),
         num_iterations=99,
         optimal_point=np.array([0.1, 0.2]),
         optimal_value=np.float64(-2.0),
@@ -159,7 +159,7 @@ def test_vqe_reports_only_available_optimizer_convergence_and_original_logical_c
     assert result.termination_reason == "optimizer_returned"
     assert result.ansatz == "uccsd"
     assert result.optimizer == "slsqp"
-    assert result.optimizer_evaluations == 7
+    assert result.as_metadata()["result"]["optimizer_evaluations"] == 7
     assert result.energy_evaluation_count == 4
     assert result.adapt_iterations is None
     assert result.metadata["solver"]["optimal_point"] == [0.1, 0.2]
@@ -203,7 +203,7 @@ def test_adapt_preserves_selected_pool_and_gradient_trace_without_reporting_full
     trace = SimpleNamespace(selected_operators=selected, gradient_history=gradients)
     raw = SimpleNamespace(
         termination_criterion=termination,
-        num_iterations=2,
+        num_iterations=np.int64(2),
         cost_function_evals=11,
         final_max_gradient=1e-7,
         eigenvalue_history=[-1.0, -1.1],
@@ -217,7 +217,7 @@ def test_adapt_preserves_selected_pool_and_gradient_trace_without_reporting_full
     assert calls == [None]
     assert result.logical_circuit_metrics is result.parameter_count is None
     assert result.converged == (termination == AdaptTermination.CONVERGED if termination else None)
-    assert result.adapt_iterations == 2
+    assert result.as_metadata()["result"]["adapt_iterations"] == 2
     assert result.adapt_pool_size == 3
     assert result.adapt_selected_operators == selected
     assert result.adapt_gradient_history == tuple(gradients)

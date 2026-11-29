@@ -6,6 +6,10 @@ These parsers yield a **list** of structures (vs the single-structure ``.out`` a
 points are segments of the ``.out`` text itself. PES reuses the shared energy reader
 (:mod:`chemrefine.engines.orca.output.energy`) + the run-status reader
 (:mod:`chemrefine.engines.orca.output.status`); the ``.xyz`` walkers are self-contained.
+
+They are not :func:`chemrefine.io.read_xyz_frames`, and the price is stated here: they parse
+each format's own energy header and skip a corrupt frame mid-file, neither of which ASE's
+reader can express.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ import numpy as np
 from chemrefine.engines.api import ParsedResult
 from chemrefine.engines.orca.output import energy, status
 from chemrefine.errors import OutputParseError
+from chemrefine.io import absent
 
 # Per-frame energy-header regex + the ``<base>.<suffix>`` sidecar filename ORCA writes the
 # ensemble to — the single source for these external-contract names.
@@ -38,13 +43,15 @@ def ensemble_sidecar(out_path: str | Path, suffix: str, *fallbacks: str) -> Path
     (the ``.out`` stem), not into the ``.out`` log — e.g. ``step1_0.finalensemble.xyz``. The
     SLURM ``*.xyz`` glob copies it back beside the ``.out``. ``fallbacks`` are alternative
     suffixes for operations whose filename changed across ORCA releases (e.g. Docker's
-    ``allopt`` → ``all.optimized`` in 6.1.1); the first existing candidate wins. Raises
-    :class:`OutputParseError` naming every candidate if none exists.
+    ``allopt`` → ``all.optimized`` in 6.1.1); the first candidate the filesystem does not
+    say is missing wins (:func:`chemrefine.io.absent`), and one that is there and cannot be
+    read is refused by the read. Raises :class:`OutputParseError` naming every candidate if
+    all are missing.
     """
     out_path = Path(out_path)
     candidates = [out_path.with_name(f"{out_path.stem}.{s}") for s in (suffix, *fallbacks)]
     for sidecar in candidates:
-        if sidecar.is_file():
+        if not absent(sidecar):
             return sidecar
     names = " or ".join(c.name for c in candidates)
     raise OutputParseError(
@@ -59,13 +66,14 @@ def ensemble_sidecar(out_path: str | Path, suffix: str, *fallbacks: str) -> Path
 
 
 def _parse_xyz_ensemble(
-    path: str | Path, header_re: re.Pattern[str], *, fmt_name: str
+    path: str | Path, header_re: re.Pattern[str], *, fmt_name: str, src: str | None
 ) -> list[ParsedResult]:
     """Walk a multi-frame XYZ file, extracting one structure per frame.
 
     Each frame is ``<n_atoms>`` / ``<header containing an energy float>`` / ``n_atoms`` rows.
     ``header_re`` must capture the per-frame Hartree energy in group 1; frames whose header
     doesn't match are skipped (some ORCA writers emit a stray blank frame at the end).
+    ``src`` is what the error message calls the file — ``path`` itself when ``None``.
     """
     lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
     structures: list[ParsedResult] = []
@@ -75,7 +83,7 @@ def _parse_xyz_ensemble(
         if structure is not None:
             structures.append(structure)
     if not structures:
-        raise OutputParseError(f"no {fmt_name} frames found in {path}")
+        raise OutputParseError(f"no {fmt_name} frames found in {src or path}")
     return structures
 
 
@@ -122,12 +130,12 @@ def _parse_xyz_frame(
     return structure, i + 2 + n_atoms
 
 
-def parse_goat_ensemble(path: str | Path) -> list[ParsedResult]:
+def parse_goat_ensemble(path: str | Path, *, src: str | None = None) -> list[ParsedResult]:
     """Parse a GOAT ``.finalensemble.xyz`` file (header ``<energy_hartree> converged=<bool>``)."""
-    return _parse_xyz_ensemble(path, _GOAT_HEADER_RE, fmt_name="GOAT")
+    return _parse_xyz_ensemble(path, _GOAT_HEADER_RE, fmt_name="GOAT", src=src)
 
 
-def parse_docker(path: str | Path) -> list[ParsedResult]:
+def parse_docker(path: str | Path, *, src: str | None = None) -> list[ParsedResult]:
     """Parse an ORCA Docker pose ensemble (``allopt`` or 6.1.1's ``all.optimized``).
 
     Header layout: ``<idx> Eopt=<energy_hartree> (Eh) …``. Returns one structure per frame.
@@ -135,24 +143,24 @@ def parse_docker(path: str | Path) -> list[ParsedResult]:
     last structure as non-sensible); 6.1.1's ``all.optimized.xyz`` holds only real poses.
     """
     path = Path(path)
-    structures = _parse_xyz_ensemble(path, _DOCKER_HEADER_RE, fmt_name="Docker")
+    structures = _parse_xyz_ensemble(path, _DOCKER_HEADER_RE, fmt_name="Docker", src=src)
     if not path.name.endswith(DOCKER_SUFFIX):
         return structures
     if len(structures) <= 1:
         raise OutputParseError(
-            f"Docker output {path} has {len(structures)} frame(s); "
+            f"Docker output {src or path} has {len(structures)} frame(s); "
             "expected at least 2 (the last is dropped as non-sensible)"
         )
     return structures[:-1]
 
 
-def parse_solvator(path: str | Path) -> list[ParsedResult]:
+def parse_solvator(path: str | Path, *, src: str | None = None) -> list[ParsedResult]:
     """Parse an ORCA Solvator ensemble (header ``Energy <e_hartree>``).
 
     Same frame layout under both filenames — ``solventbuild.xyz`` (legacy) and
     6.1.1's ``solvator.solventbuild.xyz``.
     """
-    return _parse_xyz_ensemble(path, _SOLVATOR_HEADER_RE, fmt_name="Solvator")
+    return _parse_xyz_ensemble(path, _SOLVATOR_HEADER_RE, fmt_name="Solvator", src=src)
 
 
 # ---------------------------------------------------------------------------
@@ -165,10 +173,13 @@ _PES_COORD_HEADER_RE = re.compile(r"^\s*CARTESIAN COORDINATES\s*\(ANGSTROEM\)\s*
 _PES_DASH_RE = re.compile(r"^\s*-{3,}\s*$")
 
 
-def parse_pes(path: str | Path) -> list[ParsedResult]:
-    """Parse an ORCA PES-scan output (one frame per converged scan point)."""
+def parse_pes(path: str | Path, *, src: str | None = None) -> list[ParsedResult]:
+    """Parse an ORCA PES-scan output (one frame per converged scan point).
+
+    ``src`` is what error messages call the output — the path itself when ``None``.
+    """
     return parse_pes_from_text(
-        Path(path).read_text(encoding="utf-8", errors="replace"), src=str(path)
+        Path(path).read_text(encoding="utf-8", errors="replace"), src=src or str(path)
     )
 
 
@@ -227,12 +238,12 @@ def _parse_last_pes_coord_block(segment: str) -> list[tuple[str, float, float, f
 
     A line shaped like an atom row whose numbers are not numbers — a ``*****`` field
     overflow, a ``nan`` / ``inf`` — raises :class:`ValueError` rather than being skipped:
-    skipped, it left a shorter molecule carrying the whole molecule's energy, and nothing
-    downstream re-counts atoms (the rule :func:`~chemrefine.engines.orca.output.forces.
-    parse_forces_from_text` states for gradient rows). A line that is not shaped like an
-    atom row at all — prose, a summary line — is still skipped, which is what the
-    ``*****`` distinction is for: an overflow is a number that would not fit, and a word is
-    not a number that failed.
+    skipped, it would leave a shorter molecule carrying the whole molecule's energy, and
+    nothing downstream re-counts atoms (the rule
+    :func:`~chemrefine.engines.orca.output.forces.parse_forces_from_text` states for gradient
+    rows). A line that is not shaped like an atom row at all — prose, a summary line — is
+    still skipped, which is what the ``*****`` distinction is for: an overflow is a number
+    that would not fit, and a word is not a number that failed.
     """
     matches = list(_PES_COORD_HEADER_RE.finditer(segment))
     if not matches:

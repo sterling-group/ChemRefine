@@ -10,12 +10,11 @@ template chips and an agent's next-action decision render from — and
 working file instead of authoring one from a blank page.
 
 Starters are deliberately minimal echoes of the shipped examples (``examples/first_run``
-et al.). Each engine declares its own (:class:`~chemrefine.engines.api.StarterProviding`),
-so the text travels with the engine and adding one edits nothing here; an engine that
-declares none gets a suffix-shaped fallback, so a drop-in still scaffolds something
-useful. The trainer's starter is honest about its limits: a real ``mlip-train`` template is
-load-bearing in ways a stub cannot be, so it points at the worked example rather than
-pretending.
+et al.). Each template-driven engine declares its own
+(:attr:`~chemrefine.engines.api.TemplateDriven.template_starter`, which registration
+requires), so the text travels with the engine and adding one edits nothing here. A
+starter is honest about its limits: where a real template is load-bearing in ways a stub
+cannot be, it points at a worked example rather than pretending.
 
 Which header a step needs is :func:`chemrefine.validate.effective_header`'s answer —
 the same resolution dispatch uses — so the plan and the run cannot disagree about the
@@ -26,27 +25,19 @@ from __future__ import annotations
 
 import dataclasses
 import textwrap
-from contextlib import suppress
 from pathlib import Path
 from typing import Literal, cast
 
-from chemrefine.cache import atomic_write
 from chemrefine.config import Config
-from chemrefine.engines.api import JobExecutable, StarterProviding, TemplateDriven, get_engine
-from chemrefine.errors import ConfigError, EngineNotFoundError
+from chemrefine.engines.api import JobExecutable, TemplateDriven, get_engine
+from chemrefine.errors import ConfigError
 from chemrefine.ids import step_template_path
+from chemrefine.io import file_there, user_write, write_user_file
+from chemrefine.slurm import CUDA_HEADER
 from chemrefine.validate import effective_header, shared_template_clash
 
-_SCRIPT_FALLBACK = (
-    "# Script starter. Rendered per structure: $XYZ_PATH / $CHARGE / $MULTIPLICITY\n"
-    "# come from the pipeline; step options render as $UPPERCASE placeholders.\n"
-    "$OUTPUT_CONTRACT"
-)
-"""The starter for a ``.py`` template of an engine that declares none of its own."""
-_GENERIC_STARTER = "# ChemRefine step template — this engine documents its own format.\n"
-
 _HEADER_STARTERS: dict[str, str] = {
-    "cuda.slurm.header": (
+    CUDA_HEADER: (
         "#!/bin/bash\n#SBATCH --partition=EDIT_ME\n#SBATCH --time=24:00:00\n#SBATCH --gres=gpu:1\n"
     ),
 }
@@ -103,7 +94,7 @@ def plan_templates(config: Config) -> tuple[TemplatePlan, ...]:
             )
             plan = TemplatePlan(
                 path=path,
-                exists=path.is_file(),
+                exists=file_there(path),
                 kind="step",
                 step=step.step,
                 engine=step.engine,
@@ -115,7 +106,7 @@ def plan_templates(config: Config) -> tuple[TemplatePlan, ...]:
         path = config.template_dir / name
         plans.append(
             TemplatePlan(
-                path=path, exists=path.is_file(), kind="slurm-header", step=None, engine=None
+                path=path, exists=file_there(path), kind="slurm-header", step=None, engine=None
             )
         )
     return tuple(plans)
@@ -148,42 +139,15 @@ def _output_contract_comment(engine: object) -> str:
 
 
 def _starter_for(plan: TemplatePlan) -> str:
-    """The starter body for one planned file — the engine's own, else the suffix fallback."""
-    if plan.kind == "slurm-header":
+    """The starter body for one planned file: the engine's own, or the header's by name."""
+    if plan.engine is None:  # a SLURM header, which any number of steps may share
         return _HEADER_STARTERS.get(plan.path.name, _HEADER_DEFAULT)
-    # `plan_templates` resolves every engine before any starter is chosen, so a name that
-    # does not resolve reaches here only from a direct caller — and an engine nobody can look
-    # up has no starter and no contract to describe, which is what a non-script engine
-    # without a starter answers too.
-    engine: object = None
-    if plan.engine is not None:
-        with suppress(EngineNotFoundError):
-            engine = get_engine(plan.engine)
-    starter = (
-        engine.template_starter
-        if isinstance(engine, StarterProviding)
-        else _fallback_starter(plan.path.suffix.lstrip("."))
-    )
+    # `plan_templates` plans a step only for a TemplateDriven engine, and registration holds
+    # that capability whole, so the narrowing is for the type checker alone.
+    engine = cast(TemplateDriven, get_engine(plan.engine))
     # Only this one placeholder is filled: a starter is a *template*, and its `$XYZ_PATH`,
     # `$CHARGE` and option placeholders belong to the renderer that runs per structure.
-    return starter.replace("$OUTPUT_CONTRACT", _output_contract_comment(engine))
-
-
-def _fallback_starter(suffix: str) -> str:
-    """A starter for an engine that declares none, from the suffix alone.
-
-    ``.py`` gets the neutral script starter — MLIP's and PySCF's bodies are their own, so
-    neither would serve a stranger. ``.inp`` is ORCA-shaped, the one input format other
-    programs mimic, so ORCA's own starter serves a third-party ``.inp`` engine. Anything else
-    gets a comment saying the engine documents its own format.
-    """
-    if suffix == "py":
-        return _SCRIPT_FALLBACK
-    if suffix == "inp":
-        # ORCA declares a starter — `test_each_bundled_engine_gets_its_own_starter` holds it
-        # to that — so the narrowing is for the type checker alone, with no arm to cover.
-        return cast(StarterProviding, get_engine("orca")).template_starter
-    return _GENERIC_STARTER
+    return engine.template_starter.replace("$OUTPUT_CONTRACT", _output_contract_comment(engine))
 
 
 def scaffold_templates(config: Config, *, overwrite: bool = False) -> tuple[Path, ...]:
@@ -193,36 +157,27 @@ def scaffold_templates(config: Config, *, overwrite: bool = False) -> tuple[Path
     page, and a template the user has edited is exactly the file this must never touch
     by default. ``template_dir`` is created if missing.
 
-    An unwritable destination — a read-only tree, an exhausted quota (ENOSPC on HPC
-    scratch is the everyday case) — is a :class:`~chemrefine.errors.ConfigError` naming
-    the path, not a raw :class:`OSError`: this seam serves the CLI, the GUI and the MCP
-    tools, and all three promise failures that carry the documented exit code — the GUI's
-    error handler re-raises anything else as a 500 with a logged traceback.
+    A destination the filesystem refuses — a read-only tree, an exhausted quota (ENOSPC on
+    HPC scratch is the everyday case) — is :class:`~chemrefine.errors.WriteRefusedError`
+    naming the starter it could not write, or ``template_dir`` when that could not be
+    created. Starters are written in plan order, each whole or not at all, so the ones
+    planned before the named file are on disk and the named one is as it was before the
+    call: scaffolding again writes the rest, and those too under ``overwrite``.
     """
     written: list[Path] = []
-    try:
+    with user_write(config.template_dir):
         config.template_dir.mkdir(parents=True, exist_ok=True)
-        for plan in plan_templates(config):
-            # Steps sharing a template each carry a plan (per-step lookups need one), so
-            # the file itself is written once: `exists` was snapshotted before any write,
-            # and re-writing per sharing step re-did identical work at best.
-            if plan.path in written or (plan.exists and not overwrite):
-                continue
-            # A `template:` override may name a subdirectory (or an absolute path elsewhere)
-            # — the same shape `agent_tools.write_template` already creates parents for.
-            # Whole or not at all, like every other writer of a file a user edits: with
-            # `overwrite`, this replaces a template the user may have worked on, and a
-            # write torn by a kill or a full disk would leave a stub where it had been.
-            atomic_write(plan.path, _starter_for(plan).encode("utf-8"))
-            written.append(plan.path)
-    except OSError as e:
-        # `written` is in the message because the failure is mid-loop: the starters
-        # already on disk stay there — whole, each having been written atomically — and a
-        # retry writes the one that failed. Naming what landed makes the partial state
-        # inspectable.
-        landed = ", ".join(str(p) for p in written) or "nothing"
-        raise ConfigError(
-            f"cannot scaffold templates under {config.template_dir}: {e} "
-            f"(already written before the failure: {landed})"
-        ) from e
+    for plan in plan_templates(config):
+        # Steps sharing a template each carry a plan (per-step lookups need one), so
+        # the file itself is written once: `exists` is snapshotted before any write, so
+        # re-writing per sharing step would redo identical work at best.
+        if plan.path in written or (plan.exists and not overwrite):
+            continue
+        # A `template:` override may name a subdirectory (or an absolute path elsewhere)
+        # — the same shape `agent_tools.write_template` creates parents for. Whole or not
+        # at all, like every other writer of a file a user edits: with `overwrite`, this
+        # replaces a template the user may have worked on, and a write torn by a kill or a
+        # full disk would leave a stub where it had been.
+        write_user_file(plan.path, _starter_for(plan))
+        written.append(plan.path)
     return tuple(written)

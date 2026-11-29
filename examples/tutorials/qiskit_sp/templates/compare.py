@@ -11,8 +11,8 @@ from chemrefine.engines.qiskit.options import QiskitOptions
 options = QiskitOptions.from_raw(json.loads("$OPTIONS_JSON"))
 problem = prepare_pyscf_problem(
     "$XYZ_PATH",
-    charge=int("$CHARGE"),
-    multiplicity=int("$MULTIPLICITY"),
+    charge=$CHARGE,
+    multiplicity=$MULTIPLICITY,
     options=options,
 )
 exact = solve_exact(problem, options=options)

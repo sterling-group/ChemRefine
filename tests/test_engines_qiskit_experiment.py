@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import sys
-from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -57,6 +56,7 @@ def _ctx(tmp_path, **updates):
         step_dir=tmp_path / "step1",
         template_dir=templates,
         template=None,
+        operation=None,
         scratch_dir=tmp_path / "scratch",
         prev_state=PipelineState(structures=(Structure(id="0", atoms=Atoms("H")),)),
         charge=0,
@@ -160,8 +160,10 @@ def test_declared_provider_and_single_artifact_failure_policy(tmp_path):
     assert {"qiskit", "qiskit-aer", "qiskit-fermionic"} <= engine.backend_extras()
     ctx = _ctx(tmp_path)
     with pytest.raises(ConfigError, match="on_failure"):
-        engine.prepare(
-            replace(ctx, step_cfg=ctx.step_cfg.model_copy(update={"on_failure": "skip"}))
+        engine.check_step(
+            ctx.step_cfg.model_copy(update={"on_failure": "skip"}),
+            charge=ctx.charge,
+            multiplicity=ctx.multiplicity,
         )
     assert engine.output_dirs(ctx) == ("checkpoints", "provider_jobs")
     assert '"$INP_NAME"' in engine.run_block(ctx, Path("$INP_NAME"), Path("out")).body

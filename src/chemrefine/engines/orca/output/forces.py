@@ -13,10 +13,10 @@ from numpy.typing import NDArray
 
 from chemrefine.quantities import HARTREE_PER_BOHR_TO_EV_PER_A
 
-_GRAD_BLOCK_RE = re.compile(
-    r"CARTESIAN GRADIENT\s*\n-+\n((?:.*?\n)+?)-+\n",
-    re.DOTALL,
-)
+# Whole lines, each read one way. Lines that ``.*?`` could also split under DOTALL give a
+# block exponentially many readings, and one with no closing rule — an output cut off
+# mid-block by a kill — tries them all: 26 atoms take over a minute.
+_GRAD_BLOCK_RE = re.compile(r"CARTESIAN GRADIENT\s*\n-+\n((?:[^\n]*\n)+?)-+\n")
 _GRAD_LINE_RE = re.compile(
     r"^\s*(\d+)\s+[A-Za-z]{1,3}\s*:\s*"
     r"([+-]?\d*\.?\d+(?:[EeDd][+-]?\d+)?)\s+"
@@ -31,7 +31,8 @@ def parse_forces_from_text(
     """Return the **last** ``CARTESIAN GRADIENT`` block as forces, or ``None``.
 
     ``F = -∂E/∂x``, converted to eV/Å unless ``to_ev_per_A`` is ``False``. ``None`` means
-    the output has no gradient block at all — a plain single point, which is not an error.
+    the output has no complete gradient block — a plain single point, or a block a kill cut
+    off before its closing rule — which is not an error.
 
     Held to the two rules every other reader of numbers in this package already obeys, and
     for the reasons they give. Both raise :class:`ValueError`, which
@@ -41,7 +42,7 @@ def parse_forces_from_text(
 
     * **Finite.** ``float()`` accepts an overflowing exponent and yields ``inf``, exactly as
       it accepts ``nan``. A non-finite force is stored unexamined by the ``arrays.npz``
-      sidecar and is what an ``mlip-train`` step would go on to fit
+      sidecar and is what a downstream training step would go on to fit
       (:func:`chemrefine.engines._script.output._require_finite` states the rule;
       :func:`chemrefine.cache._require_finite_arrays` is the backstop, and reaching it costs
       the whole step's results rather than one structure).
@@ -52,7 +53,7 @@ def parse_forces_from_text(
       row (a ``*****`` field overflow) would otherwise yield a short array against a full
       geometry, which nothing downstream re-checks:
       :attr:`~chemrefine.state.Structure.forces_ev_per_a` declares no shape, the finiteness
-      backstop passes it, and FAIRChem's dataset writer stores it.
+      backstop passes it, and a training dataset writer stores it.
       :func:`chemrefine.engines._script.contract.forces_from_gradient` holds the other forces
       reader to the same count, and is where this wording comes from.
     """

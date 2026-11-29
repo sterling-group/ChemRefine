@@ -104,8 +104,8 @@ For every new component:
    `backend_requirement=BackendRequirement(extra=..., import_name=...)` to
    `ESTIMATORS.register`; preflight and managed-environment selection derive from it.
 5. Ensure the registration module loads in both the orchestrator and backend worker.
-   In-tree built-ins are imported from `components/__init__.py`; third-party automatic
-   entry-point discovery does not yet exist.
+   In-tree components are discovered in the `components/` package. For an external
+   component, import its module in both processes.
 6. Add strict option, compatibility, lifecycle, lazy-import, and failure-path tests.
 7. Update `docs/engines/qiskit.md` and a runnable example when the public surface changes.
 

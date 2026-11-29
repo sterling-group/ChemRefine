@@ -56,7 +56,7 @@ Config → bootstrap → run_step (cache | engine lifecycle) → filtering → P
 - [SLURM](slurm.md) — script generation, submission, array jobs, polling
 - [Throttle](throttle.md) — the CPU+GPU budget throttler
 - [Cache](cache.md) — the per-step fingerprint cache, manifest, and failed-job ledger
-- [Filesystem I/O](io.md) — XYZ read/write, SMILES→3D, CSV reporting
+- [Filesystem I/O](io.md) — the nets that name a refused write (a run's output tree, a file written for a person), atomic replacement, XYZ read/write, SMILES→3D, CSV reporting
 - [Declared Input Files](input_files.md) — configuration-relative engine inputs,
   manifest payload dependencies, and portable content-sensitive identity
 - [Identifiers](ids.md) — hierarchical ID allocation and canonical filenames

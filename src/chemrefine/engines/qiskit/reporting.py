@@ -196,9 +196,9 @@ def summarize_result(
         else None,
         optimizer=options.optimizer.name if evaluations else None,
         parameter_count=available_metrics.parameter_count if available_metrics else None,
-        optimizer_evaluations=getattr(raw, "cost_function_evals", None),
+        optimizer_evaluations=metadata["solver"].get("cost_function_evals"),
         energy_evaluation_count=len(evaluations),
-        adapt_iterations=getattr(raw, "num_iterations", None)
+        adapt_iterations=metadata["solver"].get("num_iterations")
         if options.algorithm.name == "adapt_vqe"
         else None,
         adapt_pool_size=len(ansatz.operator_pool)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -145,10 +146,19 @@ def test_generated_molecular_worker_feeds_measurement_bundle(tmp_path):
     validate_state_references(output)
     second = run_step(config, config.steps[1], first.state)
     assert second.state.structures == first.state.structures
-    assert (
-        read_bundle(tmp_path / "outputs/step2/experiment/artifact.json").metadata["expectation"]
-        == -1
-    )
+    metadata = read_bundle(tmp_path / "outputs/step2/experiment/artifact.json").metadata
+    assert metadata["expectation"] == -1
+    assert "backend_python" not in metadata["resolved_options"]
+    assert metadata["resolved_options"]["experiment"]["options"]["circuit_path"] == target.name
+    assert metadata["input_files"]["experiment/options/circuit_path"] == {
+        "filename": target.name,
+        "sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
+    }
+    provenance = json.loads(output.read_text())["engine_metadata"]["provenance"]
+    assert provenance["integral_bundle"] == {
+        "filename": integrals.name,
+        "sha256": hashlib.sha256(integrals.read_bytes()).hexdigest(),
+    }
     assert run_step(config, config.steps[1], first.state).cache_hit
     # A changed NPZ invalidates integrity at either end of this native handoff.
     bundle = read_bundle(target)

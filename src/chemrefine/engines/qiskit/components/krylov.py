@@ -118,6 +118,7 @@ def krylov_circuits(request: NativeSolveRequest, options: SKQDOptions) -> tuple[
 @ALGORITHMS.register(
     "skqd",
     SKQDOptions,
+    check_selection=validate_subspace_options,
     status="experimental",
     supported_domains=(
         "number-conserving molecular Hamiltonians",
@@ -216,6 +217,7 @@ def _reference_excitations(
 @ALGORITHMS.register(
     "extended_sqd",
     ExtendedSQDOptions,
+    check_selection=validate_subspace_options,
     status="experimental",
     supported_domains=(
         "sampled molecular determinants",

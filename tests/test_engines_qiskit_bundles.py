@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from chemrefine.engines.qiskit import bundles
-from chemrefine.errors import ConfigError, OutputParseError
+from chemrefine.errors import ConfigError, OutputParseError, OutputTreeError
 
 
 def _bundle(tmp_path):
@@ -76,7 +76,7 @@ def test_interrupted_write_keeps_previous_complete_bundle(tmp_path, monkeypatch)
         raise OSError("interrupted")
 
     monkeypatch.setattr(bundles, "_digest", fail)
-    with pytest.raises(OSError, match="interrupted"):
+    with pytest.raises(OutputTreeError, match="interrupted"):
         _bundle(tmp_path)
     assert path.read_bytes() == previous
     assert len(list(tmp_path.glob("*.npz"))) == 1

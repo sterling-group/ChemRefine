@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import shutil
 from pathlib import Path
 
@@ -11,8 +10,15 @@ from ase import Atoms
 
 from chemrefine import pipeline
 from chemrefine.config import Config, StepConfig
-from chemrefine.engines.api import NmsCapableEngine, get_engine
+from chemrefine.engines.api import (
+    NmsCapableEngine,
+    get_engine,
+    operation_notice,
+    preflight_steps,
+    resolve_operation,
+)
 from chemrefine.errors import ConfigError
+from chemrefine.ids import require_template
 from chemrefine.io import write_single_xyz
 from chemrefine.state import PipelineState, StepContext, Structure
 
@@ -29,15 +35,20 @@ def _ctx(
     max_cores: int = 8,
     template: str = _SP_TEMPLATE,
 ) -> StepContext:
-    """A StepContext with a real template on disk, shaped like the ORCA test helper's."""
+    """A StepContext with a real template on disk, shaped like the ORCA test helper's.
+
+    The operation is resolved as the run resolves it, from the step and this template.
+    """
     template_dir = tmp_path / "templates"
     template_dir.mkdir(parents=True, exist_ok=True)
     (template_dir / "step1.in").write_text(template, encoding="utf-8")
+    step_cfg = StepConfig(step=1, engine="qchem", options=options or {})
     return StepContext(
-        step_cfg=StepConfig(step=1, engine="qchem", options=options or {}),
+        step_cfg=step_cfg,
         step_dir=tmp_path / "outputs" / "step1",
         template_dir=template_dir,
         template=template_dir / "step1.in",
+        operation=resolve_operation(get_engine("qchem"), step_cfg, template_dir / "step1.in"),
         scratch_dir=None,
         prev_state=PipelineState(
             structures=(Structure(id="0", atoms=Atoms("H2", positions=[[0, 0, 0], [0.74, 0, 0]])),)
@@ -69,9 +80,12 @@ def test_the_default_run_block_is_serial_threads(tmp_path: Path):
     assert "export QC_THREADS=1" in body
     assert 'QCSAVE="step1_0.in"; QCSAVE="${QCSAVE%.*}"' in body
     assert 'qchem -nt 1 step1_0.in "$OUTPUT_DIR/step1_0.out" "$QCSAVE"' in body
-    assert "QC=" not in body.replace("QCSCRATCH", "").replace("QC_THREADS", "").replace(
-        "QCSAVE", ""
-    ), "no QC/QCAUX exports without the executables keys"
+    exported = {
+        line.removeprefix("export ").partition("=")[0]
+        for line in body.splitlines()
+        if line.startswith("export ")
+    }
+    assert not exported & {"QC", "QCAUX"}, "no QC/QCAUX exports without the executables keys"
 
 
 def test_cores_clamp_to_the_budget_in_every_spelling(tmp_path: Path):
@@ -134,8 +148,8 @@ def test_save_toggles_the_cleanup_copy(tmp_path: Path):
         _ctx(tmp_path, options={"save": True}), Path("step1_0.in"), Path("step1_0.out")
     )
     assert kept.cleanup == (
-        'if [ -n "${QCSAVE:-}" ]; then '
-        'cp -r "${QCSCRATCH:-}/${QCSAVE:-}" "$OUTPUT_DIR/" 2>/dev/null || true; fi'
+        'if [ -n "${QCSAVE:-}" ] && [ -e "${QCSCRATCH:-}/${QCSAVE:-}" ]; then '
+        'cp -r -- "${QCSCRATCH:-}/${QCSAVE:-}" "$OUTPUT_DIR/" || scratch_kept=true; fi'
     )
     assert engine.run_block(_ctx(tmp_path), Path("step1_0.in"), Path("step1_0.out")).cleanup == ""
 
@@ -160,7 +174,7 @@ def test_an_mpi_product_over_the_budget_is_refused(tmp_path: Path):
     ctx = _ctx(tmp_path, options={"nprocs": 4, "cores": 4}, max_cores=8)
     (tmp_path / "templates" / "cpu.slurm.header").write_text("#!/bin/bash\n", encoding="utf-8")
     with pytest.raises(ConfigError, match="16 cores, more than max_cores=8"):
-        _execution._BatchPlan.of(get_engine("qchem"), ctx, local=True)
+        _execution.check_batch(get_engine("qchem"), ctx, local=True, gpu_budget=None)
 
 
 def test_memory_mb_is_the_templates_mem_total(tmp_path: Path):
@@ -194,33 +208,57 @@ def test_the_engine_is_nms_capable(tmp_path: Path):
 
 
 def test_an_inferred_operation_without_a_reader_still_runs_and_reads_the_final_structure(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """A scan runs today, read as its final structure with a warning; it fans out once
-    the dispatch has a reader for ``pes`` — with no edit to the engine.
+    """A scan runs today, read as its final structure, and the run says so once when it
+    starts; it fans out once the dispatch has a reader for ``pes`` — with no edit to the
+    engine.
 
     A job type is never refused for want of a reader: the template names a feature the
-    program has, and the step has to run. The inferred ``operation`` used to fall through
-    to ``sp`` for any job type the inspector did not know, so nothing said the output was
-    a scan; now the word is inferred, the log says the final structure is all that was
-    read, and the same step fans out the day the reader joins the dispatch.
+    program has, and the step has to run. The word is inferred, the notice the run's t=0
+    walk logs says the final structure is all that will be read, and the same step fans out
+    the day the reader joins the dispatch.
     """
     from chemrefine.engines.qchem.output import coordinator
 
     engine = get_engine("qchem")
     ctx = _ctx(tmp_path, template="$rem\n  jobtype pes_scan\n$end\n")
+    assert ctx.operation == "pes" and ctx.template is not None
     assert len(engine.prepare(ctx).files) == 1  # not refused
     out = tmp_path / "step1_0.out"
     shutil.copy(DATA / "sp" / "step1_0.out", out)
-    with caplog.at_level(logging.WARNING, logger="chemrefine.engines.qchem.engine"):
-        parsed = engine.parse_one(out, "0", ctx)
+    parsed = engine.parse_one(out, "0", ctx)
     assert len(parsed) == 1 and parsed[0].energy_hartree == -721.7792413729
-    assert "pes_scan" in caplog.text and "'pes'" in caplog.text and "final structure" in caplog.text
-    caplog.clear()
+    template = require_template(ctx.template, label="Q-Chem")
+    notice = operation_notice(engine, ctx.step_cfg, template)
+    assert notice is not None and "'pes'" in notice and "final structure" in notice
+
     monkeypatch.setattr(coordinator, "_QCHEM_OPERATIONS", coordinator._QCHEM_OPERATIONS | {"pes"})
-    with caplog.at_level(logging.WARNING, logger="chemrefine.engines.qchem.engine"):
-        assert len(engine.parse_one(out, "0", ctx)) == 1
-    assert "final structure" not in caplog.text
+    monkeypatch.setattr(type(engine), "operations", (*engine.operations, "pes"))
+    assert len(engine.parse_one(out, "0", ctx)) == 1
+    assert operation_notice(engine, ctx.step_cfg, template) is None
+
+
+def test_a_failure_reason_names_its_output_relative_to_its_step(tmp_path: Path):
+    """The ledgered reason must still point at the output once the tree is moved.
+
+    Spelled absolute, it named the directory the step ran in, so a tree copied off a
+    cluster reported a location that is not there.
+    """
+    from chemrefine import lifecycle
+    from chemrefine.state import FailureKind, StepInputs
+
+    ctx = _ctx(tmp_path)
+    out = ctx.step_dir / "0" / "step1_0.out"
+    out.parent.mkdir(parents=True)
+    out.write_text("Q-Chem wrote nothing it could be read by\n", encoding="utf-8")
+    inputs = StepInputs(files=((out.with_suffix(".in"), out, "0"),))
+
+    _, [failure] = lifecycle.parse_with_failures(get_engine("qchem"), inputs, ctx)
+
+    assert failure.kind is FailureKind.UNPARSEABLE
+    assert failure.detail.endswith(" in 0/step1_0.out")
+    assert str(tmp_path) not in failure.detail
 
 
 @pytest.mark.parametrize("jobtype", ["sp", "force", "opt", "ts", "freq", "nmr"])
@@ -230,6 +268,45 @@ def test_a_single_structure_jobtype_prepares(tmp_path: Path, jobtype: str):
         _ctx(tmp_path, template=f"$rem\n  jobtype {jobtype}\n$end\n")
     )
     assert len(inputs.files) == 1
+
+
+def test_prepare_without_its_template_names_the_file_to_create(tmp_path: Path):
+    ctx = _ctx(tmp_path)
+    missing = ctx.template_dir / "step1.in"
+    missing.unlink()
+    with pytest.raises(ConfigError, match="Q-Chem template not found") as refused:
+        get_engine("qchem").prepare(ctx)
+    assert str(missing) in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    ("template", "refusal"),
+    [
+        ("$rem\n  jobtype sp\n  input_bohr true\n$end\n", "input_bohr"),
+        (
+            "$molecule\n0 1\n--\n0 1\nHe 0.0 0.0 0.0\n--\n0 1\nNe 3.0 0.0 0.0\n$end\n"
+            "$rem\n  jobtype sp\n$end\n",
+            "fragments",
+        ),
+    ],
+    ids=["input-bohr", "fragments"],
+)
+def test_a_template_the_engine_cannot_fill_is_refused_when_the_run_starts(
+    tmp_path: Path, template: str, refusal: str
+):
+    """Decided by the template alone, so the walk refuses it before anything runs — and
+    ``prepare`` again, on its own read, before it writes a file."""
+    from chemrefine.step import preflight_batches
+
+    ctx = _ctx(tmp_path, template=template)
+    cfg = Config(
+        template_dir=ctx.template_dir, output_dir=tmp_path / "outputs", steps=[ctx.step_cfg]
+    )
+    with pytest.raises(ConfigError, match=refusal):
+        preflight_batches(cfg, cfg.steps, local=True)
+    with pytest.raises(ConfigError, match=refusal):
+        get_engine("qchem").prepare(ctx)
+    assert not ctx.step_dir.exists()
 
 
 # ---------------------------------------------------------------------------
@@ -285,6 +362,67 @@ def test_a_qchem_step_runs_end_to_end_through_local_dispatch(tmp_path: Path):
     # A second run is a pure cache hit — no submission, same survivors.
     rerun = pipeline.run(config)
     assert rerun[0].cache_hit
+
+
+def test_a_qchem_job_that_died_after_printing_a_result_halts_its_step(tmp_path: Path):
+    """A job whose program exits non-zero is a failure, however complete its output reads.
+
+    The stub writes the whole fixture output, an energy and a geometry any reader accepts,
+    and then exits 1 as a ``qchem`` wrapper does when the program under it dies. The parse
+    reads no verdict off that output, so the job's own word decides: its runlog ends with
+    ``exit_code=1``, the structure is ledgered ``did not terminate normally`` and the step
+    halts — where the energy of a dead job was cached, ranked and handed on with exit 0.
+    Once the program works, ``resume`` runs the structure again and keeps the failed
+    attempt.
+    """
+    from chemrefine import cache
+    from chemrefine.errors import ChemRefineError
+    from chemrefine.recovery import Action, execute
+    from chemrefine.state import FailureKind
+
+    stub = tmp_path / "fake-qchem"
+
+    def program(status: int) -> None:
+        stub.write_text(
+            f'#!/bin/bash\ncp "{DATA / "sp" / "step1_0.out"}" "$4"\nexit {status}\n',
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+
+    program(1)
+    template_dir = tmp_path / "templates"
+    template_dir.mkdir()
+    (template_dir / "step1.in").write_text(_SP_TEMPLATE, encoding="utf-8")
+    (template_dir / "cpu.slurm.header").write_text("#!/bin/bash\n", encoding="utf-8")
+    seed = write_single_xyz([("H", 0.0, 0.0, 0.0), ("H", 0.0, 0.0, 0.74)], tmp_path / "input.xyz")
+    config = Config(
+        template_dir=template_dir,
+        output_dir=tmp_path / "outputs",
+        input=seed,
+        max_cores=2,
+        dispatch="local",
+        executables={"qchem": str(stub)},
+        steps=[StepConfig(step=1, engine="qchem", options={"cores": 1})],
+    )
+    step_dir = config.output_dir / "step1"
+
+    with pytest.raises(ChemRefineError, match="step 1 halted"):
+        pipeline.run(config)
+
+    assert (step_dir / "0" / "step1_0.out").is_file(), "the dead job's output did come home"
+    [failed] = cache.load_failure_records(step_dir)
+    assert (failed.structure_id, failed.kind) == ("0", FailureKind.NOT_TERMINATED_NORMALLY)
+    assert failed.reason == "did not terminate normally: 0/step1_0.runlog ends with exit_code=1"
+    cached = cache.load(step_dir)
+    assert cached is not None and cached.results.structures == ()
+
+    program(0)
+    assert execute(config, Action.RESUME) == 0
+    assert cache.load_failure_records(step_dir) == []
+    survivors = cache.load(step_dir)
+    assert survivors is not None and [s.id for s in survivors.results.structures] == ["0"]
+    archived = (step_dir / "0" / "attempt1" / "step1_0.runlog").read_text(encoding="utf-8")
+    assert "exit_code=1" in archived
 
 
 def test_the_header_records_the_binary_as_text_never_as_a_shell_reference(tmp_path: Path):
@@ -375,10 +513,13 @@ def test_an_unknown_operation_is_refused_up_front():
     ``operation`` only picks the parser, so left to run it costs the whole step and
     ledgers every output UNPARSEABLE.
     """
-    engine = get_engine("qchem")
     bad = StepConfig(step=1, engine="qchem", operation="goat")
-    with pytest.raises(ConfigError, match="unknown Q-Chem operation"):
-        engine.check_step(bad, charge=0, multiplicity=1)
+    with pytest.raises(ConfigError) as excinfo:
+        preflight_steps([bad], charge=0, multiplicity=1)
+    assert str(excinfo.value) == (
+        "step 1: unknown operation 'goat' for engine 'qchem', which reads freq, opt_sp, sp. "
+        "Correct it, or omit `operation:`."
+    )
 
 
 @pytest.mark.parametrize(
@@ -412,29 +553,7 @@ def test_the_knobs_the_engine_does_read_pass_preflight():
 
 
 def test_known_and_absent_operations_pass_preflight():
-    """Every declared spelling — either case, ``+`` or ``_`` — and ``None`` pass."""
-    engine = get_engine("qchem")
+    """Every declared operation, in any spelling the config folds, and ``None`` pass."""
     for operation in (None, "sp", "opt_sp", "OPT+SP", "freq"):
-        engine.check_step(
-            StepConfig(step=1, engine="qchem", operation=operation), charge=0, multiplicity=1
-        )
-
-
-def test_an_explicit_operation_beats_the_template(tmp_path: Path):
-    """``operation:`` wins over inspection — explicit beats inferred, always."""
-    engine = get_engine("qchem")
-    ctx = _ctx(tmp_path, template="$rem\n  jobtype opt\n$end\n")
-    assert engine._resolve_operation(ctx) == "opt_sp"  # inspected: opt -> opt_sp
-    explicit = StepContext(
-        step_cfg=StepConfig(step=1, engine="qchem", operation="sp"),
-        step_dir=ctx.step_dir,
-        template_dir=ctx.template_dir,
-        template=ctx.template,
-        scratch_dir=None,
-        prev_state=ctx.prev_state,
-        charge=0,
-        multiplicity=1,
-        max_cores=8,
-        slurm_template="cpu.slurm.header",
-    )
-    assert engine._resolve_operation(explicit) == "sp"
+        step_cfg = StepConfig(step=1, engine="qchem", operation=operation)
+        preflight_steps([step_cfg], charge=0, multiplicity=1)

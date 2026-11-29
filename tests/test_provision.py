@@ -8,11 +8,13 @@ so these tests also pin the end-to-end wiring: managed env → server command / 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tomllib
 from email.message import Message
 from pathlib import Path
+from typing import Any
 
 import pytest
 from ase import Atoms
@@ -65,6 +67,7 @@ def _ctx(tmp_path: Path, *, engine: str, options: dict | None) -> StepContext:
         step_dir=tmp_path / "outputs" / "step1",
         template_dir=tmp_path / "templates",
         template=tmp_path / "templates" / f"step1.{get_engine(engine).template_suffix}",
+        operation="opt_sp",
         scratch_dir=tmp_path / "scratch",
         prev_state=PipelineState(structures=(seed,)),
         charge=0,
@@ -155,10 +158,20 @@ def test_require_backend_importable_ok(monkeypatch, tmp_path: Path):
 
 
 def test_require_backend_missing_raises_actionable(monkeypatch, tmp_path: Path):
+    """Where the extra installs on this Python, both ways to get the backend are named.
+
+    The premise is pinned, not left to the host. Which Pythons an extra installs on is a
+    fact of the day's pyproject, and where this one does not, the right advice is the
+    other one — which shares the half of the sentence that names the command.
+    """
     monkeypatch.setenv("CHEMREFINE_HOME", str(tmp_path))
     monkeypatch.setattr(provision.importlib.util, "find_spec", lambda _n: None)
-    with pytest.raises(ConfigError, match="chemrefine backends install mlip-mace"):
+    _supports(monkeypatch, (provision.this_python(),))
+    with pytest.raises(ConfigError) as excinfo:
         provision.require_backend(_REQ)
+    message = str(excinfo.value)
+    assert "Provision it once with `chemrefine backends install mlip-mace`" in message
+    assert "(or install `chemrefine[mlip-mace]` into this environment)" in message
 
 
 def test_require_backend_does_not_advise_an_install_that_would_do_nothing(
@@ -171,9 +184,8 @@ def test_require_backend_does_not_advise_an_install_that_would_do_nothing(
     built on a Python the backend supports.
     """
     monkeypatch.setenv("CHEMREFINE_HOME", str(tmp_path))
-    monkeypatch.setattr(provision, "this_python", lambda: "3.14")
     monkeypatch.setattr(provision.importlib.util, "find_spec", lambda _n: None)
-    monkeypatch.setattr(provision, "_supported_pythons", lambda _e: ("3.12",))
+    _elsewhere(monkeypatch, ("3.12",))
     with pytest.raises(ConfigError) as excinfo:
         provision.require_backend(BackendRequirement(extra="mlip-orb", import_name="orb_models"))
     message = str(excinfo.value)
@@ -460,8 +472,7 @@ def test_candidates_are_the_classifiers_inside_requires_python(monkeypatch):
 
 def test_candidates_fall_back_to_this_interpreter_without_classifiers(monkeypatch):
     _metadata_with(monkeypatch, requires_python=">=3.11", classifiers=())
-    here = f"{sys.version_info.major}.{sys.version_info.minor}"
-    assert provision._candidate_pythons() == (here,)
+    assert provision._candidate_pythons() == (provision.this_python(),)
 
 
 def test_candidates_fall_back_to_this_interpreter_without_a_dist(monkeypatch):
@@ -471,8 +482,7 @@ def test_candidates_fall_back_to_this_interpreter_without_a_dist(monkeypatch):
         raise provision.importlib.metadata.PackageNotFoundError
 
     monkeypatch.setattr(provision.importlib.metadata, "metadata", _raise)
-    here = f"{sys.version_info.major}.{sys.version_info.minor}"
-    assert provision._candidate_pythons() == (here,)
+    assert provision._candidate_pythons() == (provision.this_python(),)
 
 
 def test_an_extra_is_supported_where_it_contributes_everything(monkeypatch):
@@ -555,7 +565,6 @@ def test_every_backend_extra_claims_the_pythons_it_can_install_on():
     capped = {
         "qiskit-resources": ("3.14", "3.13", "3.12"),  # explicit 3.12 worker in provider CI
         "mlip-orb": ("3.12",),  # orb pins dm-tree==0.1.8, whose newest wheels are cp312
-        "mlip-mace": ("3.13", "3.12", "3.11"),  # our torch<2.9 pin has no cp314 wheels
         "mlip-chgnet": ("3.12", "3.11"),  # chgnet 0.4.2 ships cp310-cp312 only
     }
     for extra in sorted(known_backend_extras()):
@@ -633,6 +642,18 @@ def _supports(monkeypatch, versions: tuple[str, ...]) -> None:
     monkeypatch.setattr(provision, "_supported_pythons", lambda _e: versions)
 
 
+def _elsewhere(monkeypatch, versions: tuple[str, ...]) -> None:
+    """The extra claims only ``versions``, and the orchestrator runs on 3.14 — none of them.
+
+    Both halves of the premise pinned, not just the claim: the running interpreter is the
+    other half of the comparison, and left to the host, a test of "the extra needs 3.12"
+    found itself already on 3.12 on that leg of the matrix.
+    """
+    assert "3.14" not in versions
+    _supports(monkeypatch, versions)
+    monkeypatch.setattr(provision, "this_python", lambda: "3.14")
+
+
 def test_the_orchestrators_own_interpreter_is_used_where_the_extra_installs(monkeypatch):
     """The common case, and what this module did unconditionally before it could choose."""
     _supports(monkeypatch, ("3.14", provision.this_python(), "3.11"))
@@ -649,15 +670,13 @@ def test_an_extra_that_claims_nothing_still_builds_here(monkeypatch):
 @pytest.mark.parametrize("tool", ["conda", "uv"])
 def test_conda_and_uv_are_asked_for_a_version_they_can_produce(monkeypatch, tool):
     """Neither needs an interpreter on the machine: conda resolves one, uv downloads one."""
-    _supports(monkeypatch, ("3.12", "3.11"))
-    monkeypatch.setattr(provision, "this_python", lambda: "3.14")
+    _elsewhere(monkeypatch, ("3.12", "3.11"))
     monkeypatch.setattr(provision.shutil, "which", lambda _n: None)  # nothing on PATH at all
     assert provision.resolve_base_python("mlip-orb", tool) == provision.BasePython("3.12", tool)
 
 
 def test_a_venv_is_created_by_the_canonical_interpreter_for_that_version(monkeypatch):
-    _supports(monkeypatch, ("3.12",))
-    monkeypatch.setattr(provision, "this_python", lambda: "3.14")
+    _elsewhere(monkeypatch, ("3.12",))
     monkeypatch.setattr(
         provision.shutil, "which", lambda n: "/usr/bin/python3.12" if n == "python3.12" else None
     )
@@ -671,15 +690,13 @@ def test_uv_supplies_the_python_a_venv_machine_lacks(monkeypatch):
     It is the only tool on such a machine that can still produce the interpreter, and an env
     it makes is installed into by uv — which is why the tool travels with the version.
     """
-    _supports(monkeypatch, ("3.12",))
-    monkeypatch.setattr(provision, "this_python", lambda: "3.14")
+    _elsewhere(monkeypatch, ("3.12",))
     monkeypatch.setattr(provision.shutil, "which", lambda n: "/usr/bin/uv" if n == "uv" else None)
     assert provision.resolve_base_python("mlip-orb", "venv") == provision.BasePython("3.12", "uv")
 
 
 def test_no_interpreter_and_no_uv_is_refused_with_the_ways_out(monkeypatch):
-    _supports(monkeypatch, ("3.12",))
-    monkeypatch.setattr(provision, "this_python", lambda: "3.14")
+    _elsewhere(monkeypatch, ("3.12",))
     monkeypatch.setattr(provision.shutil, "which", lambda _n: None)
     with pytest.raises(BackendProvisionError) as excinfo:
         provision.resolve_base_python("mlip-orb", "venv")
@@ -816,6 +833,7 @@ def test_build_backend_env_installs_into_an_env_that_already_exists(monkeypatch,
 
 def test_build_backend_env_runs_the_detected_tool(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("CHEMREFINE_HOME", str(tmp_path))
+    _supports(monkeypatch, (provision.this_python(),))  # mlip-mace installs here
     monkeypatch.setattr(provision, "_direct_url", lambda: None)
     monkeypatch.setattr(provision, "detect_env_tool", lambda: "venv")
     calls: list[list[str]] = []
@@ -838,8 +856,7 @@ def test_a_fresh_env_is_created_on_the_python_the_extra_supports(monkeypatch, tm
     """The whole point: the backend's Python, not the orchestrator's."""
     monkeypatch.setenv("CHEMREFINE_HOME", str(tmp_path))
     monkeypatch.setattr(provision, "_direct_url", lambda: None)
-    _supports(monkeypatch, ("3.12",))
-    monkeypatch.setattr(provision, "this_python", lambda: "3.14")
+    _elsewhere(monkeypatch, ("3.12",))
     monkeypatch.setattr(
         provision.shutil, "which", lambda n: "/usr/bin/python3.12" if n == "python3.12" else None
     )
@@ -981,6 +998,7 @@ def test_a_failed_build_carries_an_exit_code(monkeypatch, tmp_path: Path, failur
     shell function, not a binary) would reach the user as a traceback.
     """
     monkeypatch.setenv("CHEMREFINE_HOME", str(tmp_path))
+    _supports(monkeypatch, (provision.this_python(),))  # mlip-mace installs here
     monkeypatch.setattr(provision, "_direct_url", lambda: None)
 
     def _boom(argv, **_k):
@@ -992,6 +1010,33 @@ def test_a_failed_build_carries_an_exit_code(monkeypatch, tmp_path: Path, failur
     assert excinfo.value.exit_code == 9
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode")
+def test_a_home_the_build_cannot_create_is_the_builds_own_refusal(monkeypatch, tmp_path: Path):
+    """The directory the envs live in is the build's first write, and refuses as the build.
+
+    A ``$CHEMREFINE_HOME`` this account cannot write, or a disk with no room for one more
+    directory, is the full disk that would refuse pip a moment later: one command, one
+    class and code, saying what it was doing — and nothing is started.
+    """
+    sealed = tmp_path / "sealed"
+    sealed.mkdir()
+    monkeypatch.setenv("CHEMREFINE_HOME", str(sealed / "home"))
+    _supports(monkeypatch, (provision.this_python(),))  # mlip-mace installs here
+    monkeypatch.setattr(provision, "_direct_url", lambda: None)
+    monkeypatch.setattr(provision.subprocess, "run", lambda *_a, **_k: pytest.fail("no build"))
+    sealed.chmod(0o555)
+    try:
+        with pytest.raises(BackendProvisionError) as refusal:
+            provision.build_backend_env("mlip-mace", tool="venv")
+    finally:
+        sealed.chmod(0o755)
+    assert refusal.value.exit_code == 9
+    assert f"creating {sealed / 'home' / 'backends'} failed" in str(refusal.value)
+    assert "Permission denied" in str(refusal.value)
+    assert "`chemrefine backends install mlip-mace`" in str(refusal.value)
+    assert isinstance(refusal.value.__cause__, PermissionError)
+
+
 def test_a_half_built_env_is_not_left_behind(monkeypatch, tmp_path: Path):
     """A create that succeeded and an install that failed must not look provisioned.
 
@@ -999,6 +1044,7 @@ def test_a_half_built_env_is_not_left_behind(monkeypatch, tmp_path: Path):
     handed to every later run as though complete and fail on the backend import instead.
     """
     monkeypatch.setenv("CHEMREFINE_HOME", str(tmp_path))
+    _supports(monkeypatch, (provision.this_python(),))  # mlip-mace installs here
     monkeypatch.setattr(provision, "_direct_url", lambda: None)
     env_path = provision.backend_env_path("mlip-mace")
 
@@ -1024,6 +1070,7 @@ def test_an_interrupted_fresh_build_is_also_swept(monkeypatch, tmp_path: Path):
     **existing** env is never torn down, since that env is work the user already has.
     """
     monkeypatch.setenv("CHEMREFINE_HOME", str(tmp_path))
+    _supports(monkeypatch, (provision.this_python(),))  # mlip-mace installs here
     monkeypatch.setattr(provision, "_direct_url", lambda: None)
     env_path = provision.backend_env_path("mlip-mace")
 
@@ -1251,8 +1298,23 @@ def test_script_run_block_honours_backend_python_override(monkeypatch, tmp_path:
     assert block.splitlines()[-1] == "/envs/x/bin/python step1_0.py"
 
 
+def test_a_backend_python_under_home_is_read_as_home(monkeypatch, tmp_path: Path):
+    """``~/…`` names the interpreter under the user's home, as a shell would read it."""
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CHEMREFINE_HOME", str(tmp_path))
+    ctx = _ctx(tmp_path, engine="mlip", options={"backend_python": "~/envs/x/bin/python"})
+    block = get_engine("mlip").run_block(ctx, Path("step1_0.py"), Path("step1_0.json")).body
+    assert block.splitlines()[-1] == f"{home / 'envs' / 'x' / 'bin' / 'python'} step1_0.py"
+
+
 def test_non_provisionable_script_engine_uses_own_interpreter(monkeypatch, tmp_path: Path):
-    """A third-party ScriptEngine without ``backend_requirement`` runs this interpreter."""
+    """A third-party ScriptEngine without ``backend_requirement`` runs this interpreter.
+
+    Beside a managed env the provisionable engine does take for the same step — so the
+    plain engine's interpreter is its own decision, not the fallback an empty home gives
+    every engine alike.
+    """
     from chemrefine.engines._script import ScriptEngine
 
     class _PlainScript(ScriptEngine):
@@ -1260,16 +1322,21 @@ def test_non_provisionable_script_engine_uses_own_interpreter(monkeypatch, tmp_p
         label = "Plain"
 
     monkeypatch.setenv("CHEMREFINE_HOME", str(tmp_path))
+    managed = _provisioned(tmp_path, get_engine("mlip").backend_requirement({}).extra)
     ctx = _ctx(tmp_path, engine="mlip", options={})
-    block = _PlainScript().run_block(ctx, Path("step1_0.py"), Path("step1_0.json")).body
-    assert block.splitlines()[-1] == f"{sys.executable} step1_0.py"
+
+    def launched_by(engine: Any) -> str:
+        block = engine.run_block(ctx, Path("step1_0.py"), Path("step1_0.json")).body
+        return str(block.splitlines()[-1])
+
+    assert launched_by(get_engine("mlip")) == f"{managed} step1_0.py"
+    assert launched_by(_PlainScript()) == f"{sys.executable} step1_0.py"
 
 
 def test_non_provisionable_extopt_engine_uses_own_interpreter(monkeypatch, tmp_path: Path):
     """A third-party ExtOpt engine without ``backend_requirement`` serves from this interpreter."""
-    from chemrefine.engines._options import ExtOptOptions
     from chemrefine.engines.mlip.extopt_calc import MlipExtOptCalculator
-    from chemrefine.engines.orca.extopt.engine import ExtOptOrcaEngine
+    from chemrefine.engines.orca.extopt.engine import ExtOptOptions, ExtOptOrcaEngine
 
     class _PlainExtOpt(ExtOptOrcaEngine):
         name = "plain-extopt-test"
@@ -1279,9 +1346,11 @@ def test_non_provisionable_extopt_engine_uses_own_interpreter(monkeypatch, tmp_p
         calculator_cls = MlipExtOptCalculator
 
     monkeypatch.setenv("CHEMREFINE_HOME", str(tmp_path))
+    managed = _provisioned(tmp_path, get_engine("mlip-extopt").backend_requirement({}).extra)
     ctx = _ctx(tmp_path, engine="mlip-extopt", options={})
-    cmd = _PlainExtOpt()._server_cmd(ctx)
-    assert cmd.startswith(f"{sys.executable} -m chemrefine.engines._backend_server.server")
+    server = "-m chemrefine.engines._backend_server.server"
+    assert get_engine("mlip-extopt")._server_cmd(ctx).startswith(f"{managed} {server}")
+    assert _PlainExtOpt()._server_cmd(ctx).startswith(f"{sys.executable} {server}")
 
 
 # ---------------------------------------------------------------------------
@@ -1326,6 +1395,7 @@ def test_backends_cli_install_validates_and_builds(monkeypatch, tmp_path: Path):
     from chemrefine.cli import app
 
     monkeypatch.setenv("CHEMREFINE_HOME", str(tmp_path))
+    _supports(monkeypatch, (provision.this_python(),))  # mlip-mace installs here
     runner = CliRunner()
 
     bad = runner.invoke(app, ["backends", "install", "not-a-backend"])

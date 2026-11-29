@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from chemrefine import USER_AGENT
-from chemrefine.errors import ENDPOINT_UNREACHABLE, ConfigError
+from chemrefine.errors import ENDPOINT_UNREACHABLE, ConfigError, fetch
 
 if TYPE_CHECKING:
     from pydantic_ai.models import Model
@@ -64,8 +64,22 @@ def preset_shapes() -> dict[str, dict[str, object]]:
     }
 
 
+MODEL_ENV = "CHEMREFINE_LLM_MODEL"
+"""Environment variable naming the model when neither ``--model`` nor the panel does."""
+
+BASE_URL_ENV = "CHEMREFINE_LLM_BASE_URL"
+"""Environment variable naming an OpenAI-compatible endpoint when no flag or box does."""
+
+API_KEY_ENV = "CHEMREFINE_LLM_API_KEY"
+"""Environment variable carrying the endpoint's key when the panel's box is blank."""
+
 CHAT_TIMEOUT_ENV = "CHEMREFINE_LLM_TIMEOUT"
 """Environment variable overriding how long one agent turn may take."""
+
+LLM_ENV = (MODEL_ENV, BASE_URL_ENV, API_KEY_ENV, CHAT_TIMEOUT_ENV)
+"""Every variable ChemRefine reads to configure the chat — the one list a caller that must
+not inherit them clears. A provider's own credentials (``OPENAI_API_KEY`` and the like) are
+its SDK's to read, not ChemRefine's."""
 
 DEFAULT_CHAT_TIMEOUT_SECONDS = 3600.0
 """Seconds allowed for one agent turn before the client gives up.
@@ -75,8 +89,8 @@ seconds, but ``ollama`` and ``vllm`` are first-class presets here and they run w
 user has hardware: a small model on CPU can spend minutes on prompt evaluation alone before
 emitting a token, and the panel and the REPL are both non-streaming, so nothing arrives
 until the turn is done. The OpenAI client's own default is ten minutes, which is below that
-floor — a turn that exceeded it surfaced as "model endpoint failed", naming the endpoint for
-what was really a clock.
+floor — a turn that exceeds it would surface as "model endpoint failed", naming the
+endpoint for what is really a clock.
 
 Bounded rather than disabled, so a genuinely wedged request still ends, and overridable
 through :data:`CHAT_TIMEOUT_ENV` for anyone who wants a tighter one.
@@ -138,8 +152,8 @@ class ProviderConfig:
     api_key: str | None
     provider: str = "custom"
     """Which preset resolved this, so :meth:`build_model` can tell OpenAI-the-service from
-    an OpenAI-*compatible* box. Defaulted, because three call sites construct this by
-    keyword and none of them cared until the GUI grew a key field."""
+    an OpenAI-*compatible* box. Defaulted, because only the GUI's key field needs it; the
+    other call sites construct this by keyword without it."""
 
     @classmethod
     def resolve(
@@ -166,24 +180,22 @@ class ProviderConfig:
         if provider not in _PRESETS:
             raise ConfigError(f"unknown provider {provider!r}; one of {sorted(_PRESETS)}")
         preset_url, preset_key, preset_model = _PRESETS[provider]
-        resolved_model = model or os.environ.get("CHEMREFINE_LLM_MODEL") or preset_model
+        resolved_model = model or os.environ.get(MODEL_ENV) or preset_model
         if not resolved_model:
             raise ConfigError(
-                "no model configured: pass --model, set CHEMREFINE_LLM_MODEL, or use a "
+                f"no model configured: pass --model, set {MODEL_ENV}, or use a "
                 "provider:model string (e.g. --model openai:gpt-5-mini, "
                 "--provider ollama --model qwen3)"
             )
-        resolved_url = base_url or os.environ.get("CHEMREFINE_LLM_BASE_URL") or preset_url
+        resolved_url = base_url or os.environ.get(BASE_URL_ENV) or preset_url
         if resolved_url is not None and not resolved_url.startswith(("http://", "https://")):
             raise ConfigError(f"base URL {resolved_url!r} is not HTTP(S)")
-        resolved_key = api_key or os.environ.get("CHEMREFINE_LLM_API_KEY") or preset_key
+        resolved_key = api_key or os.environ.get(API_KEY_ENV) or preset_key
         if resolved_key is not None and (fault := _header_fault(resolved_key)):
             # Judged on the *resolved* key, after blank has fallen through, at the one
-            # place every entry point resolves: the GUI's check endpoint used to ask this
-            # of the raw box before resolution, and answered a blank one "invalid
-            # characters" while the chat endpoint beside it took the same blank as "use
-            # the environment". One rule, one home, and it now covers the environment's
-            # key and the CLI's as well as the panel's.
+            # place every entry point resolves: a blank box means "use the environment" to
+            # the check endpoint and the chat endpoint alike, and the rule covers the
+            # environment's key and the CLI's as well as the panel's.
             raise ConfigError(f"the API key cannot be sent as an Authorization header: {fault}")
         return cls(
             model=resolved_model,
@@ -230,7 +242,7 @@ class ProviderConfig:
 
         Between those sits OpenAI-the-service with a key the caller supplied. It has no
         ``base_url`` — ``OpenAIProvider`` defaults to ``api.openai.com`` on its own — so
-        without this branch the key was silently dropped and PydanticAI read the server's
+        without this branch the key would be dropped and PydanticAI would read the server's
         ``OPENAI_API_KEY`` instead, which is not a key the GUI's user can set. A
         ``provider:model`` spelling still goes through verbatim: that spelling *is* the
         instruction to let PydanticAI resolve it, and handing ``openai:gpt-5-mini`` to
@@ -274,7 +286,7 @@ def _fixes(base_url: str, problem: str) -> tuple[str, ...]:
             if ollama
             else ("if this endpoint does not enumerate models, retry without --check",)
         )
-    return ("set CHEMREFINE_LLM_API_KEY",)
+    return (f"set {API_KEY_ENV}",)
 
 
 def check(config: ProviderConfig, *, timeout: float = 5.0) -> CheckReport:
@@ -296,8 +308,8 @@ def check(config: ProviderConfig, *, timeout: float = 5.0) -> CheckReport:
         if ":" not in config.model:
             # "Provider-native" means a `provider:model` spelling PydanticAI can place.
             # A bare name with nowhere to send it is not that — it is a name PydanticAI
-            # raises `UnknownModel` on at construction — and reporting it usable made the
-            # panel arm Send for a configuration that could never build a model, which is
+            # raises `UnknownModel` on at construction — and reporting it usable would make
+            # the panel arm Send for a configuration that can never build a model, which is
             # the one thing the preflight exists to prevent.
             return CheckReport(
                 ok=False,
@@ -317,14 +329,14 @@ def check(config: ProviderConfig, *, timeout: float = 5.0) -> CheckReport:
     if not probe.startswith(("http://", "https://")):
         return CheckReport(ok=False, findings=(f"base URL {probe!r} is not HTTP(S)",))
     from urllib.error import HTTPError
-    from urllib.request import Request, urlopen
+    from urllib.request import Request
 
     url = probe.rstrip("/") + "/models"
     # `User-Agent` is not decoration: urllib's default announces `Python-urllib/3.x`, and
-    # Groq's edge answers that token with a flat 403 — so this preflight reported a good key
-    # as "authentication rejected" while the chat, which goes through the OpenAI SDK and its
-    # own product token, worked. Verified by isolating the header: identical request, 403
-    # with the default, 200 with any real name.
+    # Groq's edge answers that token with a flat 403 — so without a real name this preflight
+    # would report a good key as "authentication rejected" while the chat, which goes
+    # through the OpenAI SDK and its own product token, works. Verified by isolating the
+    # header: identical request, 403 with the default, 200 with any real name.
     request = Request(  # noqa: S310 — scheme constrained to http(s) above
         url,
         headers={
@@ -333,8 +345,7 @@ def check(config: ProviderConfig, *, timeout: float = 5.0) -> CheckReport:
         },
     )
     try:
-        with urlopen(request, timeout=timeout) as response:  # noqa: S310 — scheme checked above
-            listing = json.loads(response.read().decode("utf-8"))
+        listing = json.loads(fetch(request, timeout=timeout).decode("utf-8"))
     except HTTPError as e:
         if e.code in (401, 403):
             return CheckReport(
@@ -351,8 +362,8 @@ def check(config: ProviderConfig, *, timeout: float = 5.0) -> CheckReport:
     # A reachable endpoint answering something other than ``{"data": [{"id": ...}]}`` is a
     # misconfiguration, and turning misconfiguration into a finding is this function's whole
     # contract — a base URL pointing at a web app or a proxy's login page answers 200 with
-    # HTML, and some gateways answer a bare list. Every one of those used to raise out of
-    # here, so the preflight crashed on the mistake it exists to diagnose.
+    # HTML, and some gateways answer a bare list. Each of those is a finding here, never an
+    # exception out of the preflight that exists to diagnose it.
     entries = listing.get("data") if isinstance(listing, dict) else None
     served = (
         [e["id"] for e in entries if isinstance(e, dict) and isinstance(e.get("id"), str)]

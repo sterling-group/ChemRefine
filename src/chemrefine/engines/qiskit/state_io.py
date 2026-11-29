@@ -138,5 +138,5 @@ def validate_state_references(output_path: Path, *, circuit_max_bytes: int = 335
                     raise ValueError("bound circuit payload exceeds configured circuit_max_bytes")
             else:
                 load_states(path)
-    except (OSError, TypeError, ValueError) as exc:
+    except (FileNotFoundError, TypeError, ValueError) as exc:
         raise OutputParseError(f"invalid quantum state references in {output_path}: {exc}") from exc

@@ -66,6 +66,8 @@ def _check_backend(case: dict, device: str) -> None:
 
 def primitive(case: dict, device: str):
     """Benchmark ChemRefine's actual estimator and sampler resource adapters."""
+    _check_backend(case, device)
+
     from qiskit import QuantumCircuit
     from qiskit.quantum_info import SparsePauliOp, Statevector
 
@@ -74,7 +76,6 @@ def primitive(case: dict, device: str):
     from chemrefine.engines.qiskit.registry import ESTIMATORS
     from chemrefine.engines.qiskit.sampling import SamplingSession
 
-    _check_backend(case, device)
     n = case["qubits"]
     rng = np.random.default_rng(case["seed"])
     circuit = QuantumCircuit(n)

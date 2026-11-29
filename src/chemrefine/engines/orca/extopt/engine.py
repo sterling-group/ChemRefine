@@ -1,15 +1,15 @@
-"""Shared base class for ORCA-driven ExtOpt engines (MLIP, PySCF, …).
+"""Shared base class for the ORCA-driven ExtOpt engines.
 
-The MLIP and PySCF ExtOpt engines both run an external HTTP server for the gradient
-evaluation and use ORCA itself as the optimizer. They differ only in *which* server they
-spin up and which option/calculator classes describe it — so this base owns everything
+Every ExtOpt engine runs an external HTTP server for the gradient evaluation and uses ORCA
+itself as the optimizer. They differ only in *which* server they spin up and which
+option/calculator classes describe it — so this base owns everything
 shared (the ``%method ProgExt`` block, the server-launch ``run_block``, the per-step wrapper,
 the ``_server_cmd`` template) and a concrete subclass declares just four ClassVars:
 ``backend`` / ``wrapper_filename`` / ``options_cls`` / ``calculator_cls``.
 
 ExtOpt engines are **NMS-capable**: they inherit ORCA's ``nms_input_info`` hook and its
 frequency-carrying parse, because ORCA computes the Hessian numerically over the backend's
-gradients — so a ``Freq`` template yields real frequencies on each parsed structure. It is
+gradients — so a ``NumFreq`` template yields real frequencies on each parsed structure. It is
 also why every strict read here takes :meth:`~chemrefine.config.StepConfig.engine_options`
 rather than the raw ``options``: with ``nms: true`` the NMS knobs share that mapping, and a
 model with ``extra="forbid"`` handed the whole of it refused them as strangers.
@@ -18,16 +18,46 @@ model with ``extra="forbid"`` handed the whole of it refused them as strangers.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import ClassVar
+from typing import Annotated, ClassVar
+
+from pydantic import Field
 
 from chemrefine.config import StepConfig
 from chemrefine.engines import _provision
 from chemrefine.engines._backend_server.base import SERVER_URL_FILENAME, ComputeBackend
-from chemrefine.engines._options import ExtOptOptions
-from chemrefine.engines.orca import input as orca_input
+from chemrefine.engines._options import UNKEYED, EngineOptions
+from chemrefine.engines.api import require_whitespace_free
+from chemrefine.engines.orca import inspect
 from chemrefine.engines.orca.engine import OrcaEngine
 from chemrefine.engines.orca.extopt import protocol, run_block
+from chemrefine.errors import ConfigError
+from chemrefine.ids import StepTemplate
 from chemrefine.state import RunBlock, StepContext, StepInputs
+
+
+class ExtOptOptions(EngineOptions):
+    """The knobs every ExtOpt engine's options model carries on top of its backend's.
+
+    An ExtOpt step is an ORCA run whose gradients come from a server the engine starts, and
+    the bridge ORCA invokes per geometry is that server's one client — so the knobs of that
+    call belong to the ExtOpt family, not to any backend. Each ExtOpt engine's options model
+    mixes this in, which is what lets :class:`ExtOptOrcaEngine` type its ``options_cls`` to
+    it and read the knob without a cast.
+    """
+
+    gradient_timeout_seconds: Annotated[float, UNKEYED] = Field(600.0, gt=0, allow_inf_nan=False)
+    """How long the bridge waits on one gradient before it gives the geometry up.
+
+    A bound on a single ``/calculate`` call, not on the optimisation. The default is
+    generous for a potential and tight for a DFT gradient on a large system — raise it when
+    a healthy server takes longer than that per geometry. On expiry the step records a
+    timeout that names this knob, not an unreachable server.
+
+    Finite as well as positive. ``.inf`` — an ordinary spelling of "no timeout" — passes
+    ``gt=0``, and would ride into the wrapper as ``--timeout inf`` and reach the socket as
+    a timeout Python cannot represent (``OverflowError``, none of the failures the bridge
+    classifies), so every geometry step would die in the wrapper with a traceback naming
+    neither the knob nor the value. There is no unbounded setting: raise the number."""
 
 
 class ExtOptOrcaEngine(OrcaEngine):
@@ -50,9 +80,28 @@ class ExtOptOrcaEngine(OrcaEngine):
     options_cls: ClassVar[type[ExtOptOptions]]
     calculator_cls: ClassVar[type[ComputeBackend]]
     preflight_refuses: ClassVar[str] = (
-        "a typoed or missing server knob: these options configure a gradient server, so the "
-        "strict read the run block makes is made up front, before earlier steps are paid for"
+        "a typoed or missing server knob — these options configure a gradient server, so the "
+        "strict read the run block makes is made up front, before earlier steps are paid "
+        "for — and a template that does not name `ExtOpt`, whose step ORCA would compute "
+        "itself while the server sat idle"
     )
+    template_starter: ClassVar[str] = (
+        "# ORCA ExtOpt starter: `! ExtOpt` has ORCA take every energy and gradient from the\n"
+        "# backend of this step; ChemRefine adds the %method ProgExt block and each geometry.\n"
+        "! ExtOpt Opt\n"
+        "%pal nprocs 4 end\n"
+    )
+    """What ``chemrefine scaffold`` writes for a missing ``stepN.inp``. ORCA computes a
+    step itself unless its ``!`` line names ``ExtOpt``, so ORCA's own starter would leave
+    the gradient server idle. Declared on the base, so every ExtOpt engine gets it. No
+    ``%maxcore``: the job's memory is the server's, so the header's memory policy stands."""
+    frequency_request: ClassVar[str] = (
+        "`NumFreq` among the keywords, or `NumFreq true` in a %freq block — the backend "
+        "serves gradients, which ORCA differentiates numerically"
+    )
+    """Satisfies :class:`~chemrefine.engines.api.NmsCapableEngine`: the numerical Hessian,
+    the one an ExtOpt job can compute, since its backend serves energies and gradients
+    only."""
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         """Refuse a subclass whose ``calculator_cls`` cannot serve.
@@ -93,25 +142,38 @@ class ExtOptOrcaEngine(OrcaEngine):
 
         The same strict read :meth:`_server_cmd` makes when the job script is built —
         hoisted onto :class:`~chemrefine.engines.api.PreflightChecking` so a typoed
-        knob (``extra="forbid"``) or a missing required one (PySCF's ``basis``/``xc``)
-        is refused before any earlier step is paid for, rather than at this step's own
-        turn. On the base because every ExtOpt engine validates strictly — its options
+        knob (``extra="forbid"``) or a missing required one (a level of theory the backend
+        requires) is refused before any earlier step is paid for, rather than at this step's
+        own turn. On the base because every ExtOpt engine validates strictly — its options
         configure a server, not a template a user's own code reads — so each subclass
         gets the preflight for the price of its existing ``options_cls`` declaration; a
         subclass with a refusal of its own extends rather than replaces.
 
-        Extends rather than replaces *upward* too: the ``super()`` call is ORCA's own
-        operation-vocabulary refusal, which these engines inherit because they parse the
-        same outputs — held family-wide by
-        ``test_every_orca_family_engine_refuses_an_unknown_operation_up_front``.
-
         Read over the engine's share of the options, not the whole mapping: with
-        ``nms: true`` the NMS knobs live in the same dict, and the strict read refused
-        every one of them — an engine the table marks NMS-capable could sample only with
-        each knob at its default. A key neither reader declares is still refused here.
+        ``nms: true`` the NMS knobs live in the same dict, and a strict read of the whole
+        would refuse every one of them, so an engine the table marks NMS-capable could
+        sample only with each knob at its default. A key neither reader declares is still
+        refused here.
         """
-        super().check_step(step_cfg, charge=charge, multiplicity=multiplicity)
         self.options_cls.from_raw(step_cfg.engine_options())
+
+    def check_template(self, ctx: StepContext, template: StepTemplate) -> None:
+        """Refuse a template whose ``!`` line does not name ``ExtOpt``.
+
+        Without it ORCA computes the step with its own method — whatever else the keywords
+        name — while the server this engine starts serves nothing, and the results would be
+        recorded as this backend's. Satisfies
+        :class:`~chemrefine.engines.api.TemplateChecking`, so the run's t=0 walk and
+        ``chemrefine validate`` refuse it before anything runs, and ``prepare`` asks again of
+        its own read of the template.
+        """
+        if not inspect.inspect_template(template.text).has_extopt:
+            raise ConfigError(
+                f"step {ctx.step_cfg.step}: the template's `!` line does not name `ExtOpt`, so "
+                f"ORCA would compute the step with its own method while the {self.backend} "
+                f"server served nothing. Add it (e.g. `! ExtOpt Opt`), or run the step with "
+                f"`engine: orca` if ORCA's own method is what you want."
+            )
 
     def _extra_blocks(self, ctx: StepContext) -> str:
         """Emit the ``%method ProgExt "<wrapper>"`` block tying ORCA to this step's wrapper.
@@ -123,7 +185,9 @@ class ExtOptOrcaEngine(OrcaEngine):
         that true if either path ever stops sharing a root.
         """
         wrapper = self._wrapper_path(ctx)
-        orca_input.require_whitespace_free(wrapper, what="the ExtOpt wrapper path")
+        require_whitespace_free(
+            wrapper, what="the ExtOpt wrapper path", reason=self.whitespace_path_reason
+        )
         return f'%method\n  ProgExt "{wrapper}"\nend'
 
     def _server_cmd(self, ctx: StepContext, interpreter: str | None = None) -> str:
@@ -184,10 +248,10 @@ class ExtOptOrcaEngine(OrcaEngine):
         The ORCA invocation itself comes from :meth:`OrcaEngine.orca_command`, so this
         path runs the identically-quoted command the plain ORCA path does.
 
-        This is the engine that made :class:`~chemrefine.engines.api.RunBlock` two fields:
-        its gradient server has to be stopped however the job ends, and expressing that as a
-        ``trap`` inside the body replaced the script's own ``EXIT`` handler. Now the teardown
-        is returned as ``cleanup`` and the infra layer places it.
+        Its gradient server has to be stopped however the job ends, and a ``trap`` inside
+        the body would replace the script's own ``EXIT`` handler, so the teardown is returned
+        as the :class:`~chemrefine.engines.api.RunBlock`'s ``cleanup`` and the infra layer
+        places it.
         """
         # The granted cores, not the template's ask: the `.inp` rewrite and the SLURM
         # directives both clamp to max_cores, and the server's thread export must say the

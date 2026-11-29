@@ -17,12 +17,14 @@ match the rest of ChemRefine.
 from __future__ import annotations
 
 import shlex
+import stat
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from chemrefine.engines._backend_server.base import CalculationData
 from chemrefine.errors import JobFailureError
+from chemrefine.io import write_tree_file
 
 if TYPE_CHECKING:
     import numpy as np
@@ -90,8 +92,9 @@ def _read_xyz(xyz_path: Path) -> tuple[list[str], NDArray[np.float64]]:
     imports ``ase.io`` on its first call (~0.5 s), and this one runs in a fresh wrapper
     process once per ORCA optimizer step — so routing through it would add half a second
     to every gradient of every ExtOpt optimisation to parse a single-frame file whose
-    format ORCA controls. :mod:`chemrefine.io`'s charter names this exception, and
-    ``test_the_bridge_process_imports_no_ase_io`` holds it for the whole import chain.
+    format ORCA controls. :mod:`chemrefine.io` admits a reader that names its price, and
+    this is one; ``test_the_bridge_process_imports_no_ase_io`` holds it for the whole
+    import chain.
 
     Held to the same rule as the ``.extinp.tmp`` header above, because it is the same
     file event: ORCA writes both per ProgExt call, so the kill or full disk that
@@ -158,6 +161,11 @@ def write_engrad(
 
     The gradient block is omitted when ``dograd`` is false (ORCA's
     energy-only mode).
+
+    A write the filesystem refuses — ``$WORK_DIR`` full, over quota or read-only — is a
+    :class:`~chemrefine.errors.JobFailureError` naming the file by its absolute path, the
+    bridge's refusal like an input it cannot read: the wrapper runs in the job's work
+    directory, and where that is says which filesystem to look at.
     """
     path = Path(path)
     lines = [
@@ -176,8 +184,17 @@ def write_engrad(
         lines.extend(["#", "# Gradient [Eh/Bohr] A1X, A1Y, A1Z, ...", "#"])
         for row in gradients_hartree_per_bohr:
             lines.extend(f"{component:.12e}" for component in row)
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    try:
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except OSError as e:
+        raise JobFailureError(
+            f"cannot write ExtOpt gradient {path.absolute()}: {e.strerror or e}"
+        ) from e
     return path
+
+
+_EXECUTABLE = 0o755
+"""The wrapper's mode: ORCA executes it, and every job of the step reads it."""
 
 
 def write_wrapper_script(
@@ -195,6 +212,14 @@ def write_wrapper_script(
     orchestrator's own interpreter (``sys.executable``) — it needs chemrefine
     but no backend stack, and a bare ``python`` on PATH may be a system
     interpreter without chemrefine installed.
+
+    Every job of the step executes this one file, once per optimiser step, while a
+    convergence retry may prepare the step again. So it is written with its mode through
+    :func:`chemrefine.io.write_tree_file`, which replaces a file given one in a single
+    rename: executable from its first appearance, and left alone when it already holds
+    these bytes executably — every prepare after the first. The comparison is of bytes, and
+    a wrapper that cannot be read back, or is no regular file, is not provably these bytes:
+    it is written like one that is not there, and the write names any refusal.
     """
     path = Path(path)
     extra = f" {extra_args}" if extra_args else ""
@@ -210,6 +235,13 @@ def write_wrapper_script(
         f"exec {shlex.quote(sys.executable)} -m chemrefine.engines.orca.extopt.bridge "
         f'--backend {backend} --bind "$SERVER_URL"{extra} "$1"\n'
     )
-    path.write_text(script, encoding="utf-8")
-    path.chmod(0o755)
+    wanted = script.encode("utf-8")
+    try:
+        held = path.stat()
+        runnable = stat.S_ISREG(held.st_mode) and stat.S_IMODE(held.st_mode) == _EXECUTABLE
+        current = path.read_bytes() if runnable else None
+    except OSError:
+        current = None
+    if current != wanted:
+        write_tree_file(path, wanted, mode=_EXECUTABLE)
     return path

@@ -27,9 +27,16 @@ from chemrefine.config import (
     load_config,
 )
 from chemrefine.engines._options import EngineOptions
-from chemrefine.engines.api import ENGINES, OptionsDeclaring, get_engine
+from chemrefine.engines.api import (
+    ENGINES,
+    OptionsDeclaring,
+    TemplateDriven,
+    get_engine,
+    operation_notice,
+)
 from chemrefine.engines.orca.engine import OrcaEngine
 from chemrefine.engines.orca.inspect import inspect_template
+from chemrefine.ids import require_template
 from chemrefine.io import read_xyz_frames
 from chemrefine.nms import NmsOptions
 
@@ -38,9 +45,8 @@ EXAMPLES = sorted(REPO.glob("examples/**/input.yaml"))
 IDS = [str(p.parent.relative_to(REPO / "examples")) or "canonical" for p in EXAMPLES]
 
 # Derived, not spelled: every engine driven by the ORCA parser is in the family, so a
-# fourth member joins these gates by existing. The authoritative behavior pin lives in
-# test_engines_invariants.test_every_orca_family_engine_refuses_an_unknown_operation_up_front
-# — that file pins the set, this one derives it.
+# fourth member joins these gates by existing. The vocabulary every declaring engine is
+# held to at t=0 is pinned in test_engines_invariants; this one derives the family.
 _ORCA_FAMILY = frozenset(n for n in ENGINES if isinstance(get_engine(n), OrcaEngine))
 assert _ORCA_FAMILY, "the ORCA family derives empty — the example gates would all skip"
 
@@ -125,54 +131,28 @@ def test_example_step_templates_resolve(yml: Path) -> None:
         )
 
 
-_DFT_TEXT_OPERATIONS = frozenset({"opt_sp", "sp", "freq", "dft"})
-"""The operations the ORCA family parses from the ``.out`` text via one shared assembler.
-
-Mirrors ``coordinator._DFT_OPERATIONS`` plus the legacy ``dft`` spelling: within this
-set a declared/inferred mismatch still reads the same output the same way, so only a
-mismatch that crosses out of it selects the wrong parser."""
-
-
-def _parse_route(operation: str) -> str:
-    """Which parser an operation selects — the sidecar/scan ones by name, the text family as one."""
-    return "dft-text" if operation in _DFT_TEXT_OPERATIONS else operation
-
-
 @pytest.mark.parametrize("yml", EXAMPLES, ids=IDS)
-def test_example_operations_match_their_templates(yml: Path) -> None:
-    """An explicit ``operation:`` must select the parser the template's run type needs.
+def test_no_example_step_draws_an_operation_notice(yml: Path) -> None:
+    """Every shipped step's outputs are read as what its template runs, by a reader of their
+    own.
 
-    ``operation`` never changes the generated input — it only picks the parser — and an
-    explicit value beats template inspection. So ``opt_sp`` over a ``!GOAT`` template
-    runs the conformer search and then never reads its ensemble sidecar: the step yields
-    a single structure (or an UNPARSEABLE ledger row), and a filter built for an
-    ensemble has nothing to select from. Two shipped tutorials did exactly that, and
-    every schema gate passed them: ``opt_sp`` is inside the vocabulary, so only a
-    template-vs-operation comparison can see the mismatch.
-
-    The comparison is deliberately one-sided. The inspector reads only the ``!``
-    simple-keyword spelling (its documented scope), so a template driving DOCKER or
-    SOLVATOR through a ``%``-block infers as a plain run — there the explicit
-    ``operation`` is legitimately *correcting* inference's blind spot (host_guest does
-    this on purpose). Only when the ``!`` line itself names an ensemble or scan run is
-    the template unambiguous, and a declared operation that selects a different parser
-    is the defect this gate exists for.
+    ``operation`` never changes the generated input — it only picks the reader — and an
+    explicit value beats template inspection. So ``opt_sp`` over a ``!GOAT`` template runs
+    the conformer search and then never reads its ensemble: the step yields a single
+    structure (or an UNPARSEABLE ledger row), and a filter built for an ensemble has nothing
+    to select from. Two shipped tutorials did exactly that, and every schema gate passed
+    them: ``opt_sp`` is inside the vocabulary, so only the comparison the run makes when it
+    starts (:func:`~chemrefine.engines.api.operation_notice`) can see the mismatch. A
+    shipped step names no run kind its engine has no reader for, either.
     """
     cfg = load_config(yml)
     for step in cfg.steps:
-        if step.operation is None or step.engine not in _ORCA_FAMILY:
+        engine = get_engine(step.engine)
+        if not isinstance(engine, TemplateDriven):
             continue
-        template = _resolved_template(cfg, step)
-        assert template is not None
-        inferred = inspect_template(template).operation
-        if inferred in _DFT_TEXT_OPERATIONS:
-            continue  # block-form ensembles infer as plain runs — the explicit value rules
-        declared = step.operation.lower().replace("+", "_")
-        assert _parse_route(declared) == _parse_route(inferred), (
-            f"step {step.step}: operation {step.operation!r} selects the "
-            f"{_parse_route(declared)!r} parser, but template {template.name} runs "
-            f"{inferred!r} — the step would never read the output its run produces"
-        )
+        template = require_template(_resolved_template(cfg, step), label=engine.label)
+        notice = operation_notice(engine, step, template)
+        assert notice is None, notice
 
 
 @pytest.mark.parametrize("yml", EXAMPLES, ids=IDS)
@@ -199,7 +179,7 @@ def test_example_nms_steps_compute_frequencies(yml: Path) -> None:
             continue
         template = _resolved_template(cfg, step)
         assert template is not None
-        info = inspect_template(template)
+        info = inspect_template(template.read_text(encoding="utf-8"))
         assert info.has_freq, (
             f"step {step.step}: nms: true but template {template.name} computes no frequencies"
         )

@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -39,6 +40,8 @@ from chemrefine.engines.api import BackendRequirement, RunBlock, register
 from chemrefine.engines.mlip.backend import MlipBackend
 from chemrefine.engines.mlip.options import MlipTrainOptions
 from chemrefine.engines.mlip.registry import (
+    VACUUM_PADDING_ANGSTROM,
+    MlipLibrary,
     backend_spec,
     registered_trainers,
     requirement_from_options,
@@ -46,6 +49,7 @@ from chemrefine.engines.mlip.registry import (
     trainer_output_globs,
 )
 from chemrefine.engines.mlip.train.base import (
+    DatasetSplit,
     TrainerBase,
     TrainingPlan,
     digest_of,
@@ -54,9 +58,40 @@ from chemrefine.engines.mlip.train.base import (
     split_structures,
 )
 from chemrefine.errors import ConfigError
-from chemrefine.state import JobBatch, StepContext, StepInputs, StepResults
+from chemrefine.io import write_tree_file
+from chemrefine.state import JobBatch, StepContext, StepInputs, StepResults, Structure
 
 logger = logging.getLogger(__name__)
+
+
+def _as_fitted_by(library: MlipLibrary, split: DatasetSplit) -> DatasetSplit:
+    """``split`` as ``library`` can fit it: each structure through :meth:`MlipLibrary.boxed`.
+
+    A periodic-only library fits every structure with no cell in a vacuum box, and the step
+    says so once, with the count. Any other library gets every structure back as it was.
+    """
+    fitted: list[tuple[Structure, ...]] = []
+    boxed = 0
+    for _name, structures in split.items():
+        kept: list[Structure] = []
+        for structure in structures:
+            atoms = library.boxed(structure.atoms)
+            if atoms is not structure.atoms:
+                structure = replace(structure, atoms=atoms)
+                boxed += 1
+            kept.append(structure)
+        fitted.append(tuple(kept))
+    if boxed:
+        logger.warning(
+            "%s is periodic-only (%s): %d structure(s) with no cell are fitted in a periodic "
+            "box with %g Å of vacuum on every side",
+            library.package,
+            library.periodic_reason,
+            boxed,
+            VACUUM_PADDING_ANGSTROM,
+        )
+    return DatasetSplit(*fitted)
+
 
 SIDECAR_NAME = "trained_model.json"
 """Record of what a training step produced, written beside the model.
@@ -65,7 +100,10 @@ Names the backend, the selection that produced it, the split sizes and the model
 digest. It exists so a later step — or a person, months on — can tell which run a checkpoint
 came from without re-deriving it from the YAML, and so the model can be cited."""
 
-TRAINED_MODEL_FORMAT = 1
+TRAINED_MODEL_FORMAT = 2
+"""The :data:`SIDECAR_NAME` layout. 2 names the model relative to the record's own directory
+and a starting checkpoint by its file name, so the record cites nothing a copied tree lacks;
+1 gave both as absolute paths."""
 
 
 @register("mlip-train")
@@ -82,22 +120,23 @@ class MlipTrainEngine(MlipBackend):
 
     options_cls: ClassVar[type[MlipTrainOptions]] = MlipTrainOptions
     preflight_refuses: ClassVar[str] = (
-        "a training step with no device, no task, or a policy with nothing to act on: "
-        "decidable from the config, and usually sitting after days of label computation"
+        "a training step with no device, no task, a policy with nothing to act on, no "
+        "validation set for a library that needs one, or a template that never references "
+        "what its library must be handed: decidable before the run, and usually sitting "
+        "after days of label computation"
     )
     template_starter: ClassVar[str] = (
         "# mlip-train starter — NOT runnable as written. A trainer template is the\n"
-        "# backend's own config where one exists (mace/fairchem: every part of a working\n"
-        "# one is load-bearing; sevenn: `sevenn preset fine_tune` writes one), and\n"
-        "# chemrefine's own small schema where none does (chgnet/orb). Start from the\n"
-        "# worked examples instead:\n"
+        "# chosen library's own training config where it has one (every part of a working\n"
+        "# one is load-bearing), and chemrefine's own small schema where it has none.\n"
+        "# Start from the worked examples instead:\n"
         "#   examples/tutorials/fairchem_finetune/templates/  (UMA fine-tune, commented)\n"
         "#   docs -> Engines -> MLIP training templates  (one per trainable backend)\n"
     )
     """What ``chemrefine scaffold`` writes for a missing ``stepN.yaml`` — honest about its
     limits: a real trainer template is load-bearing in ways a stub cannot be, so it points at
     the worked example rather than pretending. See
-    :class:`~chemrefine.engines.api.StarterProviding`."""
+    :attr:`~chemrefine.engines.api.TemplateDriven.template_starter`."""
 
     # -- the backend this step needs ---------------------------------------
 
@@ -136,6 +175,28 @@ class MlipTrainEngine(MlipBackend):
         """
         return trainer_for(self._opts(ctx).task_name)()
 
+    @staticmethod
+    def _foundation(opts: MlipTrainOptions) -> str:
+        """The release a step starts from, as the step names it; empty for from scratch.
+
+        The step's ``model_name``, or, unset, its trainer's
+        :attr:`~chemrefine.engines.mlip.train.base.TrainerBase.default_foundation`. Resolved
+        here once, so the plan the job runs and the sidecar the model is cited by cannot name
+        different starts.
+        """
+        return opts.model_name or trainer_for(opts.task_name).default_foundation
+
+    @staticmethod
+    def _start(opts: MlipTrainOptions) -> str | None:
+        """The release the step starts from, as its library's training entry point reads it.
+
+        :meth:`_foundation`, spelled through the library's declared releases
+        (:meth:`~chemrefine.engines.mlip.registry.MlipLibrary.release`); ``None`` from scratch.
+        """
+        if not (named := MlipTrainEngine._foundation(opts)):
+            return None
+        return backend_spec(opts.task_name).library.release(opts.task_name, named)
+
     def run_dir(self, ctx: StepContext) -> Path:
         """Where the run's files live: the training job's own directory under the step.
 
@@ -149,7 +210,8 @@ class MlipTrainEngine(MlipBackend):
         return ctx.step_dir / ids.TRAINING_ID
 
     def artifact(self, ctx: StepContext) -> Path:
-        """The model this step produces — its success test, and what the next step loads.
+        """The model this step produces — what its success test looks for, and what the
+        next step loads.
 
         May sit *inside* the run directory rather than in it: FAIRChem's is at
         ``checkpoints/final/inference_ckpt.pt`` under a directory it names itself. That is why
@@ -164,8 +226,8 @@ class MlipTrainEngine(MlipBackend):
         runlog, the ``.err`` and, when no ``scratch_dir`` is configured, ``$WORK_DIR`` itself.
         Handing it :meth:`artifact` works for a trainer whose model lands beside its config
         and fails quietly for one whose model is nested — FAIRChem's parent is
-        ``train/train/checkpoints/final``, so a run's own log and scratch were created three
-        levels inside the directory it was about to write its final checkpoint into.
+        ``train/train/checkpoints/final``, so a run's own log and scratch would be created
+        three levels inside the directory it is about to write its final checkpoint into.
 
         Naming the artifact's basename at the run directory keeps that parent right while
         still saying what the job is for. For MACE the two paths are the same file; for a
@@ -198,7 +260,7 @@ class MlipTrainEngine(MlipBackend):
             # facts, and the API-trainer hooks dispatch on which one was named — the
             # CalculatorSpec shape, on the training side.
             weights=Path(opts.model_path) if opts.model_path else None,
-            foundation=opts.model_name or None,
+            foundation=self._start(opts),
             launcher=Path(_provision.launcher_for(self, ctx.step_cfg.options)),
         )
 
@@ -207,13 +269,15 @@ class MlipTrainEngine(MlipBackend):
     def check_step(self, step_cfg: StepConfig, *, charge: int, multiplicity: int) -> None:
         """Refuse a step that cannot train, before any upstream step is paid for.
 
-        The refusals :meth:`prepare` has always made, hoisted onto the
+        The refusals :meth:`prepare` makes, on the
         :class:`~chemrefine.engines.api.PreflightChecking` capability so the run's
         preflight walk (and ``chemrefine validate``) makes them at t=0 — a training
         step usually sits *after* the steps that compute its labels, so a refusal at
-        its own ``prepare`` lands only once those have run for days. The strict
-        options read is part of the check: ``from_raw`` refuses a typoed knob, which
-        the lenient read every pre-run pass used until now silently dropped.
+        its own ``prepare`` would land only once those have run for days. The strict
+        options read is part of the check: ``from_raw`` refuses a typoed knob, which a
+        lenient read would drop without a word. The start a step names is its library's
+        to judge, and the backend requirement asks it first
+        (:func:`~chemrefine.engines.mlip.registry.requirement_from_options`).
 
         ``charge`` / ``multiplicity`` are unread — a training step trains whatever
         species its labels carry — but the hook's signature is the capability's.
@@ -238,6 +302,20 @@ class MlipTrainEngine(MlipBackend):
                 f"{step_cfg.on_failure}`, which has nothing to act on — a training step "
                 f"has no per-structure failures to skip or backfill. Remove it."
             )
+        # A task no library trains is the backend requirement's to refuse, by its own row.
+        if opts.task_name in registered_trainers():
+            trainer_for(opts.task_name)().require_validation(opts.valid_fraction > 0)
+
+    def check_template(self, ctx: StepContext, template: ids.StepTemplate) -> None:
+        """Refuse a template that cannot hand the trainer what this step decided.
+
+        The trainer's own rules (:meth:`TrainerBase.require_placeholders`) against the plan
+        this step runs — on the :class:`~chemrefine.engines.api.TemplateChecking` capability,
+        so the run's t=0 walk and ``chemrefine validate`` make the refusal before the steps
+        that label the data have run, and :meth:`prepare` asks again of its own read of the
+        template, so an edit made after the run started meets the same rule.
+        """
+        self._trainer(ctx).require_placeholders(self._plan(ctx), template)
 
     def prepare(self, ctx: StepContext) -> StepInputs:
         """Write the dataset and render the trainer config; return the one job.
@@ -247,11 +325,11 @@ class MlipTrainEngine(MlipBackend):
         manifest records what this step was asked to do, and a resume can prove the product on
         disk belongs to this configuration.
 
-        :meth:`check_step` runs again here, not only at preflight: the recovery paths
-        (``rerun-errors``, a resumed step) reach ``prepare`` without the preflight walk,
-        and the checks are cheap and idempotent.
+        The template is read once and held to :meth:`check_template` before the dataset is
+        written, so a refused template leaves nothing on disk.
         """
-        self.check_step(ctx.step_cfg, charge=ctx.charge, multiplicity=ctx.multiplicity)
+        template = ids.require_template(ctx.template, label=self.label)
+        self.check_template(ctx, template)
         opts = self._opts(ctx)
         trainer = self._trainer(ctx)
         plan = self._plan(ctx)
@@ -261,12 +339,12 @@ class MlipTrainEngine(MlipBackend):
             test_fraction=opts.test_fraction,
             seed=opts.seed,
         )
-        plan.run_dir.mkdir(parents=True, exist_ok=True)
-        data = trainer.write_dataset(plan, split)
+        data = trainer.write_dataset(
+            plan, _as_fitted_by(backend_spec(opts.task_name).library, split)
+        )
         config = render_config(
-            ctx.template,
+            template,
             placeholders_for(trainer, plan, data),
-            required=trainer.required_placeholders,
             dest=ids.structure_artifact_path(
                 ctx.step_dir, ctx.step_cfg.step, ids.TRAINING_ID, self.template_suffix
             ),
@@ -296,11 +374,15 @@ class MlipTrainEngine(MlipBackend):
         return StepResults(structures=ctx.prev_state.structures)
 
     def _write_sidecar(self, ctx: StepContext) -> None:
-        """Write :data:`SIDECAR_NAME` beside the model.
+        """Write :data:`SIDECAR_NAME` beside the model, whole or not at all.
 
-        Written with the standard library rather than through :mod:`chemrefine.cache`'s
+        Through :func:`chemrefine.io.write_tree_file` rather than :mod:`chemrefine.cache`'s
         ``write_json``: an engine records what it produced, and caching is not its concern —
-        a rule the subsystem is held to by test.
+        a rule the subsystem is held to by test. Replaced whole (``atomic``): it is the one
+        record of which run produced the model, read long after the run by whoever uses the
+        model, so a disk that fills mid-write leaves no part of a record behind. Every path
+        in it is relative (:data:`TRAINED_MODEL_FORMAT`), so a tree copied off the machine
+        it trained on still cites its own model.
         """
         opts = self._opts(ctx)
         model = self.artifact(ctx)
@@ -308,16 +390,20 @@ class MlipTrainEngine(MlipBackend):
             "trained_model_format": TRAINED_MODEL_FORMAT,
             "task_name": opts.task_name,
             "backend": backend_spec(opts.task_name).extra,
-            "model_path": str(model),
+            "model_path": model.relative_to(self.run_dir(ctx)).as_posix(),
             "model_digest": digest_of(model),
-            "started_from": opts.model_path or opts.model_name or None,
+            # A checkpoint by its file name, the cache key's rule for a path-valued option:
+            # its bytes are what the key pins, and its directory names a machine.
+            "started_from": (
+                Path(opts.model_path).name if opts.model_path else self._foundation(opts) or None
+            ),
             "seed": opts.seed,
             "charge": ctx.charge,
             "multiplicity": ctx.multiplicity,
             "n_structures": len(ctx.prev_state.structures),
         }
-        (self.run_dir(ctx) / SIDECAR_NAME).write_text(
-            json.dumps(record, indent=2) + "\n", encoding="utf-8"
+        write_tree_file(
+            self.run_dir(ctx) / SIDECAR_NAME, json.dumps(record, indent=2) + "\n", atomic=True
         )
         logger.info("step %d: trained model at %s", ctx.step_cfg.step, model)
 
@@ -337,9 +423,7 @@ class MlipTrainEngine(MlipBackend):
         A property rather than a ``ClassVar`` because the registry is only populated
         after this class body runs (backends auto-discover later in the import chain),
         while every read is on an instance, after discovery. Computed, the roster cannot
-        go stale — the hand-union this replaces carried the backend-private
-        ``"log.sevenn"`` in the shared engine and was held equal to the registry only by
-        a test.
+        go stale, and no backend-private name lives in the shared engine.
         """
         return trainer_output_globs()
 
@@ -419,10 +503,12 @@ class MlipTrainEngine(MlipBackend):
 
         ``gpus`` is here because chemrefine does not write ``--gres`` — the allocation comes
         from the user's own header — so the runlog is where the two can be compared.
+        ``started_from`` is the plan's own display (:attr:`TrainingPlan.start_from`), in the
+        library's spelling: the start the template is held to carrying
+        (:meth:`TrainerBase.require_placeholders`).
         """
-        opts = self._opts(ctx)
         return (
-            ("trainer", opts.task_name),
+            ("trainer", self._opts(ctx).task_name),
             ("gpus", self.gpus(ctx)),
-            ("started_from", opts.model_path or opts.model_name or "scratch"),
+            ("started_from", self._plan(ctx).start_from or "scratch"),
         )

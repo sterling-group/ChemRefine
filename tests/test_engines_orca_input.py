@@ -6,15 +6,17 @@ from pathlib import Path
 
 import pytest
 
-from chemrefine.engines.orca.input import build_input, clamp_pal
+from chemrefine.engines.orca.input import WHITESPACE_PATH_REASON, build_input, clamp_pal
 from chemrefine.engines.orca.inspect import inspect_template
 from chemrefine.errors import ConfigError
+from chemrefine.ids import StepTemplate, require_template
 
 
-def _template(tmp_path: Path, body: str) -> Path:
+def _template(tmp_path: Path, body: str) -> StepTemplate:
+    """A template written and read as a step reads it (:func:`require_template`)."""
     path = tmp_path / "template.inp"
     path.write_text(body, encoding="utf-8")
-    return path
+    return require_template(path, label="ORCA")
 
 
 def test_build_input_appends_xyzfile_directive(tmp_path: Path):
@@ -23,7 +25,7 @@ def test_build_input_appends_xyzfile_directive(tmp_path: Path):
     xyz = tmp_path / "step1_structure_0.xyz"
     build_input(
         xyz_path=xyz,
-        template_path=template,
+        template=template,
         output_path=out,
         charge=0,
         multiplicity=1,
@@ -44,7 +46,7 @@ def test_build_input_strips_existing_xyzfile_line(tmp_path: Path):
     xyz = tmp_path / "step1.xyz"
     build_input(
         xyz_path=xyz,
-        template_path=template,
+        template=template,
         output_path=out,
         charge=-1,
         multiplicity=2,
@@ -61,7 +63,7 @@ def test_build_input_inserts_extra_blocks_before_xyzfile(tmp_path: Path):
     extra = '%method\n  ProgExt "/path/to/wrapper.sh"\nend'
     build_input(
         xyz_path=xyz,
-        template_path=template,
+        template=template,
         output_path=out,
         charge=0,
         multiplicity=1,
@@ -80,7 +82,7 @@ def test_build_input_omits_base_directive(tmp_path: Path):
     xyz = tmp_path / "step3_0-1_inp.xyz"
     build_input(
         xyz_path=xyz,
-        template_path=template,
+        template=template,
         output_path=out,
         charge=0,
         multiplicity=1,
@@ -91,11 +93,10 @@ def test_build_input_omits_base_directive(tmp_path: Path):
 def test_the_xyzfile_path_is_emitted_bare_which_is_why_whitespace_is_refused(tmp_path: Path):
     """The geometry path is the last, unquoted, whitespace-delimited token of the directive.
 
-    This is the *reason* `require_whitespace_free` exists, pinned where the emission
-    happens: ORCA reads `* xyzfile` by splitting on whitespace and does not treat the
-    filename as quotable, so a path with a space in it is truncated there (verified against
-    ORCA 6.1.1 — `CANNOT OPEN FILE`, naming the prefix — with and without quotes around the
-    value).
+    This is *why* ORCA declares a whitespace reason, pinned where the emission happens: ORCA
+    reads `* xyzfile` by splitting on whitespace and does not treat the filename as
+    quotable, so a path with a space in it is truncated there (verified against ORCA 6.1.1 —
+    `CANNOT OPEN FILE`, naming the prefix — with and without quotes around the value).
 
     The refusal and this line are one decision. If anyone ever changes the emission —
     quotes it, or moves to a directive that *is* quotable — this test fails and the refusal
@@ -104,7 +105,7 @@ def test_the_xyzfile_path_is_emitted_bare_which_is_why_whitespace_is_refused(tmp
     template = _template(tmp_path, "! B3LYP\n")
     out = tmp_path / "step1_0.inp"
     xyz = tmp_path / "step1_0_inp.xyz"
-    build_input(xyz_path=xyz, template_path=template, output_path=out, charge=0, multiplicity=1)
+    build_input(xyz_path=xyz, template=template, output_path=out, charge=0, multiplicity=1)
     directive = next(
         line
         for line in out.read_text(encoding="utf-8").splitlines()
@@ -114,96 +115,26 @@ def test_the_xyzfile_path_is_emitted_bare_which_is_why_whitespace_is_refused(tmp
     assert '"' not in directive
 
 
-def test_build_input_refuses_a_geometry_path_with_whitespace(tmp_path: Path):
-    """ORCA truncates `* xyzfile` at the first space, so the writer refuses before emitting.
+def test_build_input_asks_the_whitespace_rule_of_the_path_it_writes(tmp_path: Path):
+    """The writer asks the rule again of the geometry path, with ORCA's own reason.
 
-    Verified against ORCA 6.1.1 in both spellings: bare and quoted both produce
-    `CANNOT OPEN FILE` naming the truncated prefix. The refusal lives here, at the point of
-    use, rather than in the config: `step_dir_for` resolves symlinks, so the path that
-    reaches this function can contain whitespace even when the YAML contains none — and
-    holding it at config load made an mlip-only project under `~/My Drive` unloadable,
-    which is a tree that runs perfectly well.
+    The run asks it of the step's directory before any step runs; asked again here, at the
+    moment of writing, the same rule holds for any path this writer is handed — as a
+    template's rules are asked at run start and again at prepare.
     """
     spaced = tmp_path / "my outputs"
     spaced.mkdir()
-    with pytest.raises(ConfigError, match="whitespace"):
+    with pytest.raises(ConfigError) as refused:
         build_input(
             xyz_path=spaced / "step1_0_inp.xyz",
-            template_path=_template(tmp_path, "! B3LYP\n"),
+            template=_template(tmp_path, "! B3LYP\n"),
             output_path=tmp_path / "step1_0.inp",
             charge=0,
             multiplicity=1,
         )
-
-
-def test_build_input_refuses_a_template_that_is_not_utf8(tmp_path: Path):
-    """A latin-1 template is refused by name where it is rendered, not as a traceback.
-
-    The inspector reads templates with ``errors="replace"``, so ``pal()`` and the run-type
-    detection sail through — the writer was the one reader that raised, mid-step, with a
-    ``UnicodeDecodeError`` no handler on the way to the CLI names.
-    """
-    template = tmp_path / "template.inp"
-    template.write_bytes("! B3LYP  # Ångström\n".encode("latin-1"))
-    with pytest.raises(ConfigError, match="not UTF-8"):
-        build_input(
-            xyz_path=tmp_path / "step1_0_inp.xyz",
-            template_path=template,
-            output_path=tmp_path / "step1_0.inp",
-            charge=0,
-            multiplicity=1,
-        )
-
-
-def test_build_input_names_the_reason_and_the_unaffected_engines(tmp_path: Path):
-    """The message has to be actionable: what ORCA does, and who is not affected."""
-    spaced = tmp_path / "my outputs"
-    spaced.mkdir()
-    with pytest.raises(ConfigError) as excinfo:
-        build_input(
-            xyz_path=spaced / "s.xyz",
-            template_path=_template(tmp_path, "! B3LYP\n"),
-            output_path=tmp_path / "o.inp",
-            charge=0,
-            multiplicity=1,
-        )
-    message = str(excinfo.value)
-    assert "xyzfile" in message and "quotable" in message
-    assert "output_dir" in message
-    assert "mlip" in message and "qchem" in message
-
-
-@pytest.mark.parametrize("whitespace", [" ", "\t", "\v"])
-def test_the_refusal_covers_whitespace_not_just_the_space_character(
-    tmp_path: Path, whitespace: str
-):
-    """`* xyzfile` splits on whitespace, so the check does too.
-
-    A tab or vertical tab in a directory name is absurd and perfectly legal on POSIX, and
-    ORCA truncates on each of them identically — matching the stated reason
-    ("whitespace-delimited") rather than one character of it.
-    """
-    spaced = tmp_path / f"my{whitespace}outputs"
-    spaced.mkdir()
-    with pytest.raises(ConfigError, match="whitespace"):
-        build_input(
-            xyz_path=spaced / "s.xyz",
-            template_path=_template(tmp_path, "! B3LYP\n"),
-            output_path=tmp_path / "o.inp",
-            charge=0,
-            multiplicity=1,
-        )
-
-
-def test_build_input_missing_template_raises(tmp_path: Path):
-    with pytest.raises(ConfigError):
-        build_input(
-            xyz_path=tmp_path / "x.xyz",
-            template_path=tmp_path / "missing.inp",
-            output_path=tmp_path / "step1.inp",
-            charge=0,
-            multiplicity=1,
-        )
+    message = str(refused.value)
+    assert message.startswith("the ORCA geometry path contains whitespace")
+    assert WHITESPACE_PATH_REASON in message
 
 
 # ---------------------------------------------------------------------------
@@ -211,22 +142,16 @@ def test_build_input_missing_template_raises(tmp_path: Path):
 # ---------------------------------------------------------------------------
 
 
-def test_inspect_template_reads_nprocs(tmp_path: Path):
-    inp = tmp_path / "step1.inp"
-    inp.write_text("! B3LYP def2-SVP\n%pal\n  nprocs 8\nend\n", encoding="utf-8")
-    assert inspect_template(inp).pal == 8
+def test_inspect_template_reads_nprocs():
+    assert inspect_template("! B3LYP def2-SVP\n%pal\n  nprocs 8\nend\n").pal == 8
 
 
-def test_inspect_template_reads_inline_pal_directive(tmp_path: Path):
-    inp = tmp_path / "step1.inp"
-    inp.write_text("! B3LYP PAL4\n", encoding="utf-8")
-    assert inspect_template(inp).pal == 4
+def test_inspect_template_reads_inline_pal_directive():
+    assert inspect_template("! B3LYP PAL4\n").pal == 4
 
 
-def test_inspect_template_pal_defaults_to_one(tmp_path: Path):
-    inp = tmp_path / "step1.inp"
-    inp.write_text("! B3LYP def2-SVP\n", encoding="utf-8")
-    assert inspect_template(inp).pal == 1
+def test_inspect_template_pal_defaults_to_one():
+    assert inspect_template("! B3LYP def2-SVP\n").pal == 1
 
 
 # ---------------------------------------------------------------------------
@@ -263,7 +188,7 @@ def test_build_input_clamps_template_pal_to_max_pal(tmp_path: Path):
     out = tmp_path / "step1_structure_0.inp"
     build_input(
         xyz_path=tmp_path / "step1_structure_0.xyz",
-        template_path=template,
+        template=template,
         output_path=out,
         charge=0,
         multiplicity=1,
@@ -272,7 +197,7 @@ def test_build_input_clamps_template_pal_to_max_pal(tmp_path: Path):
     text = out.read_text(encoding="utf-8")
     assert "nprocs 8" in text
     assert "nprocs 16" not in text
-    assert inspect_template(out).pal == 8
+    assert inspect_template(text).pal == 8
 
 
 def test_build_input_absolutizes_relative_template_paths(tmp_path: Path):
@@ -293,7 +218,7 @@ def test_build_input_absolutizes_relative_template_paths(tmp_path: Path):
     out = tmp_path / "step1_0.inp"
     build_input(
         xyz_path=tmp_path / "step1_0.xyz",
-        template_path=template,
+        template=require_template(template, label="ORCA"),
         output_path=out,
         charge=0,
         multiplicity=1,
@@ -312,7 +237,7 @@ def test_build_input_leaves_absolute_and_unresolvable_paths_alone(tmp_path: Path
     out = tmp_path / "step1_0.inp"
     build_input(
         xyz_path=tmp_path / "step1_0.xyz",
-        template_path=template,
+        template=template,
         output_path=out,
         charge=0,
         multiplicity=1,
@@ -366,10 +291,43 @@ def test_referenced_aux_files_of_an_unreadable_template_is_empty(tmp_path: Path)
     assert referenced_aux_files(tmp_path / "never-written.inp") == {}
 
 
+def test_a_quoted_string_the_filesystem_will_not_answer_for_is_no_reference(
+    tmp_path: Path, unsearchable
+):
+    """A file behind a directory this account cannot search, a string too long for a name.
+
+    Every quoted string of a template is asked whether it names a file. ``Path.is_file``
+    raises for both of these on Python 3.11 to 3.13 — ``PermissionError``, and ``OSError``
+    for the name — so a template quoting either was a traceback out of the step's key; on
+    3.14 it answers ``False``. Neither can be digested or pinned from here, so neither is a
+    reference, and the ones that can be still are.
+    """
+    from chemrefine.engines.orca.input import referenced_aux_files
+
+    private = tmp_path / "private"
+    private.mkdir()
+    (private / "field.pc").write_text("1\n0.1 0.0 0.0 0.0\n", encoding="utf-8")
+    unsearchable(private)
+    templates = tmp_path / "templates"
+    templates.mkdir()
+    guest = templates / "cl.xyz"
+    guest.write_text("1\nchloride\nCl 0.0 0.0 0.0\n", encoding="utf-8")
+    template = templates / "step1.inp"
+    template.write_text(
+        "! XTB\n"
+        f'%pointcharges "{private / "field.pc"}"\n'
+        f'%base "{"x" * 300}"\n'
+        '%DOCKER\n\tGUEST "cl.xyz"\nEND\n',
+        encoding="utf-8",
+    )
+
+    assert referenced_aux_files(template) == {"cl.xyz": guest.resolve()}
+
+
 def test_referenced_aux_files_of_a_template_that_is_not_utf8_is_empty(tmp_path: Path):
     """A latin-1 template contributes no aux files, for the reason a missing one doesn't.
 
-    The renderer refuses it by name (``build_input``'s "not UTF-8"); an enumeration that
+    The template's read refuses it by name (``require_template``'s "not UTF-8"); an enumeration that
     raised first would front-run that message from the wrong module with a bare codec
     error. The file it references is really there, so a decoder that replaced the byte
     and carried on would have found it — ``{}`` is the decode arm, not a missing file.
@@ -388,7 +346,7 @@ def test_build_input_requests_orca_property_json(tmp_path: Path):
     out = tmp_path / "step1_0.inp"
     build_input(
         xyz_path=tmp_path / "step1_0.xyz",
-        template_path=template,
+        template=template,
         output_path=out,
         charge=0,
         multiplicity=1,
@@ -402,7 +360,7 @@ def test_build_input_respects_template_jsonpropfile_override(tmp_path: Path):
     out = tmp_path / "step1_0.inp"
     build_input(
         xyz_path=tmp_path / "step1_0.xyz",
-        template_path=template,
+        template=template,
         output_path=out,
         charge=0,
         multiplicity=1,

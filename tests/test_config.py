@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from pydantic import ValidationError
+from pydantic import ValidationError, model_validator
 
 from chemrefine.config import (
     BoltzmannSample,
@@ -130,6 +130,15 @@ def test_a_config_that_is_not_utf8_is_a_config_error(tmp_path: Path):
         load_config(p)
 
 
+def test_a_config_that_cannot_be_read_is_refused_naming_it(tmp_path: Path):
+    """Missing, or not a file at all: the one reader's refusals, each naming the path."""
+    missing = tmp_path / "absent.yaml"
+    with pytest.raises(ConfigError, match=re.escape(f"config not found: {missing}")):
+        load_config(missing)
+    with pytest.raises(ConfigError, match=re.escape(f"cannot read config {tmp_path}: ")):
+        load_config(tmp_path)
+
+
 # ---------------------------------------------------------------------------
 # Step ordering + uniqueness
 # ---------------------------------------------------------------------------
@@ -186,6 +195,24 @@ def test_step_name_validator_accepts_explicit_none():
     assert sc.name is None
 
 
+def test_a_step_name_that_ends_in_a_newline_is_refused(tmp_path: Path):
+    """A YAML block scalar (``name: |``) ends its text with a newline, which no name holds.
+
+    ``$`` also matches before a final newline, so a rule asked with ``match`` passed
+    ``screen\\n``: a step directory with a newline in its name, and a step that
+    ``find_step("screen")`` does not find.
+    """
+    p = tmp_path / "input.yaml"
+    p.write_text(
+        "steps:\n  - step: 1\n    engine: fake\n    name: |\n      screen\n", encoding="utf-8"
+    )
+    with pytest.raises(ConfigError, match="letters, digits, underscores, and hyphens"):
+        load_config(p)
+    with pytest.raises(ValidationError, match="step name"):
+        StepConfig(step=1, engine="fake", name="screen\n")
+    assert StepConfig(step=1, engine="fake", name="screen").name == "screen"
+
+
 def test_step_options_reject_a_yaml_date(tmp_path: Path):
     """An unquoted date in `options` fails at load, naming the key — not as a
     TypeError traceback from inside the cache fingerprint three layers later."""
@@ -238,16 +265,37 @@ def test_a_negative_nms_seed_is_refused_at_the_boundary():
     assert NmsKnobs.from_raw({"seed": 0}).seed == 0  # the floor itself is a valid seed
 
 
+def test_a_negative_ts_mode_index_is_refused_at_the_boundary():
+    """No mode has a negative index, and the run can only say so once round 1 is paid for.
+
+    Which modes are imaginary is each structure's to say, so an index is held to its
+    structure after the frequency calculation (``nms._reaction_coordinate``). ``-1`` names
+    a mode of none of them, and the field bound refuses it before anything is submitted.
+    """
+    with pytest.raises(ValidationError, match="ts_mode_index"):
+        NmsKnobs.from_raw({"ts_mode_index": -1})
+    assert NmsKnobs.from_raw({"ts_mode_index": 0}).ts_mode_index == 0
+    assert NmsKnobs.from_raw({}).ts_mode_index is None
+
+
 @pytest.mark.parametrize(
-    ("build", "value"),
+    ("build", "value", "field"),
     [
-        (lambda v: NmsKnobs(displacement_value=v), float("inf")),
-        (lambda v: NmsKnobs(displacement_value=v), float("nan")),
-        (lambda v: NmsKnobs(displacement_value=v), 0.0),
-        (lambda v: NmsKnobs(displacement_value=v), -1.0),
-        (lambda v: MinSample(method="min", window_kcalmol=v), float("inf")),
-        (lambda v: BoltzmannSample(method="boltzmann", temperature_k=v), float("inf")),
-        (lambda v: Config(**_minimal_config(job_timeout_seconds=v)), float("inf")),
+        (lambda v: NmsKnobs(displacement_value=v), float("inf"), "displacement_value"),
+        (lambda v: NmsKnobs(displacement_value=v), float("nan"), "displacement_value"),
+        (lambda v: NmsKnobs(displacement_value=v), 0.0, "displacement_value"),
+        (lambda v: NmsKnobs(displacement_value=v), -1.0, "displacement_value"),
+        (lambda v: MinSample(method="min", window_kcalmol=v), float("inf"), "window_kcalmol"),
+        (
+            lambda v: BoltzmannSample(method="boltzmann", temperature_k=v),
+            float("inf"),
+            "temperature_k",
+        ),
+        (
+            lambda v: Config(**_minimal_config(job_timeout_seconds=v)),
+            float("inf"),
+            "job_timeout_seconds",
+        ),
     ],
     ids=[
         "displacement-inf",
@@ -259,15 +307,17 @@ def test_a_negative_nms_seed_is_refused_at_the_boundary():
         "job-timeout-inf",
     ],
 )
-def test_a_float_knob_refuses_non_finite_and_degenerate_values(build, value):
+def test_a_float_knob_refuses_non_finite_and_degenerate_values(build, value, field: str):
     """`gt=0` refuses NaN (the comparison is false) but admits `+inf`; YAML spells both.
 
     Each of these once passed validation and failed somewhere a person cannot act on it:
     a non-finite displacement inside every round-2 child geometry, a zero displacement as a
     batch of children identical to their parents. The config boundary is the one place that
-    can refuse the value by the name of the field that carries it.
+    can refuse the value by the name of the field that carries it — the field's own
+    constraint, which the match holds: models forbid extra keys, so a renamed field would
+    raise too, as "Extra inputs are not permitted" under the old name.
     """
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match=rf"{field}\n\s+Input should be"):
         build(value)
 
 
@@ -326,6 +376,9 @@ def test_find_step_by_number_and_name():
     # Unicode decimals that `int` *does* accept still resolve, which is why the predicate
     # is `isdecimal` rather than an ASCII test.
     assert cfg.find_step("٢") is cfg.steps[1]
+    # Decimal, but past `sys.get_int_max_str_digits()`: `int` refuses it, and it numbers
+    # no step — an answer, not an escaped ValueError.
+    assert cfg.find_step("9" * 5000) is None
 
 
 @pytest.mark.parametrize("selector", [2.5, [2], {"step": 2}, None, True])
@@ -605,6 +658,19 @@ def test_scratch_dir_equal_output_dir_rejected(tmp_path: Path):
         load_config(_write_yaml(tmp_path, data))
 
 
+def test_a_scratch_dir_naming_the_anchored_output_dir_is_refused(tmp_path: Path):
+    """The rule compares the anchored paths, not only the paths as written.
+
+    An absolute ``scratch_dir`` spelling the path a relative ``output_dir`` anchors to
+    differs from it only as written. The model judges the anchored copy too, so the load
+    refuses it — and a budget override, which re-checks that copy, never meets a rule the
+    load did not.
+    """
+    data = _minimal_config(scratch_dir=str(tmp_path / "outputs"))
+    with pytest.raises(ConfigError, match="scratch_dir must differ from output_dir"):
+        load_config(_write_yaml(tmp_path, data))
+
+
 @pytest.mark.parametrize("field", ["template_dir", "output_dir", "scratch_dir"])
 @pytest.mark.parametrize("bad", ['./out"dir', "./out$dir", "./out`dir"])
 def test_directory_paths_with_shell_metacharacters_rejected(tmp_path: Path, field: str, bad: str):
@@ -615,10 +681,7 @@ def test_directory_paths_with_shell_metacharacters_rejected(tmp_path: Path, fiel
     broken — or dangerous — job script at submit time.
     """
     data = _minimal_config(**{field: bad})
-    # `match="path"`: the field validator's own wording. The post-resolution re-check
-    # (`shell_unsafe_after_resolution`) refuses the same string as "resolved <field>", so
-    # without the match the field-level refusal could be deleted and this stay green.
-    with pytest.raises(ConfigError, match=r"path .* contains"):
+    with pytest.raises(ConfigError, match=rf"{field}\n.*path .* contains"):
         load_config(_write_yaml(tmp_path, data))
 
 
@@ -658,16 +721,18 @@ def test_operation_with_shell_metacharacters_rejected(tmp_path: Path, bad: str):
     [
         ("opt_sp", "opt_sp"),
         ("OPT+SP", "opt_sp"),
+        ("Opt_SP", "opt_sp"),
         ("sp", "sp"),
         ("mlip_train", "mlip_train"),
         ("goat", "goat"),
+        ("GOAT", "goat"),
     ],
 )
 def test_operation_accepts_every_real_spelling(tmp_path: Path, ok: str, expected: str):
     """The rule blocks shell metacharacters only — not the vocabulary engines actually use.
 
-    `OPT+SP` matters: it is the legacy spelling, normalised to `opt_sp` before this
-    validator sees it, and a stricter allowlist would have rejected it for no security gain.
+    `OPT+SP` matters: it is a spelling the config folds to `opt_sp` before this validator
+    sees it, and a stricter allowlist would have rejected it for no security gain.
     The value is asserted, not just its presence: ``is not None`` was true of a normaliser
     that handed the raw ``OPT+SP`` through.
     """
@@ -700,14 +765,13 @@ def test_executables_allow_spaces_and_bare_command_names(tmp_path: Path, ok: str
 
 
 def test_a_metacharacter_in_the_config_files_own_directory_is_refused(tmp_path: Path):
-    """The shell rule is re-asked after resolution, because a parent directory can carry one.
+    """The shell rule judges the anchored paths too, because a parent directory can carry one.
 
-    Reproduced before it was fixed: a config whose YAML contains nothing but
-    `output_dir: ./outputs`, sitting in a directory named `$(touch /tmp/MARKER)`, produced
-    `export OUTPUT_DIR="…/$(touch /tmp/MARKER)/outputs"` in the generated script — and bash
-    substitutes inside double quotes, so running the job created the file. The field
-    validator could not see it: it runs on the path as written, and `resolve_relative_paths`
-    anchors relative paths through `model_copy`, which runs no validators.
+    A config whose YAML contains nothing but `output_dir: ./outputs`, sitting in a directory
+    named `$(touch /tmp/MARKER)`, would export `OUTPUT_DIR="…/$(touch /tmp/MARKER)/outputs"`
+    in the generated script — and bash substitutes inside double quotes, so running the job
+    would create the file. The paths as written are clean; `resolve_relative_paths` hands
+    the anchored copy to the model, whose field validator refuses it.
 
     A directory name is the payload here, which is exactly the shape that matters on a
     shared filesystem — the environment `docs/internals/security.md` is written for.
@@ -716,12 +780,12 @@ def test_a_metacharacter_in_the_config_files_own_directory_is_refused(tmp_path: 
     hostile.mkdir()
     config = hostile / "input.yaml"
     config.write_text(yaml.safe_dump(_minimal_config()), encoding="utf-8")
-    with pytest.raises(ConfigError, match="resolved"):
+    with pytest.raises(ConfigError, match=r"output_dir\n.*path .*\$\(echo pwned\)/outputs"):
         load_config(config)
 
 
 def test_a_clean_config_directory_still_loads(tmp_path: Path):
-    """The re-check must not refuse an ordinary tree — it is a rule, not a mood."""
+    """Judging the anchored paths must not refuse an ordinary tree — a rule, not a mood."""
     project = tmp_path / "proj-1_ok"
     project.mkdir()
     config = project / "input.yaml"
@@ -796,7 +860,7 @@ def test_legacy_engine_renames():
             {"step": 2, "engine": "mlff", "operation": "opt_sp"},
         ],
     )
-    assert [s.engine for s in cfg.steps] == ["orca", "mlip"]
+    assert [s.engine for s in cfg.steps] == ["orca", "mlip-extopt"]
     assert cfg.steps[0].operation == "opt_sp"
 
 
@@ -821,6 +885,523 @@ def test_legacy_mlff_block_becomes_options_and_extopt_engine():
     assert s.engine == "mlip-extopt"
     assert s.options == {"model_name": "uma-s-1", "task_name": "omol", "device": "cuda"}
     assert "bind" not in s.options  # obsolete sub-key dropped
+
+
+@pytest.mark.parametrize(
+    ("step", "options"),
+    [
+        (
+            {"engine": "MLFF"},
+            {"task_name": "mace_off", "model_name": "medium", "device": "cuda"},
+        ),
+        (
+            {"engine": "mlff", "mlff": {"task_name": "mace_mp"}},
+            {"task_name": "mace_mp", "model_name": "medium", "device": "cuda"},
+        ),
+        (
+            {"engine": "MLFF", "mlff": {"task_name": "omol", "device": "cpu"}},
+            {"task_name": "omol", "device": "cpu"},
+        ),
+        (
+            {"engine": "MLFF", "mlff": {"task_name": "mace_omol", "model_name": "extralarge"}},
+            {"task_name": "mace_omol", "device": "cuda"},
+        ),
+        (
+            {"engine": "MLFF", "mlff": {"model_name": "small", "bind": "x:1"}},
+            {"model_name": "small", "task_name": "mace_off", "device": "cuda"},
+        ),
+        (
+            {"engine": "MLIP-ExtOpt", "mlff": {"task_name": "mace_mp"}},
+            {"task_name": "mace_mp", "model_name": "medium", "device": "cuda"},
+        ),
+    ],
+    ids=["bare", "mace-mp", "omol", "mace-omol", "bind", "current-name-any-case"],
+)
+def test_a_v1_mlff_step_runs_the_engine_and_model_v1_ran(
+    step: dict[str, object], options: dict[str, object]
+):
+    """ORCA over the gradient server, with the defaults v1.3.1 read a missing key as.
+
+    ``medium`` is written out only under the families whose loader took it, a
+    ``mace_omol`` ``model_name`` (which v1.3.1's loader ignored) is dropped, and a value
+    the block names always wins over the default.
+    """
+    cfg = Config.model_validate(
+        {"template_dir": "./t", "steps": [{"step": 1, "operation": "opt_sp", **step}]}
+    )
+    assert cfg.steps[0].engine == "mlip-extopt"
+    assert dict(cfg.steps[0].options) == options
+
+
+def test_each_written_out_default_is_reported_where_it_lands():
+    """One row per carried default, at ``options.<key>``; the device row names the fix."""
+    from chemrefine.config_legacy import normalize as _normalize_legacy
+
+    seen, sink = _collect()
+    _normalize_legacy(
+        {"steps": [{"step": 1, "engine": "MLFF", "operation": "opt_sp"}]}, report=sink
+    )
+    by_loc = dict(seen)
+    assert "use `mlip-extopt`" in by_loc[("steps", 0, "engine")]
+    assert "`task_name: mace_off`" in by_loc[("steps", 0, "options", "task_name")]
+    assert "`model_name: medium`" in by_loc[("steps", 0, "options", "model_name")]
+    assert "`device: cpu`" in by_loc[("steps", 0, "options", "device")]
+
+
+@pytest.mark.parametrize(
+    ("step", "engine"),
+    [
+        ({"engine": "DFT", "mlff": {"model_name": "medium"}}, "orca"),
+        ({"engine": "MLFF", "operation": "MLFF_TRAIN", "mlff": {"model_name": "x"}}, "mlip-train"),
+        ({"engine": "orca", "trainer": {"seed": 1}}, "orca"),
+        ({"engine": "DFT", "mlip": {"task_name": "omol"}}, "orca"),
+    ],
+    ids=["mlff-on-dft", "mlff-on-training", "trainer-on-orca", "mlip-on-dft"],
+)
+def test_a_v1_block_on_a_step_v1_never_used_it_on_is_dropped(step: dict[str, object], engine: str):
+    """v1.3.1 used a block only where its engine read it; elsewhere it configured nothing.
+
+    So it is dropped, reported, rather than switching the step's engine — a leftover
+    ``mlff:`` beside ``engine: DFT`` stays a DFT step, as it ran in v1.3.1.
+    """
+    from chemrefine.config_legacy import normalize as _normalize_legacy
+
+    seen, sink = _collect()
+    out = _normalize_legacy({"steps": [{"step": 1, **step}]}, report=sink)["steps"][0]
+    assert out["engine"] == engine
+    (block,) = [key for key in ("mlff", "mlip", "trainer") if key in step]
+    held = step[block]
+    assert isinstance(held, dict)
+    assert block not in out
+    assert not set(held) & set(out.get("options", {}))
+    assert "configures nothing on this step" in dict(seen)[("steps", 0, block)]
+
+
+def test_v1s_mlip_block_configures_the_gradient_server_as_mlff_does():
+    """``engine: MLIP`` beside an ``mlip:`` block is the gradient server's engine, with
+    ``mlff``'s defaults written out; the row says v1.3.1 never started that server, so the
+    template decides what runs."""
+    from chemrefine.config_legacy import normalize as _normalize_legacy
+
+    seen, sink = _collect()
+    out = _normalize_legacy(
+        {"steps": [{"step": 1, "engine": "MLIP", "mlip": {"task_name": "omol"}}]}, report=sink
+    )["steps"][0]
+    assert out["engine"] == "mlip-extopt"
+    assert out["options"] == {"task_name": "omol", "device": "cuda"}
+    by_loc = dict(seen)
+    assert "never started the gradient server" in by_loc[("steps", 0, "engine")]
+    assert "`engine: orca`" in by_loc[("steps", 0, "engine")]
+    assert by_loc[("steps", 0, "mlip")].endswith("use `options:`")
+
+
+@pytest.mark.parametrize(
+    ("step", "dropped"),
+    [
+        ({"engine": "mlip"}, None),
+        ({"engine": "mlip", "mlff": {"model_name": "small"}}, "mlff"),
+    ],
+    ids=["bare", "beside-mlff"],
+)
+def test_a_bare_mlip_engine_is_the_direct_engine(step: dict[str, object], dropped: str | None):
+    """Without an ``mlip:`` block the name is v2's own: it passes through, and an ``mlff:``
+    block beside it — which v1.3.1 never read there — is dropped, reported."""
+    from chemrefine.config_legacy import normalize as _normalize_legacy
+
+    seen, sink = _collect()
+    out = _normalize_legacy({"steps": [{"step": 1, **step}]}, report=sink)["steps"][0]
+    assert out == {"step": 1, "engine": "mlip"}
+    assert [loc for loc, _ in seen] == ([("steps", 0, dropped)] if dropped else [])
+
+
+@pytest.mark.parametrize(
+    ("task_name", "model_name", "moved"),
+    [
+        ("mace_off", "../step3/checkpoints_dir/goat_model_run-123_stagetwo.model", True),
+        ("mace_mp", "/models/fine.model", True),
+        ("mace_off", "medium", False),
+        ("mace_off", "https://example.org/fine.model", False),
+        ("omol", "esen/conserving", False),
+        ("mace_off", "~/models/fine.model", True),
+    ],
+    ids=["relative", "absolute", "release", "url", "not-a-mace-loader", "home"],
+)
+def test_a_v1_checkpoint_named_as_model_name_moves_to_model_path(
+    task_name: str, model_name: str, moved: bool
+):
+    """Under the families whose loader read a file, a ``/`` that is not a URL is a
+    checkpoint, and it is ``model_path``'s to name now; anywhere else the text stays."""
+    from chemrefine.config_legacy import normalize as _normalize_legacy
+
+    seen, sink = _collect()
+    block = {"task_name": task_name, "model_name": model_name, "device": "cpu"}
+    out = _normalize_legacy({"steps": [{"step": 1, "engine": "MLFF", "mlff": block}]}, report=sink)[
+        "steps"
+    ][0]
+    key = "model_path" if moved else "model_name"
+    assert out["options"] == {"task_name": task_name, key: model_name, "device": "cpu"}
+    if moved:
+        row = dict(seen)[("steps", 0, "options", "model_path")]
+        assert "config file's directory" in row and "scratch directory" in row
+
+
+def test_a_v1_checkpoint_under_home_is_expanded_as_the_jobs_shell_did(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """v1.3.1 put the name on its server's command line unquoted, so bash expanded ``~``.
+
+    The v1 layer only moves the name to ``model_path``; the config reads its ``~`` the way
+    it reads every path it names.
+    """
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    block = {"task_name": "mace_off", "model_name": "~/models/fine.model"}
+    data = {"steps": [{"step": 1, "engine": "MLFF", "operation": "opt_sp", "mlff": block}]}
+    (step,) = load_config(_write_yaml(tmp_path, data)).steps
+    assert step.options["model_path"] == str(home / "models" / "fine.model")
+
+
+def test_a_leading_tilde_is_home_in_every_path_a_config_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """``~/…`` is the user's home, as a shell reads it, in every key that names a path.
+
+    Anchored against the config file's directory instead, ``output_dir: ~/runs`` wrote a
+    run under ``<config dir>/~/runs``, and a ``~`` in ``executables`` reached the job
+    script inside double quotes, where bash does not expand it.
+    """
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    project = tmp_path / "project"
+    project.mkdir()
+    step = {
+        "step": 1,
+        "engine": "fake",
+        "operation": "opt_sp",
+        "template": "~/shared/opt.inp",
+        "slurm_template": "~/headers/gpu.header",
+        "options": {"model_path": "~/models/x.model"},
+    }
+    data = {
+        "template_dir": "~/templates",
+        "output_dir": "~/runs",
+        "scratch_dir": "~/scratch",
+        "input": "~/seeds/x.xyz",
+        "slurm_template": "~/headers/cpu.header",
+        "executables": {"orca": "~/orca/orca", "qchem": "qchem"},
+        "steps": [step],
+    }
+    config = load_config(_write_yaml(project, data))
+    assert config.template_dir == home / "templates"
+    assert config.output_dir == home / "runs"
+    assert config.scratch_dir == home / "scratch"
+    assert config.input == home / "seeds" / "x.xyz"
+    assert config.slurm_template == str(home / "headers" / "cpu.header")
+    assert config.executables == {"orca": str(home / "orca" / "orca"), "qchem": "qchem"}
+    (read,) = config.steps
+    assert read.template == str(home / "shared" / "opt.inp")
+    assert read.slurm_template == str(home / "headers" / "gpu.header")
+    assert read.options["model_path"] == str(home / "models" / "x.model")
+
+
+def test_a_tilde_after_a_dot_names_a_folder_called_tilde(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """``./~/runs`` is a directory named ``~`` beside the config, as a shell reads it.
+
+    Decided on the text as typed: read after it became a ``Path``, whose normalisation drops
+    the ``./``, it would be the user's home.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    step = {"step": 1, "engine": "fake", "operation": "opt_sp"}
+    step["options"] = {"model_path": "./~/m.model"}
+    config = load_config(
+        _write_yaml(tmp_path, _minimal_config(output_dir="./~/runs", steps=[step]))
+    )
+    assert config.output_dir == tmp_path / "~" / "runs"
+    assert config.steps[0].options["model_path"] == str(tmp_path / "~" / "m.model")
+
+
+def test_a_leading_tilde_is_read_without_a_base_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A home needs no base: ``validate`` reads ``~`` with no ``base_dir`` given too."""
+    from chemrefine.validate import validate_config_text
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    report = validate_config_text(yaml.safe_dump(_minimal_config(input="~/seeds/x.xyz")))
+    assert report.config is not None
+    assert report.config.input == home / "seeds" / "x.xyz"
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "loc"),
+    [
+        ("output_dir", "~nosuchuser1234/runs", ("output_dir",)),
+        ("input", "~a\x00b/x.xyz", ("input",)),
+        ("executables", {"orca": "~nosuchuser1234/orca"}, ("executables", "orca")),
+        (
+            "steps",
+            [{"step": 1, "engine": "fake", "options": {"model_path": "~nosuchuser1234/m"}}],
+            ("steps", 0, "options"),
+        ),
+    ],
+    ids=["unknown-account", "unreadable-name", "executable", "model-path"],
+)
+def test_a_tilde_naming_no_home_is_refused_at_its_key(
+    tmp_path: Path, key: str, value: object, loc: tuple[str, ...]
+):
+    """A ``~name`` the host knows no home for is refused where it is written, never raised.
+
+    A ``ConfigError`` from the loader that names the file and the key, and a row at that
+    key in ``validate`` — with or without a base directory — rather than a ``RuntimeError``
+    or ``ValueError`` escaping a function documented never to raise.
+    """
+    from chemrefine.validate import validate_config_text
+
+    data = _minimal_config(**{key: value})
+    with pytest.raises(ConfigError, match="invalid config") as refused:
+        load_config(_write_yaml(tmp_path, data))
+    assert loc[0] in str(refused.value) and "cannot resolve" in str(refused.value)
+    for base_dir in (tmp_path, None):
+        report = validate_config_text(yaml.safe_dump(data), base_dir=base_dir)
+        assert [issue.loc for issue in report.issues] == [loc]
+        assert "cannot resolve" in report.issues[0].message
+
+
+def test_a_v1_checkpoint_under_an_unknown_home_is_a_report_row_not_a_raise():
+    """The v1 move hands its ``model_name`` to the same reading, so ``validate`` stays total."""
+    from chemrefine.validate import validate_config_text
+
+    block = {"task_name": "mace_off", "model_name": "~nosuchuser1234/fine.model"}
+    data = {"steps": [{"step": 1, "engine": "MLFF", "operation": "opt_sp", "mlff": block}]}
+    report = validate_config_text(yaml.safe_dump(data))
+    assert [issue.loc for issue in report.issues] == [("steps", 0, "options")]
+    message = report.issues[0].message
+    assert "option 'model_path'" in message and "'~nosuchuser1234/fine.model'" in message
+
+
+@pytest.mark.parametrize(
+    ("block", "options"),
+    [
+        (
+            {"model_name": "sevennet", "task_name": "7net-0"},
+            {"task_name": "sevenn", "model_name": "7net-0", "device": "cuda"},
+        ),
+        (
+            {"model_name": "sevennet"},
+            {"model_name": "sevennet", "task_name": "mace_off", "device": "cuda"},
+        ),
+        (
+            {"model_name": "sevenn", "task_name": "chgnet"},
+            {"model_name": "sevenn", "task_name": "chgnet", "device": "cuda"},
+        ),
+    ],
+    ids=["sevenn-release", "no-task", "an-earlier-prefix-wins"],
+)
+def test_v1s_sevennet_spelling_translates_where_v1_chose_sevennet(
+    block: dict[str, str], options: dict[str, str]
+):
+    """v1.3.1 reached SevenNet only past its task prefixes, with the release in ``task_name``.
+
+    With no ``task_name`` v1.3.1 ran ``mace_off`` with that name (and failed), and a task
+    an earlier prefix matches — ``chgnet`` here — ran that library: neither is rewritten.
+    """
+    from chemrefine.config_legacy import normalize as _normalize_legacy
+
+    out = _normalize_legacy(
+        {"steps": [{"step": 1, "engine": "MLFF", "mlff": block}]}, report=_silent
+    )["steps"][0]
+    assert out["options"] == options
+
+
+def test_v1s_readme_step_keys_are_honoured_on_a_server_step():
+    """The README's SOLVATOR step named its model on the step; v1.3.1 ran MACE-OFF medium.
+
+    v2 runs the model the user named — as it does CHGNet's ignored ``model_name`` — and
+    each row says what v1.3.1 ran instead."""
+    from chemrefine.config_legacy import normalize as _normalize_legacy
+
+    seen, sink = _collect()
+    step = {
+        "step": 3,
+        "operation": "SOLVATOR",
+        "engine": "MLFF",
+        "model_name": "uma-s-1",
+        "task_name": "omol",
+    }
+    out = _normalize_legacy({"steps": [step]}, report=sink)["steps"][0]
+    assert out["options"] == {"model_name": "uma-s-1", "task_name": "omol", "device": "cuda"}
+    assert "model_name" not in out and "task_name" not in out
+    assert "ran its default" in dict(seen)[("steps", 0, "model_name")]
+
+
+def test_the_block_outranks_a_step_level_key_v1_never_read():
+    """Where both name a key, the block's value is the one v1.3.1 ran — said by name."""
+    from chemrefine.config_legacy import normalize as _normalize_legacy
+
+    seen, sink = _collect()
+    step = {"step": 1, "engine": "MLFF", "mlff": {"task_name": "mace_mp"}, "task_name": "omol"}
+    out = _normalize_legacy({"steps": [step]}, report=sink)["steps"][0]
+    assert out["options"]["task_name"] == "mace_mp"
+    assert (
+        "`steps[0].mlff.task_name: mace_mp` outranks `omol`"
+        in dict(seen)[("steps", 0, "task_name")]
+    )
+
+
+def test_a_step_level_model_name_off_a_server_step_is_left_to_the_schema():
+    """v1.3.1's docs placed these keys on an MLFF step only; elsewhere the layer leaves them,
+    and the schema refuses an input it does not have — as it would a v2 typo."""
+    from chemrefine.config_legacy import normalize as _normalize_legacy
+
+    step = {"step": 1, "engine": "orca", "model_name": "medium"}
+    assert _normalize_legacy({"steps": [step]}, report=_silent) == {"steps": [step]}
+    with pytest.raises(ValidationError, match=r"steps\.0\.model_name"):
+        Config.model_validate({"template_dir": "./t", "steps": [step]})
+
+
+def test_a_v1_block_moves_only_the_keys_v1_read():
+    """A key v1.3.1 never read from the block is dropped, so it cannot collide with one
+    it did — ``task`` beside a written-out ``task_name`` would be two spellings of one
+    option."""
+    from chemrefine.config_legacy import normalize as _normalize_legacy
+
+    seen, sink = _collect()
+    out = _normalize_legacy(
+        {"steps": [{"step": 1, "engine": "MLFF", "mlff": {"task": "omol", "model_name": "small"}}]},
+        report=sink,
+    )["steps"][0]
+    assert out["options"] == {"model_name": "small", "task_name": "mace_off", "device": "cuda"}
+    assert "configured nothing in v1.3.1" in dict(seen)[("steps", 0, "mlff", "task")]
+
+
+def test_a_v1_trainer_block_moves_onto_a_current_trainer_name_in_any_case():
+    """The block owner is compared as the config folds the engine, not as written."""
+    from chemrefine.config_legacy import normalize as _normalize_legacy
+
+    step = {"step": 1, "engine": "MLIP-TRAIN", "operation": "mlip_train", "trainer": {"seed": 1}}
+    out = _normalize_legacy({"steps": [step]}, report=_silent)["steps"][0]
+    assert out["options"]["seed"] == 1
+    assert out["options"]["task_name"] == "mace_off"
+
+
+def test_a_step_written_in_v2s_terms_keeps_v2s_defaults():
+    """Only a step spelled for v1.3.1's server gets v1.3.1's defaults written out."""
+    from chemrefine.config_legacy import normalize as _normalize_legacy
+
+    seen, sink = _collect()
+    step = {"step": 1, "engine": "mlip-extopt", "options": {"task_name": "omol"}}
+    assert _normalize_legacy({"steps": [step]}, report=sink) == {"steps": [step]}
+    assert seen == []
+
+
+def test_normalize_changes_nothing_it_is_handed():
+    """The validator normalizes one raw mapping twice, so the first pass must not edit it."""
+    import copy
+
+    from chemrefine.config_legacy import normalize as _normalize_legacy
+
+    raw = {
+        "orca_executable": "/orca",
+        "steps": [
+            {"step": 1, "engine": "MLFF", "mlff": {"model_name": "small", "bind": "x:1"}},
+            {"step": 2, "engine": "DFT", "mlff": {"task_name": "omol"}},
+            {"step": 3, "operation": "MLFF_TRAIN", "trainer": {"seed": 3}},
+            {"step": 4, "engine": "mlff", "options": {"device": "cpu"}},
+        ],
+    }
+    before = copy.deepcopy(raw)
+    _normalize_legacy(raw, report=_silent)
+    assert raw == before
+
+
+@pytest.mark.parametrize(
+    ("step", "options", "dropped"),
+    [
+        (
+            {"operation": "MLFF_TRAIN"},
+            {
+                "task_name": "mace_off",
+                "device": "cuda",
+                "test_fraction": 0.1,
+                "valid_fraction": 0,
+            },
+            None,
+        ),
+        (
+            {
+                "operation": "MLFF_TRAIN",
+                "trainer": {"valid_fraction": 0.2, "seed": 7, "device": "cpu"},
+            },
+            {
+                "test_fraction": 0.2,
+                "seed": 7,
+                "device": "cpu",
+                "task_name": "mace_off",
+                "valid_fraction": 0,
+            },
+            None,
+        ),
+        (
+            {"operation": "MLFF_TRAIN", "trainer": {"model_name": "medium"}},
+            {
+                "task_name": "mace_off",
+                "device": "cuda",
+                "test_fraction": 0.1,
+                "valid_fraction": 0,
+            },
+            "model_name",
+        ),
+        (
+            # Spelled on v1.3.1's MLFF engine, it is a training step all the same: the
+            # gradient server's blocks are the ones its engine choice concerns, not `trainer`.
+            {"engine": "MLFF", "operation": "MLFF_TRAIN", "trainer": {"valid_fraction": 0.2}},
+            {
+                "test_fraction": 0.2,
+                "task_name": "mace_off",
+                "device": "cuda",
+                "valid_fraction": 0,
+            },
+            None,
+        ),
+    ],
+    ids=["no-trainer-block", "trainer-keys", "a-key-v1-never-read", "on-the-mlff-engine"],
+)
+def test_a_v1_training_step_keeps_the_split_v1_made(
+    step: dict[str, object], options: dict[str, object], dropped: str | None
+):
+    """v1.3.1 trained MACE, split off a *test* set and nothing else; each is written out.
+
+    ``trainer.valid_fraction`` was the test split, so it is ``test_fraction``; the
+    validation set stays the template's own, so ``valid_fraction`` is ``0``. A trainer key
+    v1.3.1 never read — the ``model_name`` its Examples config carried — is dropped, since
+    honouring it would turn a from-scratch fit into a fine-tune.
+    """
+    from chemrefine.config_legacy import normalize as _normalize_legacy
+
+    seen, sink = _collect()
+    out = _normalize_legacy({"steps": [{"step": 2, **step}]}, report=sink)["steps"][0]
+    assert out["engine"] == "mlip-train"
+    assert out["options"] == options
+    if dropped is not None:
+        assert "configured nothing" in dict(seen)[("steps", 0, "trainer", dropped)]
+
+
+def test_a_training_step_written_in_v2s_terms_keeps_v2s_split():
+    """Only a v1 spelling gets v1.3.1's training defaults written out."""
+    from chemrefine.config_legacy import normalize as _normalize_legacy
+
+    seen, sink = _collect()
+    step = {
+        "step": 2,
+        "engine": "mlip-train",
+        "operation": "mlip_train",
+        "options": {"valid_fraction": 0.2},
+    }
+    assert _normalize_legacy({"steps": [step]}, report=sink) == {"steps": [step]}
+    assert seen == []
 
 
 def test_legacy_train_operation_selects_trainer():
@@ -985,22 +1566,33 @@ def test_a_quoted_legacy_energy_still_carries_its_hartree_meaning():
     assert out["steps"][1]["sample"]["window_kcalmol"] == "abc"
 
 
-def test_scalar_options_are_a_field_error_not_a_traceback():
-    """``options: 3`` must land as a pydantic row, from both loaders.
+@pytest.mark.parametrize(
+    ("step", "match"),
+    [
+        ({"step": 1, "engine": "orca", "operation": "sp", "options": 3}, "valid dictionary"),
+        (
+            {"step": 1, "engine": "MLFF", "mlff": {"task_name": "omol"}, "options": 3},
+            r"steps\[0\]\.options must be a mapping",
+        ),
+    ],
+    ids=["read-by-the-schema", "read-by-the-v1-layer"],
+)
+def test_scalar_options_are_a_field_error_not_a_traceback(step: dict[str, object], match: str):
+    """``options: 3`` lands as a pydantic row, from both loaders, whichever reads it first.
 
-    ``dict(3)`` raised a raw ``TypeError`` out of the legacy normalizer — a traceback
-    past ``load_config``'s exit-code contract, and a 500 out of
-    ``validate_config_text``, whose documented contract is "never raises". A
-    ``ValueError`` is what pydantic wraps.
+    The schema refuses it on a current step, and the v1 layer refuses it by name where it
+    merges a moved block into ``options``. Either way it is a row: a raw ``TypeError`` would
+    be a traceback past ``load_config``'s exit-code contract, and a 500 out of
+    ``validate_config_text``, whose documented contract is "never raises". A ``ValueError``
+    is what pydantic wraps.
     """
     from chemrefine.validate import validate_config_text
 
-    step = {"step": 1, "engine": "orca", "operation": "sp", "options": 3}
-    with pytest.raises(ValidationError, match="must be a mapping"):
+    with pytest.raises(ValidationError, match=match):
         Config(template_dir="./t", steps=[step])
-    report = validate_config_text("steps:\n  - step: 1\n    engine: orca\n    options: 3\n")
+    report = validate_config_text(yaml.safe_dump({"steps": [step]}))
     assert not report.ok
-    assert any("must be a mapping" in issue.message for issue in report.issues)
+    assert any(re.search(match, issue.message) for issue in report.issues)
 
 
 @pytest.mark.parametrize(
@@ -1057,27 +1649,62 @@ def test_every_legacy_rewrite_announces_itself():
             "steps": [
                 {"step": 1, "engine": "mlff", "operation": "sp"},
                 {"step": 2, "operation": "MLFF_TRAIN"},
-                {"step": 3, "engine": "orca", "mlff": {"model_name": "m", "bind": "x:1"}},
+                {"step": 3, "engine": "MLFF", "mlff": {"model_name": "m", "bind": "x:1"}},
+                {"step": 4, "engine": "DFT"},
             ]
         },
         report=lambda loc, message: rows.append((loc, message)),
     )
     by_loc = dict(rows)
-    assert "use `mlip`" in by_loc[("steps", 0, "engine")]
+    assert "use `mlip-extopt`" in by_loc[("steps", 0, "engine")]
+    assert "use `orca`" in by_loc[("steps", 3, "engine")]
     assert "mlip-train" in by_loc[("steps", 1, "operation")]
     assert "dropped" in by_loc[("steps", 2, "mlff", "bind")]
 
 
-def test_the_current_trainer_spelling_passes_without_a_warning():
-    """``engine: mlip-train`` + ``operation: mlip_train`` is v2's own vocabulary."""
+def test_the_current_spellings_pass_without_a_warning():
+    """``mlip-train`` + ``mlip_train`` is v2's own vocabulary, and an engine or operation in
+    any case is the config's own spelling rule, not a v1 one: none of them is a rewrite to
+    report, and the v1 layer leaves a current name's case to the model."""
     from chemrefine.config_legacy import normalize as _normalize_legacy
 
     rows: list[str] = []
-    _normalize_legacy(
-        {"steps": [{"step": 1, "engine": "mlip-train", "operation": "mlip_train"}]},
+    out = _normalize_legacy(
+        {
+            "steps": [
+                {"step": 1, "engine": "mlip-train", "operation": "mlip_train"},
+                {"step": 2, "engine": "mlip-train", "operation": "MLIP_TRAIN"},
+                {"step": 3, "engine": "orca", "operation": "OPT+SP"},
+                {"step": 4, "engine": "orca", "operation": "goat"},
+                {"step": 5, "engine": "ORCA", "operation": "goat"},
+                {"step": 6, "engine": "MLIP-TRAIN", "operation": "mlip_train"},
+            ]
+        },
         report=lambda loc, message: rows.append(message),
     )
     assert rows == []
+    assert [s["engine"] for s in out["steps"][4:]] == ["ORCA", "MLIP-TRAIN"]
+
+
+def test_an_engine_is_one_engine_in_any_case():
+    """Folded once, as the step is read: any case; a separator is part of the name."""
+    for spelling in ("ORCA", "Orca", "orca"):
+        assert StepConfig(step=1, engine=spelling).engine == "orca"
+    assert StepConfig(step=1, engine="MLIP-ExtOpt").engine == "mlip-extopt"
+    assert StepConfig(step=1, engine="mlip_extopt").engine == "mlip_extopt"
+    config = Config.model_validate({"steps": [{"step": 1, "engine": "PySCF"}]})
+    assert config.steps[0].engine == "pyscf"
+    with pytest.raises(ValidationError, match="valid string"):
+        StepConfig(step=1, engine=3)
+
+
+def test_an_operation_is_one_operation_in_any_spelling():
+    """Folded once, as the step is read: any case, and ``+`` for ``_``; ``-`` is not folded."""
+    for spelling in ("OPT+SP", "opt+sp", "Opt_SP", "opt_sp"):
+        assert StepConfig(step=1, engine="orca", operation=spelling).operation == "opt_sp"
+    assert StepConfig(step=1, engine="orca", operation="opt-sp").operation == "opt-sp"
+    assert StepConfig(step=1, engine="mlip", operation="Relax").operation == "relax"
+    assert StepConfig(step=1, engine="orca").operation is None
 
 
 def test_a_step_name_with_a_leading_hyphen_is_refused():
@@ -1098,7 +1725,7 @@ def test_legacy_normal_mode_sampling_renamed():
         template_dir="./t",
         steps=[{"step": 1, "engine": "orca", "operation": "freq", "normal_mode_sampling": True}],
     )
-    # bare nms maps to target: ts (main's default calc_type was rm_imag).
+    # v1.3.1 ran `rm_imag` when `calc_type` named none, which is `target: ts`.
     assert cfg.steps[0].nms is True
     assert cfg.steps[0].options == {"target": "ts"}
 
@@ -1129,7 +1756,7 @@ def test_legacy_nms_rm_imag_maps_to_ts_and_displacement():
     assert (opts.target, opts.displacement_value) == ("ts", 1.5)
 
 
-def test_legacy_nms_random_passes_params_through():
+def test_legacy_nms_random_reads_its_displacement_count():
     cfg = Config(
         template_dir="./t",
         steps=[
@@ -1153,44 +1780,415 @@ def test_legacy_calculation_type_raises_clear_error():
         Config(template_dir="./t", steps=[{"step": 1, "calculation_type": "DFT"}])
 
 
-def test_legacy_initial_xyz_does_not_override_existing_input():
-    """When both spellings are present, the new ``input`` wins; the legacy key is dropped."""
-    cfg = Config(
-        template_dir="./t",
-        input="./new.xyz",
-        initial_xyz="./old.xyz",  # type: ignore[call-arg]
-        steps=[{"step": 1, "engine": "orca", "operation": "opt_sp"}],
-    )
-    assert cfg.input == Path("new.xyz")
+def test_legacy_initial_xyz_beside_input_is_one_setting_or_refused():
+    """Both spellings set: the same value is one setting, any other is refused by name.
+
+    Neither version ran both — v1.3.1 never read ``input``, 2.0 never reads ``initial_xyz``
+    — so either precedence would be a guess about which file the run was meant to start from.
+    Compared as written, because what a path names is the loader's to read: ``~/seed.xyz``
+    is the home's, ``./~/seed.xyz`` a folder called ``~``.
+    """
+    from chemrefine.config_legacy import normalize as _normalize_legacy
+
+    step = {"step": 1, "engine": "orca", "operation": "opt_sp"}
+    seen, sink = _collect()
+    raw = {"input": "seed.xyz", "initial_xyz": "seed.xyz", "steps": [step]}
+    assert _normalize_legacy(raw, report=sink)["input"] == "seed.xyz"
+    assert [loc for loc, _ in seen] == [("initial_xyz",)]
+    with pytest.raises(ValidationError, match="`initial_xyz` and `input` are two spellings"):
+        Config(
+            template_dir="./t",
+            input="./~/seed.xyz",
+            initial_xyz="~/seed.xyz",  # type: ignore[call-arg]
+            steps=[step],
+        )
 
 
-def test_legacy_sample_type_does_not_override_existing_sample():
-    """When both spellings are present, the new ``sample`` wins; ``sample_type`` is dropped."""
-    cfg = Config(
-        template_dir="./t",
-        steps=[
+def test_legacy_sample_type_beside_sample_is_refused():
+    """Two sampling blocks for one step are two answers to one question: keep one."""
+    with pytest.raises(
+        ValidationError, match=r"`steps\[0\]\.sample_type` and `steps\[0\]\.sample`"
+    ):
+        Config(
+            template_dir="./t",
+            steps=[
+                {
+                    "step": 1,
+                    "engine": "orca",
+                    "operation": "opt_sp",
+                    "sample": {"method": "integer", "count": 3},
+                    "sample_type": {"method": "boltzmann", "parameters": {"weight": 99}},
+                }
+            ],
+        )
+
+
+_NMS = {"step": 1, "engine": "orca", "normal_mode_sampling": True}
+
+
+@pytest.mark.parametrize(
+    ("raw", "spellings"),
+    [
+        (
+            # A command on PATH and a file beside the job: two programs, compared as written.
+            {"orca_executable": "orca", "executables": {"orca": "./orca"}, "steps": []},
+            "`orca_executable` and `executables.orca` are two spellings of one setting with "
+            "different values ('orca' and './orca'); keep one",
+        ),
+        (
             {
-                "step": 1,
-                "engine": "orca",
-                "operation": "opt_sp",
-                "sample": {"method": "integer", "count": 3},
-                "sample_type": {"method": "boltzmann", "parameters": {"weight": 99}},
-            }
-        ],
-    )
-    # The direct `sample` block (legacy `integer` -> `min`) wins; sample_type dropped.
-    assert isinstance(cfg.steps[0].sample, MinSample)
-    assert cfg.steps[0].sample.count == 3
+                "steps": [
+                    {
+                        "step": 1,
+                        "engine": "MLFF",
+                        "mlff": {"model_name": "/m/a.model"},
+                        "options": {"model_path": "/m/b.model"},
+                    }
+                ]
+            },
+            "`steps[0].mlff.model_name` and `steps[0].options.model_path`",
+        ),
+        (
+            {
+                "steps": [
+                    {
+                        "step": 1,
+                        "engine": "MLFF",
+                        "model_name": "/m/a.model",
+                        "options": {"model_path": "/m/b.model"},
+                    }
+                ]
+            },
+            "`steps[0].model_name` and `steps[0].options.model_path`",
+        ),
+        (
+            {
+                "steps": [
+                    {
+                        "step": 1,
+                        "engine": "MLFF",
+                        "mlff": {"task_name": "mace_off"},
+                        "options": {"task_name": "mace_mp"},
+                    }
+                ]
+            },
+            "`steps[0].mlff.task_name` and `steps[0].options.task_name`",
+        ),
+        (
+            {
+                "steps": [
+                    {
+                        "step": 1,
+                        "engine": "mlip-train",
+                        "trainer": {"valid_fraction": 0.2},
+                        "options": {"test_fraction": 0.1},
+                    }
+                ]
+            },
+            "`steps[0].trainer.valid_fraction` and `steps[0].options.test_fraction`",
+        ),
+        (
+            {
+                "steps": [
+                    {
+                        **_NMS,
+                        "normal_mode_sampling_parameters": {"calc_type": "random"},
+                        "options": {"target": "ts"},
+                    }
+                ]
+            },
+            "`steps[0].normal_mode_sampling_parameters.calc_type` and `steps[0].options.target`",
+        ),
+        (
+            {
+                "steps": [
+                    {
+                        **_NMS,
+                        "normal_mode_sampling_parameters": {"displacement_vector": 0.5},
+                        "options": {"displacement_value": 1.0},
+                    }
+                ]
+            },
+            "`steps[0].normal_mode_sampling_parameters.displacement_vector` and "
+            "`steps[0].options.displacement_value`",
+        ),
+        (
+            {
+                "steps": [
+                    {
+                        **_NMS,
+                        "normal_mode_sampling_parameters": {"num_random_displacements": 3},
+                        "options": {"num_random_displacements": 5},
+                    }
+                ]
+            },
+            "`steps[0].normal_mode_sampling_parameters.num_random_displacements` and "
+            "`steps[0].options.num_random_displacements`",
+        ),
+        (
+            {
+                "steps": [
+                    {"step": 1, "sample": {"method": "min", "energy": 0.005, "window_kcalmol": 3}}
+                ]
+            },
+            "`steps[0].sample.window_kcalmol` and `steps[0].sample.energy`",
+        ),
+        (
+            {
+                "steps": [
+                    {"step": 1, "sample": {"method": "min", "window_kcalmol": 3, "energy": 0.005}}
+                ]
+            },
+            "`steps[0].sample.energy` and `steps[0].sample.window_kcalmol`",
+        ),
+        (
+            {"steps": [{**_NMS, "nms": False}]},
+            "`steps[0].normal_mode_sampling` and `steps[0].nms`",
+        ),
+        (
+            {
+                "steps": [
+                    {
+                        "step": 1,
+                        "engine": "MLFF",
+                        "task_name": "omol",
+                        "options": {"task_name": "mace_mp"},
+                    }
+                ]
+            },
+            "`steps[0].task_name` and `steps[0].options.task_name`",
+        ),
+    ],
+    ids=[
+        "executable",
+        "checkpoint",
+        "step-level-checkpoint",
+        "server-block",
+        "trainer-block",
+        "nms-target",
+        "nms-displacement",
+        "nms-knob",
+        "energy-then-window",
+        "window-then-energy",
+        "nms-switch",
+        "step-level-key",
+    ],
+)
+def test_two_spellings_of_one_setting_with_different_values_are_refused(
+    raw: dict[str, object], spellings: str
+):
+    """One rule wherever a legacy key meets its current spelling, in either key order."""
+    from chemrefine.config_legacy import normalize as _normalize_legacy
+
+    with pytest.raises(ValueError, match=re.escape(spellings)):
+        _normalize_legacy(raw, report=_silent)
 
 
-def test_legacy_nms_false_with_no_parameters_normalizes_to_nothing():
-    """``normal_mode_sampling: false`` is consumed without setting nms or options."""
-    cfg = Config(
-        template_dir="./t",
-        steps=[{"step": 1, "engine": "orca", "operation": "freq", "normal_mode_sampling": False}],
+def test_two_spellings_of_one_setting_with_one_value_are_one_setting():
+    """The same value written twice is kept, and the legacy spelling still reports itself."""
+    from chemrefine.config_legacy import normalize as _normalize_legacy
+
+    seen, sink = _collect()
+    raw = {"orca_executable": "/opt/orca", "executables": {"orca": "/opt/orca"}, "steps": []}
+    assert _normalize_legacy(raw, report=sink)["executables"] == {"orca": "/opt/orca"}
+    assert [loc for loc, _ in seen] == [("orca_executable",)]
+
+    seen.clear()
+    step = {
+        "step": 1,
+        "engine": "MLFF",
+        "mlff": {"model_name": "/m/a.model"},
+        "options": {"model_path": "/m/a.model"},
+    }
+    (out,) = _normalize_legacy({"steps": [step]}, report=sink)["steps"]
+    assert out["options"] == {"model_path": "/m/a.model", "task_name": "mace_off", "device": "cuda"}
+    assert ("steps", 0, "options", "model_path") in [loc for loc, _ in seen]
+
+
+def test_a_unit_without_energy_is_dropped_from_a_v1_block_and_refused_in_a_current_one():
+    """``unit`` meant something only to v1.3.1's ``energy_window``, which converts by it.
+
+    Under any other v1.3.1 method it configured nothing and is dropped, reported. In a
+    current ``sample`` block it reaches the model, which refuses it: carried away silently,
+    a hand-migrated ``window_kcalmol: 0.005, unit: hartree`` filtered with a window 627x
+    narrower than the one its author meant.
+    """
+    from chemrefine.config_legacy import normalize as _normalize_legacy
+    from chemrefine.validate import validate_config_text
+
+    seen, sink = _collect()
+    v1 = {"method": "integer", "parameters": {"num_structures": 3, "unit": "hartree"}}
+    (step,) = _normalize_legacy({"steps": [{"step": 1, "sample_type": v1}]}, report=sink)["steps"]
+    assert step["sample"] == {"method": "min", "count": 3}
+    assert ("steps", 0, "sample_type", "parameters", "unit") in [loc for loc, _ in seen]
+
+    current = {"method": "min", "window_kcalmol": 0.005, "unit": "hartree"}
+    report = validate_config_text(
+        yaml.safe_dump(
+            _minimal_config(steps=[{**_minimal_config()["steps"][0], "sample": current}])
+        )
     )
-    assert cfg.steps[0].nms is False
-    assert cfg.steps[0].options == {}
+    assert not report.ok
+    assert any(issue.loc[-1] == "unit" for issue in report.issues)
+
+
+def _v1_sample(block: dict[str, object]) -> tuple[dict[str, object], dict[object, str]]:
+    """The ``sample`` a v1.3.1 ``sample_type`` block becomes, and its rows by location."""
+    from chemrefine.config_legacy import normalize as _normalize_legacy
+
+    seen, sink = _collect()
+    (step,) = _normalize_legacy({"steps": [{"step": 1, "sample_type": block}]}, report=sink)[
+        "steps"
+    ]
+    return step["sample"], dict(seen)
+
+
+def test_v1_sampling_defaults_are_written_out_where_v2_has_none():
+    """What v1.3.1 ran in a key's absence: 0.5 in the block's unit, every structure, or one.
+
+    Each is reported once, at the key v1.3.1 read, as written out in the spelling it becomes
+    — never as a deprecated key the file does not hold.
+    """
+    at = ("steps", 0, "sample_type", "parameters")
+    window, rows = _v1_sample({"method": "energy_window"})
+    assert window == {"method": "min", "window_kcalmol": pytest.approx(313.754737, abs=1e-4)}
+    assert rows[(*at, "energy")].endswith("; written out as `window_kcalmol: 313.755`")
+    kcal, rows = _v1_sample({"method": "energy_window", "parameters": {"unit": "kcal/mol"}})
+    assert kcal == {"method": "min", "window_kcalmol": 0.5}
+    assert "read by the `energy` conversion and nowhere else" in rows[(*at, "unit")]
+    every, rows = _v1_sample({"method": "integer"})
+    assert every == {"method": "min", "count": 0}  # count: 0 keeps every structure
+    assert rows[(*at, "num_structures")].endswith("; written out as `count: 0`")
+    one, _ = _v1_sample({"method": "high_energy"})
+    assert one == {"method": "max", "count": 1}
+    three, rows = _v1_sample({"method": "high_energy", "parameters": {"num_structures": 3}})
+    assert three == {"method": "max", "count": 3}  # read, not written out
+    assert "written out" not in rows[(*at, "num_structures")]
+
+
+def test_v1_boltzmann_temperature_is_temperature_k():
+    """v1.3.1 read its Boltzmann temperature as ``temperature``, in kelvin as v2 does."""
+    sample, _ = _v1_sample({"method": "boltzmann", "parameters": {"temperature": 350}})
+    assert sample == {"method": "boltzmann", "temperature_k": 350}
+
+
+def test_a_key_a_v1_method_never_read_is_dropped_and_reported():
+    """``integer`` read ``num_structures`` alone: a ``weight`` there did nothing."""
+    block = {"method": "integer", "parameters": {"num_structures": 2, "weight": 99}}
+    sample, rows = _v1_sample(block)
+    assert sample == {"method": "min", "count": 2}
+    assert "configured nothing" in rows[("steps", 0, "sample_type", "parameters", "weight")]
+
+
+def test_a_method_v1_did_not_know_reaches_the_model_which_refuses_it():
+    """v1.3.1 raised on a method it did not know; the model refuses it by its tag.
+
+    A ``parameters.method`` is dropped, reported, under any method: the block's own
+    ``method`` is the one v1.3.1 ran, so it cannot stand in for it.
+    """
+    block = {"method": "lowest", "parameters": {"num_structures": 2, "method": "min"}}
+    sample, rows = _v1_sample(block)
+    assert sample == {"method": "lowest", "count": 2}
+    assert "configured nothing" in rows[("steps", 0, "sample_type", "parameters", "method")]
+    step = {"step": 1, "engine": "orca", "operation": "opt_sp", "sample_type": {"method": "lowest"}}
+    with pytest.raises(ValidationError, match="'lowest'"):
+        Config(template_dir="./t", steps=[step])
+
+
+def test_a_v1_sampling_block_beside_its_own_translation_is_one_setting():
+    """Compared in the current vocabulary: ``integer``/``num_structures`` is ``min``/``count``.
+
+    Both sides are, so a ``sample`` that still spells the method ``integer`` is the same
+    setting too.
+    """
+    from chemrefine.config_legacy import normalize as _normalize_legacy
+
+    seen, sink = _collect()
+    step = {
+        "step": 1,
+        "sample": {"method": "integer", "count": 3},
+        "sample_type": {"method": "integer", "parameters": {"num_structures": 3}},
+    }
+    (out,) = _normalize_legacy({"steps": [step]}, report=sink)["steps"]
+    assert out["sample"] == {"method": "min", "count": 3}
+    assert ("steps", 0, "sample_type") in [loc for loc, _ in seen]
+
+
+def test_a_v1_server_step_reads_only_the_block_its_engine_names():
+    """v1.3.1 read ``step.get(engine)``: on an MLFF step an ``mlip:`` block configured nothing."""
+    from chemrefine.config_legacy import normalize as _normalize_legacy
+
+    seen, sink = _collect()
+    step = {
+        "step": 1,
+        "engine": "MLFF",
+        "mlff": {"task_name": "mace_mp", "model_name": "small"},
+        "mlip": {"task_name": "omol"},
+    }
+    (out,) = _normalize_legacy({"steps": [step]}, report=sink)["steps"]
+    assert (out["options"]["task_name"], out["options"]["model_name"]) == ("mace_mp", "small")
+    assert "configures nothing on this step" in dict(seen)[("steps", 0, "mlip")]
+
+
+def test_v1_nms_parameters_are_read_as_v1_read_them():
+    """Only on a sampling step, only the keys v1.3.1 read, whichever switch spells it."""
+    from chemrefine.config_legacy import normalize as _normalize_legacy
+
+    at = ("steps", 0, "normal_mode_sampling_parameters")
+    params = {"calc_type": "random", "seed": 7}
+    seen, sink = _collect()
+    (on,) = _normalize_legacy(
+        {"steps": [{"step": 1, "nms": True, "normal_mode_sampling_parameters": params}]},
+        report=sink,
+    )["steps"]
+    assert on["options"] == {"target": "random"}  # `nms: true` reads them too
+    assert (*at, "seed") in [loc for loc, _ in seen]
+
+    seen.clear()
+    (off,) = _normalize_legacy(
+        {"steps": [{"step": 1, "normal_mode_sampling_parameters": params}]}, report=sink
+    )["steps"]
+    assert "options" not in off and not off.get("nms")
+    assert (*at, "calc_type") in [loc for loc, _ in seen]
+
+
+def test_a_sample_type_key_beside_its_parameters_yields_to_them():
+    """v1.3.1 read ``parameters``: the same key beside them is dropped, reported."""
+    from chemrefine.config_legacy import normalize as _normalize_legacy
+
+    seen, sink = _collect()
+    block = {"method": "integer", "parameters": {"num_structures": 3}, "num_structures": 5}
+    (step,) = _normalize_legacy({"steps": [{"step": 1, "sample_type": block}]}, report=sink)[
+        "steps"
+    ]
+    assert step["sample"]["count"] == 3
+    assert ("steps", 0, "sample_type", "num_structures") in [loc for loc, _ in seen]
+
+
+def test_v1_nms_default_target_is_written_out_and_reported_unless_the_step_names_one():
+    """v1.3.1 ran ``rm_imag`` when ``calc_type`` named none: ``target: ts``, said at its key."""
+    from chemrefine.config_legacy import normalize as _normalize_legacy
+
+    seen, sink = _collect()
+    (step,) = _normalize_legacy({"steps": [dict(_NMS)]}, report=sink)["steps"]
+    assert step["options"]["target"] == "ts"
+    assert ("steps", 0, "options", "target") in [loc for loc, _ in seen]
+
+    seen.clear()
+    named = {**_NMS, "options": {"target": "minimum"}}
+    (step,) = _normalize_legacy({"steps": [named]}, report=sink)["steps"]
+    assert step["options"]["target"] == "minimum"
+    assert ("steps", 0, "options", "target") not in [loc for loc, _ in seen]
+
+
+def test_legacy_nms_false_is_nms_false_and_sets_no_options():
+    """``normal_mode_sampling: false`` is ``nms: false``, and a step that does not sample
+    takes no sampling knobs."""
+    from chemrefine.config_legacy import normalize as _normalize_legacy
+
+    step = {"step": 1, "engine": "orca", "operation": "freq", "normal_mode_sampling": False}
+    (out,) = _normalize_legacy({"steps": [step]}, report=_silent)["steps"]
+    assert out == {"step": 1, "engine": "orca", "operation": "freq", "nms": False}
 
 
 def test_normalizer_passes_through_non_list_steps():
@@ -1306,8 +2304,8 @@ def test_every_legacy_rewrite_reports_where_it_happened():
     assert by_loc[("steps", 0, "mlff")].startswith("step-level `mlff:` block is deprecated")
     assert by_loc[("steps", 0, "normal_mode_sampling")].startswith("`normal_mode_sampling*`")
     assert by_loc[("steps", 0, "sample_type")].startswith("`sample_type` is deprecated")
-    assert "`min`" in by_loc[("steps", 0, "sample", "method")]
-    assert "`count`" in by_loc[("steps", 0, "sample", "num_structures")]
+    assert "`min`" in by_loc[("steps", 0, "sample_type", "method")]
+    assert "`count`" in by_loc[("steps", 0, "sample_type", "parameters", "num_structures")]
 
 
 def test_the_step_index_anchors_the_finding_to_its_own_step():
@@ -1315,8 +2313,32 @@ def test_the_step_index_anchors_the_finding_to_its_own_step():
     from chemrefine.config_legacy import normalize as _normalize_legacy
 
     seen, sink = _collect()
-    _normalize_legacy({"steps": [{"step": 1}, {"step": 2, "pyscf": {"xc": "pbe"}}]}, report=sink)
-    assert [loc for loc, _ in seen] == [("steps", 1, "pyscf")]
+    _normalize_legacy(
+        {"steps": [{"step": 1}, {"step": 2, "mlff": {"model_name": "small"}}]}, report=sink
+    )
+    assert [loc for loc, _ in seen] == [("steps", 1, "mlff")]
+
+
+def test_the_v1_layer_translates_only_what_v1_spelled():
+    """A spelling no release accepted is not the v1 layer's to translate.
+
+    ``mlff-extopt``, ``mlff-train`` and a ``pyscf:`` block were never v1.3.1 spellings, so
+    the layer reports nothing for them and leaves them as written: the engine names meet
+    the registry lookup like any unknown name, and the block is an input the schema
+    forbids.
+    """
+    from chemrefine.config_legacy import normalize as _normalize_legacy
+
+    steps = [
+        {"step": 1, "engine": "mlff-extopt", "operation": "opt_sp"},
+        {"step": 2, "engine": "mlff-train"},
+        {"step": 3, "engine": "pyscf", "pyscf": {"xc": "pbe"}},
+    ]
+    seen, sink = _collect()
+    assert _normalize_legacy({"steps": steps}, report=sink) == {"steps": steps}
+    assert seen == []
+    with pytest.raises(ValidationError, match=r"steps\.0\.pyscf"):
+        Config.model_validate({"template_dir": "./t", "steps": [steps[2]]})
 
 
 def test_a_current_config_announces_nothing():
@@ -1338,9 +2360,8 @@ def test_a_current_config_announces_nothing():
 def test_reporting_replaces_the_log_rather_than_doubling_it(caplog):
     """``report=`` redirects; it does not add a second voice.
 
-    The validator normalizes twice — once to collect, once inside
-    ``Config.model_validate`` — so a sink that also logged would say everything twice on a
-    path that used to say it once.
+    The validator normalizes the user's mapping twice — once to collect, once inside
+    ``Config.model_validate`` — so a sink that also logged would say everything twice.
     """
     import logging
 
@@ -1362,27 +2383,33 @@ def test_reporting_replaces_the_log_rather_than_doubling_it(caplog):
 
 
 def test_normalize_sample_helpers_pass_through_non_dict():
-    from chemrefine.config_legacy import _flatten_sample_type, _normalize_sample_block
+    from chemrefine.config_legacy import _normalize_sample_block, _translate_sample_type
 
-    assert _flatten_sample_type("nope") == "nope"
-    assert _normalize_sample_block("nope", (), _silent) == "nope"
+    assert _translate_sample_type("nope", ("steps", 0, "sample_type"), _silent) == "nope"
+    assert _normalize_sample_block("nope", ("steps", 0, "sample"), _silent) == "nope"
 
 
-def test_flatten_then_normalize_carries_through_extra_top_level_keys():
-    from chemrefine.config_legacy import _flatten_sample_type, _normalize_sample_block
+def test_a_key_beside_a_v1_sampling_blocks_parameters_configured_nothing():
+    """v1.3.1 read ``method`` and ``parameters``: anything beside them is dropped, reported.
 
-    flat = _flatten_sample_type(
-        {"method": "boltzmann", "parameters": {"weight": 95}, "by_parent": True}
-    )
-    out = _normalize_sample_block(flat, (), _silent)
-    assert out == {"method": "boltzmann", "percent_cumulative": 95, "by_parent": True}
+    ``by_parent`` came from v1.3.1's own code path, never from the block, so carried through
+    it would change which structures survive on a run that never asked for it.
+    """
+    from chemrefine.config_legacy import _translate_sample_type
+
+    seen, sink = _collect()
+    block = {"method": "boltzmann", "parameters": {"weight": 95}, "by_parent": True}
+    out = _translate_sample_type(block, ("steps", 0, "sample_type"), sink)
+    assert out == {"method": "boltzmann", "percent_cumulative": 95}
+    assert ("steps", 0, "sample_type", "by_parent") in [loc for loc, _ in seen]
 
 
 def test_normalize_sample_block_without_method_passes_keys_through():
     """A block with no ``method`` key leaves it out (validation rejects it later)."""
     from chemrefine.config_legacy import _normalize_sample_block
 
-    assert _normalize_sample_block({"count": 5}, (), _silent) == {"count": 5}
+    block = {"count": 5}
+    assert _normalize_sample_block(block, ("steps", 0, "sample"), _silent) == block
 
 
 # ---------------------------------------------------------------------------
@@ -1443,30 +2470,120 @@ def test_a_stored_policy_is_recognised_only_from_the_vocabulary():
 
 
 # ---------------------------------------------------------------------------
-# Overrides are held to the fields' own rules
+# Budgets are held to the model's own rules
 # ---------------------------------------------------------------------------
 
 
-def test_an_override_is_validated_by_its_fields_own_rule():
-    """``with_overrides`` applies the declared constraint, in the model's wording.
+def test_a_budget_is_validated_by_the_model():
+    """``with_budgets`` applies the declared constraint, in the model's wording.
 
-    ``model_copy`` runs no validators, which is how the budget floors came to be restated
-    at every entry point that applies an override — a CLI flag's ``min=1`` beside the
-    model's ``ge=1``, an agent tool's ``< 1`` beside both. One rule now, read off the
-    field: a valid value lands, an invalid one is the same ``ConfigError`` a bad YAML
-    value is, and a name that is not a field is a programming error rather than a
-    silently copied-in attribute.
+    ``model_copy`` runs no validators, so without the model re-checking the copy each entry
+    point that applies a budget would restate its floor — a CLI flag's ``min=1`` beside the
+    model's ``ge=1``, an agent tool's ``< 1`` beside both. A valid value lands, an invalid
+    one is the same ``ConfigError`` a bad YAML value is, and ``None`` keeps the config's own.
     """
     config = Config.model_validate(_minimal_config())
-    assert config.with_overrides(max_cores=3).max_cores == 3
-    assert config.with_overrides(max_gpus=0).max_gpus == 0
+    assert config.with_budgets(max_cores=3).max_cores == 3
+    assert config.with_budgets(max_gpus=0).max_gpus == 0
+    assert config.with_budgets() is config
     with pytest.raises(
         ConfigError, match="max_cores 0: Input should be greater than or equal to 1"
     ):
-        config.with_overrides(max_cores=0)
+        config.with_budgets(max_cores=0)
     with pytest.raises(
         ConfigError, match="max_gpus -1: Input should be greater than or equal to 0"
     ):
-        config.with_overrides(max_gpus=-1)
-    with pytest.raises(ConfigError, match="'max_nodes' is not a config field"):
-        config.with_overrides(max_nodes=2)
+        config.with_budgets(max_gpus=-1)
+    # Given both, the refusal names the one that failed and only that one.
+    with pytest.raises(ConfigError) as refused:
+        config.with_budgets(max_cores=0, max_gpus=1)
+    assert str(refused.value) == "max_cores 0: Input should be greater than or equal to 1"
+
+
+def test_a_budget_meets_every_rule_the_model_declares():
+    """Not only its field's floor: a model-level rule that reads a budget is asked too.
+
+    The field's constraint read off on its own would pass a budget the model refuses. The
+    copy goes through the model instead, so a rule added there reaches every override with no
+    second place to add it.
+    """
+
+    class Capped(Config):
+        @model_validator(mode="after")
+        def _cap(self) -> Capped:
+            if self.max_cores > 8:
+                raise ValueError("max_cores is capped at 8 here")
+            return self
+
+    config = Capped.model_validate(_minimal_config())
+    assert config.with_budgets(max_cores=8).max_cores == 8
+    with pytest.raises(ConfigError, match="max_cores 9: Value error, max_cores is capped at 8"):
+        config.with_budgets(max_cores=9)
+    # A model-level rule has no field to point at, so its refusal names every budget given.
+    with pytest.raises(ConfigError) as refused:
+        config.with_budgets(max_cores=9, max_gpus=1)
+    assert (
+        str(refused.value) == "max_cores 9, max_gpus 1: Value error, max_cores is capped at 8 here"
+    )
+
+
+def test_a_missing_executable_path_is_warned_once_per_load(tmp_path: Path, caplog):
+    """The loader says it, not a model validator, so a re-checked copy does not repeat it.
+
+    ``with_budgets`` validates its copy through the model. A warning made by a model
+    validator would be logged a second time by every ``--maxcores`` run.
+    """
+    absent = str(tmp_path / "no" / "orca")
+    path = _write_yaml(tmp_path, _minimal_config(executables={"orca": absent}))
+    with caplog.at_level("WARNING", logger="chemrefine.config"):
+        load_config(path).with_budgets(max_cores=2)
+    [record] = caplog.records
+    assert absent in record.getMessage() and "does not exist on this host" in record.getMessage()
+
+
+def test_an_executable_this_account_cannot_reach_is_a_warning_with_the_reason(
+    tmp_path: Path, caplog, unsearchable
+):
+    """A binary under a directory this account cannot search loads, and the log says why.
+
+    ``Path.exists`` raises ``PermissionError`` there on Python 3.11 to 3.13, so the config
+    of a run whose ``orca`` lives in a colleague's install tree did not load at all; on
+    3.14 it answers ``False`` and the warning said the binary does not exist. It may well
+    be there — the job's account is the one that has to reach it — so the warning gives
+    the system's reason, and a path that is simply long is told from one that is absent.
+    """
+    private = tmp_path / "install"
+    private.mkdir()
+    (private / "orca").write_text("", encoding="utf-8")
+    unsearchable(private)
+    executables = {
+        "orca": str(private / "orca"),
+        "qchem": str(tmp_path / ("q" * 300)),
+        "qc": str(tmp_path),  # an install root that is there: nothing to say
+    }
+    path = _write_yaml(tmp_path, _minimal_config(executables=executables))
+
+    with caplog.at_level("WARNING", logger="chemrefine.config"):
+        config = load_config(path)
+
+    assert [warning for _tool, warning in config.missing_executables()] == [
+        f"executable {executables['orca']!r} for 'orca' cannot be reached on this host "
+        "(Permission denied); ignore if a module load provides it inside the job",
+        f"executable {executables['qchem']!r} for 'qchem' cannot be reached on this host "
+        "(File name too long); ignore if a module load provides it inside the job",
+    ]
+    assert [record.getMessage() for record in caplog.records] == [
+        warning for _tool, warning in config.missing_executables()
+    ]
+
+
+def test_a_legacy_spelling_is_announced_once_per_load(tmp_path: Path, caplog):
+    """A copy the model re-checks carries current spellings only, so it announces nothing.
+
+    The anchored copy and a budget override both pass the legacy normalizer again; a v1 key
+    is said once, by the load that read it.
+    """
+    path = _write_yaml(tmp_path, _minimal_config(initial_xyz="./seed.xyz"))
+    with caplog.at_level("WARNING", logger="chemrefine.config_legacy"):
+        load_config(path).with_budgets(max_cores=2)
+    assert [r.getMessage() for r in caplog.records] == ["`initial_xyz` is deprecated; use `input`"]

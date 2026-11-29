@@ -43,23 +43,32 @@ option model at all, which is why the table above shows none. The `!` keyword li
 structure.
 
 That is also why ORCA can infer `operation:`: when the key is omitted, the template's
-keyword lines decide, case-insensitively, with `#` comments ignored:
+keyword lines and run-kind blocks decide, case-insensitively, with `#` comments ignored:
 
 | Template | infers `operation:` |
 | --- | --- |
-| `! GOAT`, `! DOCKER`, `! SOLVATOR` | `goat`, `docker`, `solvator` — an ensemble |
+| `! GOAT` or a `GOAT-EXPLORE` / `-REACT` / `-ENTROPY` / `-DIVERSITY` / `-COARSE` variant; `! DOCKER` or a `%docker … end` block; `! SOLVATOR` or a `%solvator … end` block | `goat`, `docker`, `solvator` — an ensemble |
 | a `%geom … Scan … end` block | `pes` — one structure per scan point |
 | `! IRC` | `irc` — the intrinsic reaction coordinate |
-| `! NEB`, `! NEB-TS`, `! NEB-CI`, `! ZOOM-NEB…`, `! FAST-NEB-TS` | `neb` — a band of images |
+| `! NEB`, `! NEB-CI`, `! NEB-IDPP`, `! ZOOM-NEB…` | `neb` — a band of images |
 | a `%md … end` block | `md` — a trajectory |
 | `! Opt` (any convergence level), `! OptTS` | `opt_sp` |
+| `! ScanTS` (with its `%geom … Scan` block), `! NEB-TS` and its `FAST-` / `ZOOM-` variants | `opt_sp` — the transition state they end on |
 | anything else — a bare single point, a frequency-only job | `sp` |
 
 A many-geometry kind wins over an optimisation keyword beside it (`! OptTS Freq IRC` is an
-`irc` run: the path is the product). An explicit `operation:` always wins — set it when
-inspection cannot decide. A word whose output has no reader of its own yet (`irc`, `neb`,
-`md`) still runs: the output is read as its final structure and the run log says so, and the
-step fans out into its geometries the day a reader for it joins the dispatch.
+`irc` run: the path is the product), and a run that ends in a TS optimisation is that
+optimisation — a `ScanTS` scan or a `NEB-TS` band is the stage before the saddle it
+refines, so the step reads the saddle and normal-mode sampling targets `ts`. A keyword wins
+over a block, and a `%solvator` block over a `%docker` one, which a solvation reads as the
+settings of its own docking. An explicit `operation:` always wins — set it when inspection
+cannot decide. One that reads the outputs unlike what the template runs (`opt_sp` over a
+`! GOAT` template reads one structure, never the ensemble) is read as declared, and the run
+says so when it starts, as does `chemrefine validate`. A word whose output has no reader of
+its own yet (`irc`, `neb`, `md`) still
+runs: each output is read as its final structure — the run says so when it starts, and so
+does `chemrefine validate` — and the step fans out into its geometries the day a reader for
+it joins the dispatch.
 
 `executables: { orca: /path/to/orca }` names the binary; an absolute path is required for
 ORCA's own MPI launcher to work.
@@ -72,12 +81,20 @@ or gaining a nucleus. A ghost atom (`H:`, a basis-only centre for a counterpoise
 correction) is printed as a plain `H` and cannot be told from one: it would be carried
 into every later step as a real hydrogen. Keep both out of pipeline steps.
 
-Forces are read only from a gradient block printed *after* the last geometry — an
-`EnGrad` single point, a `Freq` — because an `Opt` prints its gradient inside each cycle
-and the converged geometry once more afterwards, so its last gradient describes the
-point before the result. An `Opt` step therefore carries no forces; a step that labels a
-training set computes them with a single point on the optimised geometries, which is
-what the [MLIP training tutorial](../tutorials/mlip_training.md) does.
+A structure is read from one evaluation: the last geometry ORCA printed an energy for —
+its `FINAL SINGLE POINT ENERGY`, or the optimiser's `Current Energy` for an ExtOpt cycle
+after the first, which prints no other — with what was computed there: its gradient, its
+frequencies and thermochemistry. Its convergence is the last verdict the SCF and the
+optimiser each gave by the end of that evaluation. A run killed mid-cycle (a walltime, a
+failed external program) or stopped at its cycle limit is therefore read at the last
+geometry it has an energy for, and a TS search's initial Hessian is never reported as its
+result's. Forces come only from a gradient inside that evaluation — an `EnGrad` single
+point, an ExtOpt evaluation that prints one (the first and the final), the last cycle of a
+native `Opt` that stopped early. A converged native `Opt` re-prints its geometry for a final energy
+with no gradient, so its last gradient belongs to the cycle before and the step carries no
+forces; a step that labels a training set computes them with a single point on the
+optimised geometries, which is what the [MLIP training tutorial](../tutorials/mlip_training.md)
+does.
 
 ## Q-Chem (`qchem`)
 
@@ -154,7 +171,7 @@ validated model as `$OPTIONS_JSON`, for `options = json.loads("$OPTIONS_JSON")`.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `model_name` (aliases `model`, `size`) | `""` (the library's own default) | Model weights, in whatever spelling the library `task_name` selected uses — a size for MACE, a checkpoint name for FAIRChem (its default is `uma-s-1p2`), a loader name for ORB (its default is `orb_v3_conservative_inf_omat`), an id for the others. Unset means the chosen library picks its own default — one spelling could not be right for every library at once. |
+| `model_name` (aliases `model`, `size`) | `""` (the library's own default) | Model weights, in whatever spelling the library `task_name` selected uses — a size for MACE, a checkpoint name for FAIRChem (its default is `uma-s-1p2`), a loader name for ORB (its default is `orb_v3_conservative_inf_omat`), an id for the others. Where the library declares its releases for the step's `task_name` (the backend table's `model_name` releases column), any other name is refused before the run starts, whatever the template does with it: a template's own knobs go in `extra`, a checkpoint in `model_path`. Unset means the chosen library picks its own default — one spelling could not be right for every library at once. |
 | `task_name` (alias `task`) | `omol` | Method/head — **the only thing that selects the backend builder**. |
 | `model_path` | `None` | A local checkpoint to load *instead of* `model_name`, with the library `task_name` named. Selects nothing itself: to run a model an `mlip-train` step produced, name the same `task_name` it trained with. Relative paths resolve against the config file's directory. |
 | `device` | `cpu` | `cuda` or `cpu`. CPU is the floor that always runs; asking for a GPU is one line, whereas a wrong `cuda` default schedules a CPU job whose script then asks for a device it wasn't given. |
@@ -168,7 +185,7 @@ validated model as `$OPTIONS_JSON`, for `options = json.loads("$OPTIONS_JSON")`.
 | Key | Default | Description |
 |-----|---------|-------------|
 | `task_name` (alias `task`) | — (**required**) | Which library trains — the same word that selects a backend for inference. No default: the inference default names a foundation model to *run*, which is a different choice. Which libraries can train is the `Engines` column of the [backend table](installing.md#available-backends) — a backend without a trainer is refused by name. See also the FAIRChem note below. |
-| `model_name` (aliases `model`, `size`) | `""` (train from scratch) | The foundation model a run **starts from** — MACE's `foundation_model`. Unset trains from scratch (`started_from: scratch` in the runlog), which on a few-dozen-structure dataset is rarely what you want — name the foundation model to fine-tune. |
+| `model_name` (aliases `model`, `size`) | the library's own start | The foundation model a run **starts from** — MACE's `foundation_model`, named as the step's family names it (a `mace_off` step's `small` reaches MACE as `small_off`); a name that is no release of the step's family (a `mace_omol` step's `medium`) is refused before the run starts, as for an inference step. Unset, a run starts where its library's training starts when told nothing, which the *Trains from, unset* column of the [backend table](installing.md#available-backends) names: a released model, recorded as `started_from` in the runlog and in `trained_model.json`, or from scratch (`started_from=scratch` in the runlog, `null` in `trained_model.json`), which on a few-dozen-structure dataset is rarely what you want — name the foundation model to fine-tune. |
 | `model_path` | `None` | A local checkpoint to continue from, loaded by the library `task_name` names. Relative paths resolve against the config file's directory. |
 | `device` | — (**required**) | `cuda` or `cpu`. No default either way: `cpu` would silently hand you a job that grinds for days, `cuda` would silently charge the GPU budget and swap the SLURM header for a step that never asked. |
 | `gpus` | `1` | Data-parallel width (MACE's `--nproc_per_node`). ChemRefine never writes `--gres` — this is what it charges to the GPU budget and passes to the trainer; the *allocation* is the `--gres` line in your own `cuda.slurm.header`, so raise both together. |
@@ -183,8 +200,8 @@ The step's template is the **trainer's own config** (`stepN.yaml`), rendered rat
 patched: ChemRefine substitutes `$TRAIN_SET`, `$VALID_SET`, `$TEST_SET`, `$RUN_DIR`,
 `$RUN_NAME`, `$DEVICE`, `$SEED`, `$NGPUS`, `$CORES`, `$FOUNDATION_MODEL`, `$CHARGE` and
 `$MULTIPLICITY`, and leaves everything else — including a config's own `${...}`
-interpolations — untouched. A template that never references the dataset placeholder its
-backend needs is rejected before anything is submitted.
+interpolations — untouched. A template that never references a placeholder its backend
+needs is refused when the run starts (and by `chemrefine validate`).
 
 The device, the seed and the foundation weights are **plan facts**: the step's options
 are their source of truth — the scheduler charges by them and the cache fingerprint
@@ -192,11 +209,14 @@ records them — and how they reach the training program depends only on what ki
 program it is. A library trained through ChemRefine's shared driver (one with no
 training CLI of its own) receives them on the driver's **own command line**, so they
 hold whether or not the template references their placeholders, and a template value
-that *contradicts* the step's options is refused by name. A library run through its own
+the step's options do not state — a different one, or one for a fact the step leaves
+unset — is refused by name. A library run through its own
 CLI reads only the config the template becomes, so there each plan fact the library
 reads from its config is a **required placeholder** — a template that never references
-it is rejected before anything is submitted, instead of the library's own fallback
-quietly overriding the step.
+it is refused when the run starts (and by `chemrefine validate`), instead of the
+library's own fallback quietly overriding the step. So is the start, when the step has one (`model_name`,
+`model_path`, or the library's default release): a template naming a model literally
+would train from it while the runlog and `trained_model.json` named the step's.
 
 The trained model lands under `<step dir>/train/` at a name fixed per library — MACE's
 `train[_stagetwo].model`, FAIRChem's `train/checkpoints/final/inference_ckpt.pt`,
@@ -225,35 +245,41 @@ step's cache key, so it re-runs rather than serving a result computed with the o
 ### MLIP training templates, per backend
 
 The template is always the *trainer's* config; what that means differs per library, and
-each trainer refuses a template missing its own required placeholders before anything
-submits:
+each trainer refuses a template missing its own required placeholders when the run starts
+(and `chemrefine validate` reports it):
 
 - **MACE** — MACE's own training YAML with `$TRAIN_SET`, `$RUN_NAME`, `$RUN_DIR`,
-  `device: $DEVICE` and `seed: $SEED` where those values go; the dataset is written with
-  MACE's own `REF_*` label keys, so no `energy_key`/`forces_key` line is needed. The
-  [MLIP training tutorial](../tutorials/mlip_training.md) walks a complete one.
+  `device: $DEVICE` and `seed: $SEED` where those values go, and
+  `foundation_model: $FOUNDATION_MODEL` when the step starts from a model; the dataset is
+  written with MACE's own `REF_*` label keys, so no `energy_key`/`forces_key` line is
+  needed. The [MLIP training tutorial](../tutorials/mlip_training.md) walks a complete one.
 - **FAIRChem** — fairchem's hydra config per the note above; requires `$TRAIN_SET`,
-  `$VAL_SET`, `$RUN_DIR`, `$RUN_NAME`, `device_type: $DEVICE` and the `seed: $SEED`
-  keys the shipped example threads through `job` and the dataset stanzas.
+  `$VAL_SET`, `$RUN_DIR`, `$RUN_NAME`, `device_type: $DEVICE`, the `seed: $SEED` keys the
+  shipped example threads through `job` and the dataset stanzas, and the start as
+  `starting_checkpoint: $STARTING_CHECKPOINT`, which renders FAIRChem's name lookup for a
+  release and the checkpoint itself for `model_path`. `$FOUNDATION_MODEL` as the lookup's
+  `model_name` carries a release start only; with `model_path` set it is refused.
 - **SevenNet** — SevenNet's own `input.yaml` (start from `sevenn preset fine_tune >
   step{N}.yaml`), with `$TRAIN_SET` in `data.load_trainset_path` and `device: $DEVICE`
-  (absent, SevenNet takes cuda whenever torch sees one — the step's own device must win);
-  `$VALID_SET` / `$FOUNDATION_MODEL` → `train.continue.checkpoint` as wanted. A
-  validation split is required: `checkpoint_best.pth`, the model the step adopts, is
-  written when the validation metric improves.
+  (absent, SevenNet takes cuda whenever torch sees one — the step's own device must win),
+  `$VALID_SET` as wanted, and `train.continue.checkpoint: $FOUNDATION_MODEL` when the step
+  starts from a model, in place of the checkpoint the preset names. A validation split is
+  required: `checkpoint_best.pth`, the model the step adopts, is written when the
+  validation metric improves.
 - **CHGNet** — chemrefine's own small schema (CHGNet has no config format): `train_set:
   $TRAIN_SET`, `valid_set: $VALID_SET`, `run_name: $RUN_NAME`, plus the `Trainer` knobs
   (`epochs`, `learning_rate`, `batch_size`, `targets`). The step runs chemrefine's shared
   train driver inside the backend env; the device, the seed and a `model_path`/
   `model_name` to start from arrive on the driver's command line from the step's options
-  — never through the template. CHGNet is a periodic model: every structure it is fitted
-  to must carry a cell, and a step handed molecules (every seed read from `.xyz` or built
-  from SMILES) is refused before anything is written, naming the fact.
-- **ORB** — the same driver route: `train_set: $TRAIN_SET`, `run_name: $RUN_NAME`, and a
-  `base_model:` naming the pretrained loader (the architecture — the step's `model_name`
-  serves when the template names none); a local checkpoint arrives as the step's
-  `model_path`, on the driver's command line. No validation file — orb's fine-tune loop
-  is train-only.
+  — never through the template. CHGNet is a periodic model: a molecule it is fitted to or
+  evaluated on (every seed read from `.xyz` or built from SMILES) is placed in a periodic
+  cubic box with 10 Å of vacuum on every side, and the job warns.
+- **ORB** — the same driver route: `train_set: $TRAIN_SET` and `run_name: $RUN_NAME`. The
+  architecture is the pretrained loader the step's `model_name` names, ORB's default loader
+  when unset, and a local checkpoint arrives as the step's `model_path`, both on the
+  driver's command line; a template `base_model:` must name that same loader. A model with a
+  stress output trains with it switched off, and the job warns: the labels are molecular.
+  No validation file — orb's fine-tune loop is train-only.
 
 Whatever trained, running the result is the same one line: `model_path:` pointing at the
 artifact, with the same `task_name`.
@@ -354,7 +380,10 @@ Two of the engines end in `-extopt`, and the table shows why they look like ORCA
 step template is an ORCA `.inp`, they answer to ORCA's `operation:` vocabulary, and they
 can do NMS. They *are* ORCA runs — ORCA drives the optimiser, the geometry steps and the
 frequency analysis — with one substitution: where ORCA would call its own SCF for energies
-and gradients, it calls the backend instead.
+and gradients, it calls the backend instead. Their template's `!` line carries `ExtOpt`, the
+keyword that has ORCA take every energy and gradient from the backend; without it ORCA
+would compute the step itself, so such a template is refused when the run starts, and by
+`chemrefine validate`. `chemrefine scaffold` writes `! ExtOpt Opt`.
 
 ```
 ORCA (%method ProgExt)  →  extopt bridge  →  local HTTP server  →  MACE / UMA / PySCF

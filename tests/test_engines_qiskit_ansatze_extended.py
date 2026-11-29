@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from chemrefine.engines.qiskit.components.ansatze import (
     EfficientSU2Options,
+    FixedCircuitAnsatz,
     UCCOptions,
     UCCSDOptions,
     build_efficient_su2,
@@ -33,7 +34,7 @@ from chemrefine.engines.qiskit.components.initial_states_extended import (
 )
 from chemrefine.engines.qiskit.context import ElectronicStructureContext
 from chemrefine.engines.qiskit.options import QiskitOptions
-from chemrefine.engines.qiskit.registry import validate_component_graph
+from chemrefine.engines.qiskit.registry import ANSATZE, validate_component_graph
 from chemrefine.errors import ConfigError
 
 pytestmark = [
@@ -294,3 +295,34 @@ def test_rank_selected_vqe_matches_h2_exact_energy():
     )
     assert result.energy_hartree == pytest.approx(-1.1373060357534, abs=1e-8)
     assert result.parameter_count == 1
+
+
+@pytest.mark.parametrize(
+    ("builder", "options"),
+    [
+        (build_real_amplitudes, RealAmplitudesOptions()),
+        (build_excitation_preserving, ExcitationPreservingOptions()),
+    ],
+)
+def test_fixed_ansatz_builder_survives_a_process_boundary(builder, options):
+    """A worker can reconstruct the exported builder and use the original keyword interface."""
+    restored = pickle.loads(pickle.dumps(builder))
+    context, initial = _context()
+    artifacts = restored(options=options, context=context, initial_state=initial)
+    assert artifacts.circuit.num_qubits == context.num_qubits
+    assert artifacts.circuit.num_parameters > 0
+
+
+def test_custom_fixed_ansatz_names_a_register_mismatch(monkeypatch):
+    """Qiskit compose accepts narrower circuits and would silently target the lowest qubits."""
+    qiskit = pytest.importorskip("qiskit")
+
+    class Narrow(FixedCircuitAnsatz):
+        def layers(self, context):
+            return qiskit.QuantumCircuit(1)
+
+    monkeypatch.setattr(ANSATZE, "_specs", ANSATZE._specs.copy())
+    build = Narrow.register("narrow")
+    context = ElectronicStructureContext(None, None, None, 1, (1, 0), 2, 2)
+    with pytest.raises(ConfigError, match="ansatz 'narrow' built 1 qubits for a 2-qubit"):
+        build(options=Narrow(), context=context, initial_state=None)
