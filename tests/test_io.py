@@ -741,6 +741,16 @@ def test_the_umask_is_read_without_ever_being_written(monkeypatch: pytest.Monkey
     assert chemrefine_io._umask() == expected
 
 
+def test_published_umask_is_read_as_octal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A worker reading Linux status must preserve each permission bit in its mask."""
+    status = tmp_path / "status"
+    status.write_text("Name:\tpython\nUmask:\t0027\nPid:\t1\n", encoding="utf-8")
+    monkeypatch.setattr(chemrefine_io, "_PROC_STATUS", status)
+    monkeypatch.setattr(os, "umask", lambda _mask: pytest.fail("modified the process umask"))
+
+    assert chemrefine_io._umask() == 0o027
+
+
 @pytest.mark.parametrize("published", ["no status file at all", "a status file without the field"])
 def test_the_umask_falls_back_when_the_kernel_does_not_publish_it(
     published: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

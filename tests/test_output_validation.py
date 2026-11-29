@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 from unittest.mock import patch
 
 import pytest
@@ -10,7 +11,7 @@ from fake_engine import FakeEngine, leave_runlog
 
 from chemrefine import cache
 from chemrefine.config import Config, StepConfig
-from chemrefine.errors import NoUsableCacheError, OutputParseError
+from chemrefine.errors import CacheError, NoUsableCacheError, OutputParseError
 from chemrefine.state import JobBatch, PipelineState, StepInputs, StepResults, Structure
 from chemrefine.step import (
     StepMode,
@@ -141,6 +142,32 @@ def test_cache_only_refuses_corrupt_payload_without_submitting_or_rewriting(tmp_
         run_step(config, config.steps[0], _seeds(), engine=engine, mode=StepMode.CACHE_ONLY)
     assert engine.submitted == ["0", "1"]
     assert original == (config.step_dir(config.steps[0]) / "_cache" / "step.json").read_bytes()
+
+
+@pytest.mark.parametrize("filesystem_refusal", [True, False])
+def test_cached_payload_read_errors_do_not_resubmit(tmp_path, filesystem_refusal):
+    """Denied reads identify the payload; an engine's own exception stays its own."""
+    config = _config(tmp_path)
+    engine = _BundleEngine()
+    step = config.steps[0]
+    run_step(config, step, _seeds(), engine=engine)
+    payload = _inputs(config).files[0][1].with_suffix(".bin")
+    error: OSError
+    if filesystem_refusal:
+        error = PermissionError(errno.EACCES, "permission denied", str(payload))
+    else:
+        error = OSError("decoder failure")
+    with (
+        patch.object(engine, "validate_outputs", side_effect=error),
+        pytest.raises(CacheError if filesystem_refusal else OSError) as failed,
+    ):
+        run_step(config, step, _seeds(), engine=engine)
+    if filesystem_refusal:
+        assert str(payload) in str(failed.value)
+        assert failed.value.__cause__ is error
+    else:
+        assert failed.value is error
+    assert engine.submitted == ["0", "1"]
 
 
 def test_cached_known_failures_do_not_promise_missing_products(tmp_path):

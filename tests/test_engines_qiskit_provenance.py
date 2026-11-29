@@ -14,6 +14,7 @@ from chemrefine.engines.api import BackendRequirement
 from chemrefine.engines.qiskit import provenance
 from chemrefine.engines.qiskit.options import ComponentSelection, QiskitOptions
 from chemrefine.engines.qiskit.registry import ComponentSpec, NoComponentOptions
+from chemrefine.errors import ConfigError
 
 
 @pytest.fixture(autouse=True)
@@ -22,6 +23,23 @@ def clear_source_snapshot():
     provenance.source_identity.cache_clear()
     yield
     provenance.source_identity.cache_clear()
+
+
+def test_absent_scientific_input_names_the_file_before_and_after_computation(tmp_path):
+    """Missing at capture and removed during a run each identify the input in error."""
+    path = tmp_path / "source.bin"
+    with pytest.raises(ConfigError, match="cannot read scientific input") as missing:
+        provenance.ScientificInput.capture(path, None)
+    assert str(path) in str(missing.value)
+    assert isinstance(missing.value.__cause__, FileNotFoundError)
+
+    path.write_bytes(b"input bytes")
+    source = provenance.ScientificInput.capture(path, None)
+    path.unlink()
+    with pytest.raises(ConfigError, match="cannot verify scientific input") as removed:
+        source.identity()
+    assert str(path) in str(removed.value)
+    assert isinstance(removed.value.__cause__, FileNotFoundError)
 
 
 def test_provider_inventory_follows_consumed_components_and_transitive_fidelity(monkeypatch):

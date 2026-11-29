@@ -87,6 +87,11 @@ def test_sqdrift_options_bound_circuits_and_shots(options):
         SqDRIFTOptions(**options)
 
 
+def test_subspace_check_leaves_other_solvers_free_to_choose_their_mapping():
+    """A caller checking a mixed solver plan can apply the subspace check to every entry."""
+    validate_subspace_options(QiskitOptions(algorithm="vqe", mapper="parity"))
+
+
 @pytest.mark.parametrize(
     "selection",
     [

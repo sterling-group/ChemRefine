@@ -264,16 +264,25 @@ def test_excitation_preserving_refuses_nonoccupation_encodings(mapping):
         )
 
 
-def test_real_amplitudes_is_real_valued():
-    """The real-valued family is available without claiming chemical symmetry preservation."""
+@pytest.mark.parametrize("from_reference", [True, False])
+def test_real_amplitudes_is_real_valued(from_reference):
+    """The fixed-circuit builder applies its real layers to the given state or to zero."""
     context, initial = _context()
-    artifacts = build_real_amplitudes(
-        options=RealAmplitudesOptions(reps=1), context=context, initial_state=initial
-    )
+    from qiskit import QuantumCircuit
+    from qiskit.circuit.library import real_amplitudes
     from qiskit.quantum_info import Statevector
 
+    options = RealAmplitudesOptions(reps=1)
+    artifacts = build_real_amplitudes(
+        options=options, context=context, initial_state=initial if from_reference else None
+    )
     parameters = np.random.default_rng(19).uniform(-1, 1, artifacts.circuit.num_parameters)
     state = Statevector.from_instruction(artifacts.circuit.assign_parameters(parameters))
+    reference = initial if from_reference else QuantumCircuit(context.num_qubits)
+    layers = real_amplitudes(context.num_qubits, **options.model_dump()).assign_parameters(
+        parameters
+    )
+    assert state.equiv(Statevector.from_instruction(reference).evolve(layers))
     np.testing.assert_allclose(state.data.imag, 0, atol=1e-12)
     assert artifacts.operator_pool is None
 

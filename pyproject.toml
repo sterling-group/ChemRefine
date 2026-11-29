@@ -611,5 +611,8 @@ relative_files = true
 patch = ["subprocess"]
 
 [tool.coverage.report]
+# Discovery tests import temporary plugins under our namespace. Only the shipped
+# source is available when the provider workers combine their coverage reports.
+include = ["src/chemrefine/*"]
 fail_under = 100
 show_missing = true
