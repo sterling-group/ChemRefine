@@ -1,6 +1,6 @@
 """Compatibility imports. Implementations live in :mod:`.initial_states`."""
 
-from chemrefine.engines.qiskit.components.initial_states import (
+from chemrefine.engines.qiskit.components.initialization import (
     REFERENCE_OCCUPATIONS_KEY,
     DeterminantOptions,
     build_determinant,

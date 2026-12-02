@@ -251,17 +251,22 @@ and hardware layout expansion. Cutting subcircuits may have different widths.
 
 For Python callers, `run_experiment(options, output_path)` executes the same
 registry builder and `read_bundle(output_path)` returns validated, read-only
-arrays. Third-party builders register in `EXPERIMENTS` and return
-`ExperimentResult(kind, arrays, metadata)`. `read_bundle` checks generic integrity;
-Python callers can additionally call `validate_experiment_output(name, bundle,
-resolved_component_options)` from `chemrefine.engines.qiskit.experiment_outputs`.
+arrays. For a new experiment, put its option model, numerical runner, and output
+validator in a public module under `chemrefine.engines.qiskit.experiments`. Both
+the controller and worker discover these modules. Decorate the builder with
+`@register_experiment(name, Options, kind=..., validator=...)` from that package.
+It returns `ExperimentResult(kind, arrays, metadata)`. Import optional providers
+inside the runner so configuration validation and recovery work on a controller
+with the base ChemRefine installation.
 
-Third-party components must also call `register_experiment_output(name, kind,
-validator)` in that module. The validator receives a `QuantumBundle` and the
-fully defaulted component options, raises `ValueError` on invalid content, and
-must remain SDK-free and local. Import both registrations in the orchestrator
-and worker. An undeclared output contract fails configuration preflight before
-any builder or provider executes, and cannot bypass recovery checks. Contract
-names use the same lowercase/hyphen normalization as component names. Compatible
-omitted default fields in older lattice metadata are normalized before comparison,
-so a valid archived product does not fail merely because the option model grew.
+The validator receives a `QuantumBundle` and fully defaulted component options.
+It checks the saved product locally and raises `ValueError` for malformed content.
+`read_bundle` checks generic integrity. Python callers can also invoke
+`validate_experiment_output(name, bundle, resolved_component_options)` from
+`chemrefine.engines.qiskit.experiment_outputs` for the scientific checks.
+
+Existing extensions can still declare the builder through `EXPERIMENTS.register`
+and call `register_experiment_output(name, kind, validator)` separately. Both
+registrations must run in the controller and worker. Preflight checks for a
+declared output contract before execution. Older lattice products with omitted
+default fields continue to use those defaults during recovery.

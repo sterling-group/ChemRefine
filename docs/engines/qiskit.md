@@ -1279,8 +1279,8 @@ Then YAML can select it with `ansatz: custom_real_amplitudes` for VQE. The exist
 
     ChemRefine validates Qiskit component names in the orchestrator and builds
     them in the backend worker. A component module must therefore be imported in
-    both processes. Both discover public modules in `chemrefine.engines.qiskit.components`
-    automatically. Add an in-tree builder to its category module and install the
+    both processes. Both discover public modules under `chemrefine.engines.qiskit.components`
+    and `chemrefine.engines.qiskit.solvers`. Add an in-tree builder to its feature module and install the
     same source in the orchestrator and worker environments. A
     third-party module must arrange equivalent early imports in both processes;
     automatic entry-point discovery is not currently implemented. Importing a

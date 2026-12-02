@@ -15,19 +15,24 @@ import numpy as np
 
 from chemrefine.engines.qiskit import components as _builtins  # noqa: F401
 from chemrefine.engines.qiskit.assembly import assemble_components
-from chemrefine.engines.qiskit.context import ElectronicStructureContext
-from chemrefine.engines.qiskit.mapping import map_problem
-from chemrefine.engines.qiskit.native import NativeSolveRequest, summarize_native
-from chemrefine.engines.qiskit.operators import OperatorPool
+from chemrefine.engines.qiskit.components.mappers import map_problem
+from chemrefine.engines.qiskit.context import (
+    ElectronicStructureContext,
+    NativeSolveRequest,
+    OperatorPool,
+)
 from chemrefine.engines.qiskit.options import QiskitOptions
 from chemrefine.engines.qiskit.problem import PreparedProblem, prepare_pyscf_problem
 from chemrefine.engines.qiskit.registry import (
     ALGORITHMS,
     validate_component_graph,
 )
-from chemrefine.engines.qiskit.reporting import jsonable, summarize_result
 from chemrefine.engines.qiskit.result import QiskitRunResult as QiskitRunResult
+from chemrefine.engines.qiskit.result import jsonable, summarize_native, summarize_result
+from chemrefine.engines.qiskit.solvers import load_solvers
 from chemrefine.errors import ConfigError
+
+load_solvers()
 
 logger = logging.getLogger(__name__)
 EvaluationCallback = Callable[[dict[str, Any]], None]
@@ -113,7 +118,7 @@ def _solve_context(
         operator_pool_supplied=operator_pool is not None,
     )
     if resolved.circuit_export is not None:
-        from chemrefine.engines.qiskit.circuit_io import bound_circuit
+        from chemrefine.engines.qiskit.artifacts.circuit_io import bound_circuit
 
         raw: Any = result.raw_result
         if resolved.algorithm.name == "adapt_vqe":
@@ -219,7 +224,7 @@ def run_job(
             options=resolved,
         )
     else:
-        from chemrefine.engines.qiskit.integral_source import prepare_integral_job
+        from chemrefine.engines.qiskit.problem import prepare_integral_job
 
         prepared = prepare_integral_job(
             Path(xyz_path), charge=charge, multiplicity=multiplicity, options=resolved
@@ -228,13 +233,13 @@ def run_job(
     # Pipeline runtime includes its classical electronic-structure preparation.
     artifacts = []
     if artifact_dir is not None and result.states:
-        from chemrefine.engines.qiskit.state_io import save_states
+        from chemrefine.engines.qiskit.artifacts.state_io import save_states
 
         path = Path(artifact_dir) / f"{Path(xyz_path).stem}.states.json"
         save_states(path, result.states)
         artifacts.append(path.name)
     if artifact_dir is not None and result.circuits:
-        from chemrefine.engines.qiskit.circuit_io import save_circuit
+        from chemrefine.engines.qiskit.artifacts.circuit_io import save_circuit
 
         for circuit in result.circuits:
             path = (

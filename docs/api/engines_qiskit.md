@@ -34,7 +34,7 @@ prepared problem without constructing a Pauli Hamiltonian.
 See [Quantum data handoffs](../engines/qiskit-handoffs.md) for tensor conventions,
 orbital ordering, geometry identity, and energy offsets.
 
-::: chemrefine.engines.qiskit.data
+::: chemrefine.engines.qiskit.integrals
     options:
       members: [MolecularMetadata, ElectronicStructureData]
 
@@ -42,7 +42,7 @@ orbital ordering, geometry identity, and energy offsets.
     options:
       members: [PreparedProblem, prepare_problem, prepare_pyscf_problem]
 
-::: chemrefine.engines.qiskit.mapping.map_problem
+::: chemrefine.engines.qiskit.components.mappers.map_problem
 
 ## Solving and results
 
@@ -79,6 +79,18 @@ come from the registries; inspect the current catalog with `chemrefine schema`.
     options:
       members: [ComponentSelection, ActiveSpaceOptions, IntegralSourceOptions, CircuitExportOptions, QiskitOptions]
 
+## Where to find an implementation
+
+| Change | Source inside `chemrefine.engines.qiskit` |
+| --- | --- |
+| Run a molecular step or solve a prepared problem | `engine.py` adapts the pipeline step. `workflow.py` prepares and dispatches the calculation. |
+| Add a fixed ansatz, mapper, optimizer, estimator, or sampler | `components/` holds the registered builders. A new fixed ansatz can live beside the existing classes in `components/ansatze.py`. |
+| Change a molecular method | `solvers/` holds the method implementations. Start in `ground_state.py` for exact, VQE, or standard ADAPT, `sqd.py` for SQD, or `spectra.py` for VQD and qEOM. |
+| Add an experiment | `experiments/` holds the named experiments, their options, and their scientific output checks. `experiment.py` schedules the worker. |
+| Read a circuit or inspect a saved product | `artifacts/circuit_io.py` reads QPY and bound preparations. `artifacts/bundles.py` handles the shared descriptor and numerical payload. |
+
+The public Python interface is `chemrefine.engines.qiskit.api`. Earlier module paths forward to the current implementations so existing scripts and templates can continue to import them.
+
 ## Component registries and contracts
 
 The eight molecular registries share `ComponentRegistry`. Builders import
@@ -110,21 +122,17 @@ the chosen algorithm actually consumes.
 
 ::: chemrefine.engines.qiskit.context
     options:
-      members: [ElectronicStructureContext, AnsatzArtifacts, SolverComponents, AlgorithmArtifacts, EstimatorResource, SamplerResource]
-
-::: chemrefine.engines.qiskit.native
-    options:
-      members: [NativeSolveRequest, NativeOutcome]
+      members: [ElectronicStructureContext, AnsatzArtifacts, SolverComponents, AlgorithmArtifacts, EstimatorResource, SamplerResource, NativeSolveRequest, NativeOutcome]
 
 `BACKEND_PROFILES` declares installable environments and their included provider
 extras. It resolves a consumed provider graph to one compatible environment;
 it does not merge or install existing environments.
 
-::: chemrefine.engines.qiskit.profiles
+::: chemrefine.engines.qiskit.backend
     options:
       members: [BackendProfile, BackendProfileRegistry]
 
-::: chemrefine.engines.qiskit.operators.OperatorPool
+::: chemrefine.engines.qiskit.context.OperatorPool
 
 ## Checkpoints and native bundles
 
@@ -138,23 +146,25 @@ serialize an optimizer's internal state or automatically resume provider jobs.
 See [Reproducible quantum checkpoints](../engines/qiskit-checkpoints.md) for a
 complete save, reload, solve, and energy-reconstruction workflow.
 
-::: chemrefine.engines.qiskit.bundles
+::: chemrefine.engines.qiskit.artifacts.bundles
     options:
       members: [ArrayDescription, BundleDescription, QuantumBundle, write_bundle, read_bundle, bundle_dependencies]
 
-::: chemrefine.engines.qiskit.integral_io
-    options:
-      members: [IntegralDescription, save_integrals, load_integrals]
+::: chemrefine.engines.qiskit.integrals.IntegralDescription
 
-::: chemrefine.engines.qiskit.state_io
+::: chemrefine.engines.qiskit.integrals.save_integrals
+
+::: chemrefine.engines.qiskit.integrals.load_integrals
+
+::: chemrefine.engines.qiskit.artifacts.state_io
     options:
       members: [StateDescription, save_states, load_states]
 
-::: chemrefine.engines.qiskit.circuit_storage.CircuitDescription
+::: chemrefine.engines.qiskit.artifacts.circuit_io.CircuitDescription
 
-::: chemrefine.engines.qiskit.circuit_io
+::: chemrefine.engines.qiskit.artifacts.circuit_io
     options:
-      members: [BoundCircuit, bound_circuit, save_circuit, load_circuit, validate_circuit_bundle]
+      members: [BoundCircuit, read_circuit, bound_circuit, save_circuit, load_circuit, validate_circuit_bundle]
 
 ## Determinant states and orbital optimization
 
@@ -164,11 +174,11 @@ frames. See [Sampled quantum states](../engines/qiskit-states.md) and
 [Quantum spectra](../engines/qiskit-spectra.md) for the solver workflows and
 their supported domains.
 
-::: chemrefine.engines.qiskit.determinants
+::: chemrefine.engines.qiskit.solvers.determinants
     options:
       members: [FermionTerm, FermionicHamiltonian, ReducedDensityMatrices, DeterminantState, ProjectedEigensystem, projected_operator, projected_eigensystem]
 
-::: chemrefine.engines.qiskit.orbitals
+::: chemrefine.engines.qiskit.solvers.orbitals
     options:
       members: [OrbitalOptimizationOptions, OrbitalOptimizationResult, rotate_hamiltonian, optimize_orbitals]
 
@@ -195,21 +205,21 @@ See [IBM Runtime execution](../engines/qiskit-runtime.md) and
 [Quantum provider recovery](../engines/qiskit-recovery.md) before submitting or
 retrieving a remote job.
 
-::: chemrefine.engines.qiskit.sampling
+::: chemrefine.engines.qiskit.components.sampling
     options:
       members: [SampleBatch, SamplingSession, sample_circuit]
 
-::: chemrefine.engines.qiskit.measurement
+::: chemrefine.engines.qiskit.experiments.measurement
     options:
       members: [MeasurementOptions, measurement_groups, measure_observable]
 
-::: chemrefine.engines.qiskit.runtime_options
+::: chemrefine.engines.qiskit.components.runtime_options
     options:
       members: [RuntimeEstimatorOptions, RuntimeSamplerOptions]
 
-::: chemrefine.engines.qiskit.runtime.build_runtime_resource
+::: chemrefine.engines.qiskit.components.runtime.build_runtime_resource
 
-::: chemrefine.engines.qiskit.journal
+::: chemrefine.engines.qiskit.components.journal
     options:
       members: [RequestSummary, JournalRecord, read_journal, RequestJournal]
 
@@ -225,7 +235,7 @@ configuration, output kinds, and examples.
 
 ::: chemrefine.engines.qiskit.experiment
     options:
-      members: [ExperimentResult, QiskitExperimentOptions, LatticeExperimentOptions, validate_experiment, run_experiment]
+      members: [ExperimentResult, QiskitExperimentOptions, validate_experiment, run_experiment]
 
 ::: chemrefine.engines.qiskit.experiment_outputs
     options:
@@ -238,23 +248,23 @@ These adapters declare file inputs and connect the reusable scientific options
 below to scheduled experiment execution. Pauli and surface-code resource
 experiments use `PauliResourceOptions` and `SurfaceCodeOptions` directly.
 
-::: chemrefine.engines.qiskit.experiment_measurement
-    options:
-      members: [PauliCircuitInput, MeasurementExperimentOptions, read_circuit]
+::: chemrefine.engines.qiskit.experiment_outputs.PauliCircuitInput
 
-::: chemrefine.engines.qiskit.experiment_dynamics.VariationalExperimentOptions
+::: chemrefine.engines.qiskit.experiments.measurement.MeasurementExperimentOptions
 
-::: chemrefine.engines.qiskit.experiment_double_factorized.DoubleFactorizedExperimentOptions
+::: chemrefine.engines.qiskit.experiments.dynamics.VariationalExperimentOptions
 
-::: chemrefine.engines.qiskit.experiment_shadows.ShadowExperimentOptions
+::: chemrefine.engines.qiskit.experiments.double_factorized.DoubleFactorizedExperimentOptions
 
-::: chemrefine.engines.qiskit.experiment_rdm.RDMExperimentOptions
+::: chemrefine.engines.qiskit.experiments.shadows.ShadowExperimentOptions
 
-::: chemrefine.engines.qiskit.experiment_spacetime.SpacetimeExperimentOptions
+::: chemrefine.engines.qiskit.experiments.rdm_reconstruction.RDMExperimentOptions
 
-::: chemrefine.engines.qiskit.experiment_cutting.CuttingExperimentOptions
+::: chemrefine.engines.qiskit.experiments.spacetime.SpacetimeExperimentOptions
 
-::: chemrefine.engines.qiskit.experiment_resources.FactorizedResourceExperimentOptions
+::: chemrefine.engines.qiskit.experiments.cutting.CuttingExperimentOptions
+
+::: chemrefine.engines.qiskit.experiments.factorized_resources.FactorizedResourceExperimentOptions
 
 ## Dynamics and local encodings
 
@@ -266,27 +276,27 @@ Their physical domains and allocation limits are described in
 [Local fermionic encodings](../engines/qiskit-encodings.md). Reference-sector
 reduction is documented in [Symmetry tapering](../engines/qiskit-tapering.md).
 
-::: chemrefine.engines.qiskit.lattice
+::: chemrefine.engines.qiskit.experiments.lattice
     options:
-      members: [LatticeEdge, FermionicLatticeModel, LatticeIntegratorOptions, LatticeDynamicsOptions, LatticeCircuit, LatticeDynamicsResult, chain_lattice, square_lattice, build_lattice_dynamics, simulate_lattice_dynamics, lattice_encoding_qubits]
+      members: [LatticeExperimentOptions, LatticeEdge, FermionicLatticeModel, LatticeIntegratorOptions, LatticeDynamicsOptions, LatticeCircuit, LatticeDynamicsResult, chain_lattice, square_lattice, build_lattice_dynamics, simulate_lattice_dynamics, lattice_encoding_qubits]
 
-::: chemrefine.engines.qiskit.dynamics
+::: chemrefine.engines.qiskit.experiments.dynamics
     options:
       members: [VariationalDynamicsOptions, VariationalDynamicsResult, variational_dynamics]
 
-::: chemrefine.engines.qiskit.double_factorized
+::: chemrefine.engines.qiskit.experiments.double_factorized
     options:
       members: [DoubleFactorizedIntegratorOptions, DoubleFactorizedOptions, DoubleFactorizedEvolution, build_double_factorized_evolution, simulate_double_factorized_evolution]
 
-::: chemrefine.engines.qiskit.encodings
+::: chemrefine.engines.qiskit.components.encodings
     options:
       members: [LocalEncodingOptions, FermionicEncoding, build_local_encoding, validate_encoding]
 
-::: chemrefine.engines.qiskit.flow
+::: chemrefine.engines.qiskit.experiments.flow
     options:
       members: [partition_flow_edges, vc_flow_diagonalizer, commuting_evolution]
 
-::: chemrefine.engines.qiskit.tapering
+::: chemrefine.engines.qiskit.components.tapering
     options:
       members: [Z2TaperingOptions, TaperingTransform, build_tapering_transform]
 
@@ -297,15 +307,15 @@ See [Fermionic shadows](../engines/qiskit-shadows.md),
 [Spacetime postselection](../engines/qiskit-spacetime.md) for estimator assumptions,
 statistical uncertainty, reconstruction constraints, and acceptance diagnostics.
 
-::: chemrefine.engines.qiskit.shadows
+::: chemrefine.engines.qiskit.experiments.shadows
     options:
       members: [FermionicShadowOptions, ShadowSetting, ShadowResult, random_shadow_settings, shadow_circuit, orbital_shadow_snapshot, majorana_shadow_snapshot, rdm_expectation, estimate_fermionic_shadows, collect_fermionic_shadows]
 
-::: chemrefine.engines.qiskit.rdm_reconstruction
+::: chemrefine.engines.qiskit.experiments.rdm_reconstruction
     options:
       members: [RDMReconstructionOptions, RDMReconstructionResult, dqg_matrices, rdm_constraint_diagnostics, reconstruct_rdms]
 
-::: chemrefine.engines.qiskit.spacetime
+::: chemrefine.engines.qiskit.experiments.spacetime
     options:
       members: [SpacetimeOptions, CheckedCircuit, SpacetimeResult, build_spacetime_circuit, collect_spacetime_counts, postselect_spacetime_counts]
 
@@ -317,14 +327,14 @@ hardware execution promises. See [Circuit cutting](../engines/qiskit-cutting.md)
 and [Quantum resource estimates](../engines/qiskit-resources.md) for assumptions
 and provider support.
 
-::: chemrefine.engines.qiskit.cutting
+::: chemrefine.engines.qiskit.experiments.cutting
     options:
       members: [CuttingOptions, WireCut, CuttingPlan, CuttingResult, plan_cutting, collect_cutting_samples, execute_cutting, reconstruct_cutting_records]
 
-::: chemrefine.engines.qiskit.resources
+::: chemrefine.engines.qiskit.experiments.resources
     options:
       members: [QPEBudget, WalkOracleCost, PauliResourceOptions, qpe_queries, estimate_pauli_resources, MagicFactory, SurfaceCodeOptions, estimate_surface_code]
 
-::: chemrefine.engines.qiskit.factorized_resources
+::: chemrefine.engines.qiskit.experiments.factorized_resources
     options:
       members: [FactorizedResourceOptions, THCFactors, save_thc_factors, load_thc_factors, estimate_factorized_resources]

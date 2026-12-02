@@ -9,13 +9,13 @@ from typing import Any
 
 import numpy as np
 
-from chemrefine.engines.qiskit.components.initial_states import build_selected_reference
+from chemrefine.engines.qiskit.components.initialization import build_selected_reference
 from chemrefine.engines.qiskit.context import (
     AnsatzArtifacts,
     ElectronicStructureContext,
+    OperatorPool,
     SolverComponents,
 )
-from chemrefine.engines.qiskit.operators import OperatorPool
 from chemrefine.engines.qiskit.options import QiskitOptions
 from chemrefine.engines.qiskit.registry import (
     ALGORITHMS,
@@ -64,7 +64,7 @@ def assemble_components(
     """
     export = options.circuit_export
     if export is not None:
-        from chemrefine.engines.qiskit.circuit_io import preflight_circuit_export
+        from chemrefine.engines.qiskit.artifacts.circuit_io import preflight_circuit_export
 
         preflight_circuit_export(context, max_bytes=export.max_bytes)
     required = consumed_component_categories(options)

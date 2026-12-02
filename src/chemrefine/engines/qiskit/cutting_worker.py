@@ -11,8 +11,8 @@ from uuid import uuid4
 
 import numpy as np
 
-from chemrefine.engines.qiskit.bundles import MAX_DESCRIPTOR_BYTES
-from chemrefine.engines.qiskit.cutting import CuttingOptions, validate_cutting_input
+from chemrefine.engines.qiskit.artifacts.bundles import MAX_DESCRIPTOR_BYTES
+from chemrefine.engines.qiskit.experiments.cutting import CuttingOptions, validate_cutting_input
 from chemrefine.errors import ConfigError
 
 

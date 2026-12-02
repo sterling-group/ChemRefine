@@ -24,9 +24,8 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
 from chemrefine import __version__
-from chemrefine.engines.qiskit.backend import input_payloads
+from chemrefine.engines.qiskit.backend import BACKEND_PROFILES, input_payloads
 from chemrefine.engines.qiskit.options import ComponentSelection, QiskitOptions
-from chemrefine.engines.qiskit.profiles import BACKEND_PROFILES
 from chemrefine.engines.qiskit.registry import (
     REGISTRIES,
     ComponentSpec,

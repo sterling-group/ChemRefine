@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import importlib
 import json
 import subprocess
 import sys
@@ -119,6 +120,68 @@ def test_drop_in_circuit_ansatz_is_discovered_and_validated(tmp_path, monkeypatc
             delattr(components, name)
 
 
+def test_solver_discovery_loads_a_public_extension_once(tmp_path, monkeypatch):
+    """Both the CLI catalog and worker can discover the same named extension."""
+    from chemrefine.engines.qiskit import solvers
+    from chemrefine.engines.qiskit.registry import ALGORITHMS
+
+    name = "custom_solver"
+    (tmp_path / "custom_solver.py").write_text(
+        "from chemrefine.engines.qiskit.registry import ALGORITHMS\n"
+        "@ALGORITHMS.register('custom_solver', execution='native')\n"
+        "def build_custom_solver(**kwargs): raise AssertionError('called during discovery')\n"
+    )
+    (tmp_path / "_private.py").write_text("raise AssertionError('private module imported')")
+    monkeypatch.setattr(solvers, "__path__", [str(tmp_path)])
+    monkeypatch.setattr(ALGORITHMS, "_specs", ALGORITHMS._specs.copy())
+    try:
+        solvers.load_solvers()
+        solvers.load_solvers()
+        assert name in get_engine("qiskit").component_catalog()["algorithm"].components
+        validate_component_graph(QiskitOptions(algorithm=name))
+    finally:
+        sys.modules.pop(f"{solvers.__name__}.{name}", None)
+        vars(solvers).pop(name, None)
+
+
+@pytest.mark.parametrize(
+    "former, current",
+    [
+        ("components.estimators", "components.primitives"),
+        ("components.samplers", "components.primitives"),
+        ("aer_diagnostics", "components.primitives"),
+        ("execution", "components.primitives"),
+        ("runtime", "components.runtime"),
+        ("journal", "components.journal"),
+        ("runtime_options", "components.runtime_options"),
+        ("sampling", "components.sampling"),
+        ("components.qnspsa", "components.optimizers"),
+        ("components.initial_points", "components.initialization"),
+        ("components.initial_states", "components.initialization"),
+        ("mapping", "components.mappers"),
+        ("tapering", "components.tapering"),
+        ("encodings", "components.encodings"),
+    ],
+)
+def test_legacy_components_share_module_state(former, current):
+    """Patches, provider hooks and class identities reach the canonical implementation."""
+    prefix = "chemrefine.engines.qiskit."
+    assert importlib.import_module(prefix + former) is importlib.import_module(prefix + current)
+
+
+def test_legacy_solver_names_remain_available_on_the_component_package(monkeypatch):
+    """Existing attribute lookups and star imports survive the separate solver discovery pass."""
+    assert "algorithms" in components.__all__
+    # The module may have been imported directly by another test or extension.
+    monkeypatch.delitem(vars(components), "algorithms", raising=False)
+    assert (
+        components.algorithms.build_exact
+        is importlib.import_module("chemrefine.engines.qiskit.solvers.ground_state").build_exact
+    )
+    with pytest.raises(AttributeError, match="unknown_component"):
+        _ = components.unknown_component
+
+
 def test_schema_discovery_never_imports_compute_providers():
     """Even an SDK-free wheel can publish complete component schemas."""
     script = """
@@ -132,6 +195,16 @@ class NoCompute(importlib.abc.MetaPathFinder):
 sys.meta_path.insert(0, NoCompute())
 from chemrefine.introspect import schema_document
 assert schema_document()['engines']['qiskit']['component_catalog']['algorithm']['components']
+from chemrefine.engines.qiskit.components import *
+original_names = {
+    'adaptive', 'algorithms', 'ansatze', 'ansatze_extended', 'estimators',
+    'fermionic_algorithms', 'initial_points', 'initial_states', 'initial_states_extended',
+    'krylov', 'mappers', 'optimizers', 'optimizers_extended', 'qnspsa', 'runtime',
+    'samplers', 'spectra', 'subspace_algorithms',
+}
+assert original_names <= globals().keys()
+from chemrefine.engines.qiskit.solvers.ground_state import build_exact
+assert algorithms.build_exact is build_exact
 """
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr

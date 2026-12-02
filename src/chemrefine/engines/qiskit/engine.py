@@ -78,7 +78,7 @@ class QiskitEngine(QiskitInputs, QiskitBackend, ScriptEngine[QiskitOptions]):
 
     def validate_outputs(self, inputs: StepInputs, ctx: StepContext) -> None:
         """Validate referenced state bundles locally on completion and recovery."""
-        from chemrefine.engines.qiskit.state_io import validate_state_references
+        from chemrefine.engines.qiskit.artifacts.state_io import validate_state_references
 
         resolved = self.options_cls.from_raw(ctx.step_cfg.engine_options())
         circuit_limit = resolved.circuit_export.max_bytes if resolved.circuit_export else 33554432

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -209,3 +211,41 @@ def test_recorded_lattice_artifact_contract():
     result = read_bundle(root / contract["fixtures"][0])
     assert result.description.kind == "lattice_trajectory"
     np.testing.assert_allclose(result.arrays["occupations"][0], [1, 0], atol=1e-12)
+
+
+def test_drop_in_experiment_runs_and_recovers_in_fresh_processes(tmp_path):
+    """A single installed module supplies both the discovered worker and its recovery contract."""
+    package = Path(__file__).resolve().parents[1] / "src/chemrefine"
+    clone = tmp_path / "chemrefine"
+    shutil.copytree(package, clone, ignore=shutil.ignore_patterns("__pycache__"))
+    experiments = clone / "engines/qiskit/experiments"
+    (experiments / "demo.py").write_text(
+        "from pydantic import BaseModel\n"
+        "from chemrefine.engines.qiskit.experiments import ExperimentResult, register_experiment\n"
+        "class Options(BaseModel):\n"
+        "    value: int = 7\n"
+        "def check(bundle, options):\n"
+        "    if bundle.metadata['value'] != options['value']: raise ValueError('wrong value')\n"
+        "@register_experiment('demo', Options, kind='demo_result', validator=check)\n"
+        "def run(*, options, **context):\n"
+        "    return ExperimentResult('demo_result', {}, {'value': options.value})\n"
+    )
+    (experiments / "_private.py").write_text("raise AssertionError('private helper loaded')")
+
+    worker = (
+        "from pathlib import Path\n"
+        "from chemrefine.engines.qiskit.experiment import run_experiment\n"
+        "run_experiment({'experiment': 'demo'}, Path('artifact.json'))"
+    )
+    controller = (
+        "from pathlib import Path\n"
+        "from chemrefine.engines.qiskit.artifacts.bundles import read_bundle\n"
+        "from chemrefine.engines.qiskit.experiment import QiskitExperimentEngine\n"
+        "from chemrefine.engines.qiskit.experiment_outputs import validate_experiment_output\n"
+        "schema = QiskitExperimentEngine().component_catalog()['experiment'].components['demo']\n"
+        "assert schema.options_schema['properties']['value']['default'] == 7\n"
+        "bundle = read_bundle(Path('artifact.json'))\n"
+        "validate_experiment_output('demo', bundle, {'value': 7})\n"
+    )
+    for program in (worker, controller):
+        subprocess.run([sys.executable, "-c", program], cwd=tmp_path, check=True)

@@ -10,49 +10,48 @@ from __future__ import annotations
 import json
 import shlex
 from collections.abc import Mapping
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar, Self
+from typing import Any, ClassVar
 
-import numpy as np
-from numpy.typing import NDArray
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
+from pydantic import Field, StrictInt, field_validator
 
 from chemrefine.config import StepConfig
 from chemrefine.engines import _provision
 from chemrefine.engines._input_files import TypedInputReference, typed_input_references
 from chemrefine.engines._options import EngineOptions
 from chemrefine.engines.api import BackendRequirement, ComponentCategory, RunBlock, register
-from chemrefine.engines.qiskit.backend import QiskitInputs
-from chemrefine.engines.qiskit.bundles import (
+from chemrefine.engines.qiskit.artifacts.bundles import (
     DEFAULT_MAX_BYTES,
     read_bundle,
     write_bundle,
 )
-from chemrefine.engines.qiskit.lattice import (
-    FermionicLatticeModel,
-    LatticeDynamicsOptions,
-    LatticeIntegratorOptions,
-    lattice_encoding_qubits,
+from chemrefine.engines.qiskit.backend import BACKEND_PROFILES, QiskitInputs
+from chemrefine.engines.qiskit.experiments import EXPERIMENTS as EXPERIMENTS
+from chemrefine.engines.qiskit.experiments import ExperimentResult as ExperimentResult
+from chemrefine.engines.qiskit.experiments import load_experiments
+from chemrefine.engines.qiskit.experiments.lattice import (
+    FermionicLatticeModel as FermionicLatticeModel,
 )
+from chemrefine.engines.qiskit.experiments.lattice import (
+    LatticeDynamicsOptions as LatticeDynamicsOptions,
+)
+from chemrefine.engines.qiskit.experiments.lattice import (
+    LatticeExperimentOptions as LatticeExperimentOptions,
+)
+from chemrefine.engines.qiskit.experiments.lattice import (
+    LatticeIntegratorOptions as LatticeIntegratorOptions,
+)
+from chemrefine.engines.qiskit.experiments.lattice import (
+    lattice_encoding_qubits as lattice_encoding_qubits,
+)
+from chemrefine.engines.qiskit.experiments.lattice import lattice_experiment as lattice_experiment
 from chemrefine.engines.qiskit.options import ComponentSelection
-from chemrefine.engines.qiskit.profiles import BACKEND_PROFILES
 from chemrefine.engines.qiskit.provenance import ScientificInput, experiment_provenance
-from chemrefine.engines.qiskit.registry import REGISTRIES, ComponentRegistry
+from chemrefine.engines.qiskit.registry import REGISTRIES
+from chemrefine.engines.qiskit.registry import ComponentRegistry as ComponentRegistry
 from chemrefine.errors import ConfigError
 from chemrefine.io import write_tree_file
 from chemrefine.state import JobBatch, StepContext, StepInputs, StepResults
-
-EXPERIMENTS = ComponentRegistry("experiment")
-
-
-@dataclass(frozen=True)
-class ExperimentResult:
-    """Provider-independent arrays and provenance ready for durable publication."""
-
-    kind: str
-    arrays: Mapping[str, NDArray[Any]]
-    metadata: Mapping[str, Any]
 
 
 class QiskitExperimentOptions(EngineOptions):
@@ -89,76 +88,6 @@ class QiskitExperimentOptions(EngineOptions):
             inputs[option_pointer(reference.location).removeprefix("/")] = source
             parent[leaf] = source.path.name
         return recorded, inputs
-
-
-class LatticeExperimentOptions(BaseModel):
-    """Sample an ideal lattice trajectory at explicit physical times."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
-    model: FermionicLatticeModel = Field(
-        default_factory=lambda: FermionicLatticeModel(num_sites=1, spinful=False)
-    )
-    occupied_modes: tuple[StrictInt, ...] = (0,)
-    times: tuple[float, ...] = Field((0.0, 1.0), min_length=1)
-    dynamics: LatticeIntegratorOptions = Field(default_factory=LatticeIntegratorOptions)
-
-    @model_validator(mode="after")
-    def _physical_inputs(self) -> Self:
-        """Refuse decidable occupation and allocation errors before scheduling a worker."""
-        if lattice_encoding_qubits(self.model, self.dynamics) > self.dynamics.max_qubits:
-            raise ValueError("lattice mode count exceeds max_qubits")
-        if len(set(self.occupied_modes)) != len(self.occupied_modes) or any(
-            mode < 0 or mode >= self.model.num_modes for mode in self.occupied_modes
-        ):
-            raise ValueError("occupied_modes must be distinct and within the mode count")
-        return self
-
-
-@EXPERIMENTS.register(
-    "lattice_dynamics",
-    LatticeExperimentOptions,
-    status="experimental",
-    supported_domains=(
-        "number-conserving complex lattice Hamiltonians",
-        "bounded ideal statevector trajectories",
-        "graph BKSF or open-square VC/DK local encodings",
-    ),
-    backend_requirement=BackendRequirement(extra="qiskit-fermionic", import_name="qiskit_fermions"),
-)
-def lattice_experiment(*, options: LatticeExperimentOptions, **context: Any) -> ExperimentResult:
-    """Evaluate independent time points with the same reference and integrator."""
-    from chemrefine.engines.qiskit.lattice import simulate_lattice_dynamics
-
-    # Validate the aggregate allocation before constructing any statevector.
-    required = (
-        len(options.times) * (1 << lattice_encoding_qubits(options.model, options.dynamics)) * 16
-    )
-    if required > context["max_output_bytes"]:
-        raise ConfigError("lattice trajectory exceeds max_output_bytes")
-    outcomes = [
-        simulate_lattice_dynamics(
-            options.model,
-            occupied_modes=options.occupied_modes,
-            options=LatticeDynamicsOptions(**options.dynamics.model_dump(), time=time),
-        )
-        for time in options.times
-    ]
-    return ExperimentResult(
-        kind="lattice_trajectory",
-        arrays={
-            "times": np.asarray(options.times),
-            "statevectors": np.stack([outcome.statevector for outcome in outcomes]),
-            "occupations": np.asarray([outcome.mode_occupations for outcome in outcomes]),
-            "energies": np.asarray([outcome.energy_expectation for outcome in outcomes]),
-        },
-        metadata={
-            "units": {"energy": "model_energy", "time": "hbar/model_energy", "hbar": 1},
-            "mode_order": "alpha_then_beta" if options.model.spinful else "site",
-            "model": options.model.model_dump(mode="json"),
-            "dynamics": options.dynamics.model_dump(mode="json"),
-            "observations": [outcome.as_dict() for outcome in outcomes],
-        },
-    )
 
 
 def validate_experiment(options: QiskitExperimentOptions) -> None:
@@ -343,14 +272,4 @@ class QiskitExperimentEngine(QiskitInputs):
         return (("experiment", self._options(ctx).experiment.name),)
 
 
-# Built-ins register in both the orchestrator and worker without importing SDKs.
-from chemrefine.engines.qiskit import (  # noqa: E402, F401
-    experiment_cutting,
-    experiment_double_factorized,
-    experiment_dynamics,
-    experiment_measurement,
-    experiment_rdm,
-    experiment_resources,
-    experiment_shadows,
-    experiment_spacetime,
-)
+load_experiments()

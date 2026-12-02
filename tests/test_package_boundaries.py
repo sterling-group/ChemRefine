@@ -456,7 +456,7 @@ _RAW_WRITERS: dict[tuple[str, str], str] = {
     ("engines/orca/extopt/protocol.py", "write_engrad"): "the bridge's answer to the "
     "program, written inside the job",
     (
-        "engines/qiskit/cutting.py",
+        "engines/qiskit/experiments/cutting.py",
         "plan_cutting",
     ): "private temporary directory for the isolated planner",
     (
@@ -794,9 +794,15 @@ _INSIDE_THE_JOB = "a file of the job's own, asked inside the job"
 #: about instead. An entry excuses its whole function, so it names one that asks nothing of
 #: a run's tree while driving it.
 _RAW_ASKERS: dict[tuple[str, str], str] = {
-    ("engines/qiskit/aer_diagnostics.py", "aer_build_identity"): "the installed Conda distribution",
+    (
+        "engines/qiskit/components/primitives.py",
+        "aer_build_identity",
+    ): "the installed Conda distribution",
     ("engines/qiskit/provenance.py", "source_identity"): "Git metadata of the installed source",
-    ("engines/qiskit/cutting.py", "plan_cutting"): "the isolated planner's temporary output",
+    (
+        "engines/qiskit/experiments/cutting.py",
+        "plan_cutting",
+    ): "the isolated planner's temporary output",
     ("agent_tools.py", "build_structures"): _A_PERSONS_SEEDS,
     **dict.fromkeys(
         [
