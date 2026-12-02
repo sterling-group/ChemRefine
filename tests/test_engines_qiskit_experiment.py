@@ -213,6 +213,15 @@ def test_recorded_lattice_artifact_contract():
     np.testing.assert_allclose(result.arrays["occupations"][0], [1, 0], atol=1e-12)
 
 
+def test_experiment_discovery_skips_private_helpers(tmp_path, monkeypatch):
+    """A worker-only helper can sit beside discoverable experiments without being imported."""
+    from chemrefine.engines.qiskit import experiments
+
+    (tmp_path / "_private.py").write_text("raise AssertionError('private helper loaded')")
+    monkeypatch.setattr(experiments, "__path__", [str(tmp_path)])
+    experiments.load_experiments()
+
+
 def test_drop_in_experiment_runs_and_recovers_in_fresh_processes(tmp_path):
     """A single installed module supplies both the discovered worker and its recovery contract."""
     package = Path(__file__).resolve().parents[1] / "src/chemrefine"
@@ -230,7 +239,6 @@ def test_drop_in_experiment_runs_and_recovers_in_fresh_processes(tmp_path):
         "def run(*, options, **context):\n"
         "    return ExperimentResult('demo_result', {}, {'value': options.value})\n"
     )
-    (experiments / "_private.py").write_text("raise AssertionError('private helper loaded')")
 
     worker = (
         "from pathlib import Path\n"

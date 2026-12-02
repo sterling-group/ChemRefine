@@ -147,6 +147,19 @@ def test_solver_discovery_loads_a_public_extension_once(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "former, current",
     [
+        ("active_space", "problem"),
+        ("integral_source", "problem"),
+        ("data", "integrals"),
+        ("integral_io", "integrals"),
+        ("profiles", "backend"),
+        ("operators", "context"),
+        ("reporting", "result"),
+        ("metrics", "result"),
+        ("bundles", "artifacts.bundles"),
+        ("circuit_io", "artifacts.circuit_io"),
+        ("circuit_storage", "artifacts.circuit_io"),
+        ("qpy_validation", "artifacts.qpy_validation"),
+        ("state_io", "artifacts.state_io"),
         ("components.estimators", "components.primitives"),
         ("components.samplers", "components.primitives"),
         ("aer_diagnostics", "components.primitives"),
@@ -167,6 +180,23 @@ def test_legacy_components_share_module_state(former, current):
     """Patches, provider hooks and class identities reach the canonical implementation."""
     prefix = "chemrefine.engines.qiskit."
     assert importlib.import_module(prefix + former) is importlib.import_module(prefix + current)
+
+
+def test_split_modules_preserve_scientific_imports():
+    """Historical imports still return the same class or function across module splits."""
+    from chemrefine.engines.qiskit import context, fermionic, integrals, native, problem, result
+    from chemrefine.engines.qiskit.components import krylov, subspace_algorithms
+    from chemrefine.engines.qiskit.solvers import extended_sqd, skqd, sqd, sqdrift
+
+    assert fermionic.PreparedProblem is problem.PreparedProblem
+    assert fermionic.to_ffsim_hamiltonian is integrals.to_ffsim_hamiltonian
+    assert fermionic._chemist_tensor is integrals._chemist_tensor
+    assert native.NativeSolveRequest is context.NativeSolveRequest
+    assert native.summarize_native is result.summarize_native
+    assert krylov.ExtendedSQDOptions is extended_sqd.ExtendedSQDOptions
+    assert krylov.build_skqd is skqd.build_skqd
+    assert subspace_algorithms.SQDOptions is sqd.SQDOptions
+    assert subspace_algorithms.build_sqdrift is sqdrift.build_sqdrift
 
 
 def test_legacy_solver_names_remain_available_on_the_component_package(monkeypatch):
