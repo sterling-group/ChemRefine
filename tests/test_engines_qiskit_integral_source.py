@@ -9,11 +9,14 @@ from pathlib import Path
 import pytest
 
 from chemrefine.config import StepConfig
-from chemrefine.engines.qiskit.data import ElectronicStructureData, MolecularMetadata
 from chemrefine.engines.qiskit.engine import QiskitEngine
-from chemrefine.engines.qiskit.integral_io import save_integrals
-from chemrefine.engines.qiskit.integral_source import prepare_integral_job
+from chemrefine.engines.qiskit.integrals import (
+    ElectronicStructureData,
+    MolecularMetadata,
+    save_integrals,
+)
 from chemrefine.engines.qiskit.options import QiskitOptions
+from chemrefine.engines.qiskit.problem import prepare_integral_job
 from chemrefine.engines.qiskit.workflow import run_job
 from chemrefine.errors import ConfigError, OutputParseError
 from chemrefine.input_files import declared_input_files, resolve_input_file_options
@@ -85,7 +88,7 @@ def test_integral_pipeline_refuses_mismatched_or_incomplete_identity(source, cha
 @pytest.mark.parametrize("changed", ["descriptor", "payload"])
 def test_integral_provenance_refuses_an_input_replaced_after_loading(source, monkeypatch, changed):
     """A prepared problem may never be attributed to newer bytes under the same filename."""
-    from chemrefine.engines.qiskit import integral_source
+    from chemrefine.engines.qiskit import problem as integral_source
 
     data, path, xyz = source
     original = integral_source.prepare_problem

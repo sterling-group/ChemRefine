@@ -14,7 +14,7 @@ from ase import Atoms
 
 from chemrefine.config import Config, StepConfig
 from chemrefine.engines.api import ArtifactEngine, JobExecutable, TemplateDriven
-from chemrefine.engines.qiskit.bundles import bundle_dependencies, read_bundle
+from chemrefine.engines.qiskit.artifacts.bundles import bundle_dependencies, read_bundle
 from chemrefine.engines.qiskit.experiment import (
     EXPERIMENTS,
     ExperimentResult,

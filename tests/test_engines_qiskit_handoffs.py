@@ -13,12 +13,12 @@ from ase import Atoms
 from qiskit.quantum_info import SparsePauliOp, Statevector
 
 from chemrefine.config import load_config
-from chemrefine.engines.qiskit.bundles import read_bundle
-from chemrefine.engines.qiskit.circuit_io import load_circuit
-from chemrefine.engines.qiskit.data import ElectronicStructureData
+from chemrefine.engines.qiskit.artifacts.bundles import read_bundle
+from chemrefine.engines.qiskit.artifacts.circuit_io import load_circuit
+from chemrefine.engines.qiskit.artifacts.state_io import validate_state_references
+from chemrefine.engines.qiskit.integrals import ElectronicStructureData
 from chemrefine.engines.qiskit.options import QiskitOptions
 from chemrefine.engines.qiskit.problem import prepare_problem
-from chemrefine.engines.qiskit.state_io import validate_state_references
 from chemrefine.engines.qiskit.workflow import run_problem, validate_options
 from chemrefine.errors import ConfigError
 from chemrefine.scaffold import scaffold_templates
@@ -296,8 +296,8 @@ def test_circuit_recovery_enforces_configured_limit_and_allows_larger_declared_c
     h2, tmp_path, monkeypatch
 ):
     """Recovery uses the same configured numeric budget as publication, without huge allocations."""
-    from chemrefine.engines.qiskit import state_io
-    from chemrefine.engines.qiskit.circuit_io import save_circuit
+    from chemrefine.engines.qiskit.artifacts import state_io
+    from chemrefine.engines.qiskit.artifacts.circuit_io import save_circuit
     from chemrefine.errors import OutputParseError
 
     result = run_problem(h2, options={"algorithm": "vqe", "circuit_export": {}})
@@ -319,7 +319,7 @@ def test_engine_forwards_configured_circuit_budget_to_local_validation(
     from types import SimpleNamespace
 
     from chemrefine.config import StepConfig
-    from chemrefine.engines.qiskit import state_io
+    from chemrefine.engines.qiskit.artifacts import state_io
     from chemrefine.engines.qiskit.engine import QiskitEngine
     from chemrefine.state import StepInputs
 
@@ -340,7 +340,7 @@ def test_engine_forwards_configured_circuit_budget_to_local_validation(
 
 def test_raw_qpy_decode_type_error_is_an_actionable_configuration_failure(tmp_path):
     """Malformed raw QPY has the same normalized failure contract as a circuit bundle."""
-    from chemrefine.engines.qiskit.experiment_measurement import read_circuit
+    from chemrefine.engines.qiskit.experiments.measurement import read_circuit
 
     path = tmp_path / "malformed.qpy"
     path.write_bytes(b"QISKIT\x0d" + b"\0" * 100)
@@ -353,8 +353,8 @@ def test_shadow_handoff_requires_the_full_jordan_wigner_occupation_register(h2, 
     """Real exported JW preparations run; reduced or contradictory occupations are rejected."""
     from dataclasses import replace
 
-    from chemrefine.engines.qiskit.circuit_io import save_circuit
-    from chemrefine.engines.qiskit.experiment_shadows import (
+    from chemrefine.engines.qiskit.artifacts.circuit_io import save_circuit
+    from chemrefine.engines.qiskit.experiments.shadows import (
         ShadowExperimentOptions,
         shadow_experiment,
     )
@@ -401,7 +401,7 @@ def test_shadow_handoff_requires_the_full_jordan_wigner_occupation_register(h2, 
 
 def test_experiment_dependencies_hash_bound_payload_and_ignore_unrelated_pointers(h2, tmp_path):
     """Only declared circuit fields contribute bundle payloads to generic dependency hashing."""
-    from chemrefine.engines.qiskit.circuit_io import save_circuit
+    from chemrefine.engines.qiskit.artifacts.circuit_io import save_circuit
     from chemrefine.engines.qiskit.experiment import QiskitExperimentEngine
 
     result = run_problem(h2, options={"algorithm": "vqe", "circuit_export": {}})

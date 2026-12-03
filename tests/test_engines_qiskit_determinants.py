@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from chemrefine.engines.qiskit.determinants import (
+from chemrefine.engines.qiskit.solvers.determinants import (
     DeterminantState,
     FermionicHamiltonian,
     FermionTerm,

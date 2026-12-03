@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from chemrefine.engines.qiskit.data import ElectronicStructureData, MolecularMetadata
+from chemrefine.engines.qiskit.integrals import ElectronicStructureData, MolecularMetadata
 from chemrefine.engines.qiskit.options import ActiveSpaceOptions, QiskitOptions
 from chemrefine.errors import ConfigError
 

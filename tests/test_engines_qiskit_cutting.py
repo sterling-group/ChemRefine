@@ -14,7 +14,8 @@ from pydantic import ValidationError
 from qiskit import ClassicalRegister, QuantumCircuit, qpy
 
 from chemrefine.engines.qiskit.context import SamplerResource
-from chemrefine.engines.qiskit.cutting import (
+from chemrefine.engines.qiskit.cutting_worker import generation_budget, without_barriers
+from chemrefine.engines.qiskit.experiments.cutting import (
     CuttingOptions,
     CuttingPlan,
     WireCut,
@@ -22,7 +23,6 @@ from chemrefine.engines.qiskit.cutting import (
     plan_cutting,
     validate_cutting_input,
 )
-from chemrefine.engines.qiskit.cutting_worker import generation_budget, without_barriers
 from chemrefine.engines.qiskit.options import ComponentSelection
 from chemrefine.engines.qiskit.registry import SAMPLERS
 from chemrefine.errors import ConfigError
@@ -318,7 +318,7 @@ def test_partition_and_record_descriptor_budgets_precede_generation():
 @pytest.mark.parametrize("fault", ["manifest", "qpy", "counts", "max_circuits", "missing"])
 def test_parent_rejects_oversized_or_inconsistent_child_publication(monkeypatch, fault):
     """Parent-side bounds remain authoritative even if a planner publishes bad output."""
-    from chemrefine.engines.qiskit import cutting
+    from chemrefine.engines.qiskit.experiments import cutting
 
     options = CuttingOptions(max_qpy_bytes=1000, max_subexperiments=1)
 

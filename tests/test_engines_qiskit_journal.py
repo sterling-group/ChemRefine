@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
-from chemrefine.engines.qiskit.journal import (
+from chemrefine.engines.qiskit.components.journal import (
     JournaledJob,
     JournalRecord,
     RequestJournal,
@@ -205,7 +205,7 @@ def test_invalid_returned_id_retains_ambiguous_record(tmp_path):
 
 def test_journal_uses_file_sync_on_platforms_without_directory_descriptors(tmp_path, monkeypatch):
     """The Windows path still flushes the file before its atomic replacement."""
-    from chemrefine.engines.qiskit import journal
+    from chemrefine.engines.qiskit.components import journal
 
     calls = []
     original = journal.os.fsync

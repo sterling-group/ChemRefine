@@ -7,13 +7,13 @@ import pytest
 
 pytest.importorskip("openfermion")
 
-from chemrefine.engines.qiskit.data import ElectronicStructureData
-from chemrefine.engines.qiskit.factorized_resources import (
+from chemrefine.engines.qiskit.experiments.factorized_resources import (
     FactorizedResourceOptions,
     THCFactors,
     estimate_factorized_resources,
 )
-from chemrefine.engines.qiskit.resources import QPEBudget
+from chemrefine.engines.qiskit.experiments.resources import QPEBudget
+from chemrefine.engines.qiskit.integrals import ElectronicStructureData
 from chemrefine.errors import ConfigError
 
 
@@ -216,10 +216,10 @@ def test_provider_nonpositive_or_nonfinite_costs_are_rejected(monkeypatch, bad):
 @pytest.mark.parametrize("method", ["df", "thc"])
 def test_factorized_artifact_loads_integral_and_factor_bundles(tmp_path, method):
     """Both provider branches run through the real durable artifact adapter."""
-    from chemrefine.engines.qiskit.bundles import read_bundle
+    from chemrefine.engines.qiskit.artifacts.bundles import read_bundle
     from chemrefine.engines.qiskit.experiment import run_experiment
-    from chemrefine.engines.qiskit.factorized_resources import save_thc_factors
-    from chemrefine.engines.qiskit.integral_io import save_integrals
+    from chemrefine.engines.qiskit.experiments.factorized_resources import save_thc_factors
+    from chemrefine.engines.qiskit.integrals import save_integrals
 
     data, factors = problem()
     path = tmp_path / "result.json"

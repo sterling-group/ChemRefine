@@ -11,7 +11,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import numpy as np
 import pytest
 
-from chemrefine.engines.qiskit import bundles
+from chemrefine.engines.qiskit.artifacts import bundles
 from chemrefine.errors import ConfigError, OutputParseError, OutputTreeError
 
 

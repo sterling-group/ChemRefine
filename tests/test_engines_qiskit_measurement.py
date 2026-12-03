@@ -7,14 +7,14 @@ import pytest
 from qiskit import QuantumCircuit
 from qiskit.quantum_info import Pauli, SparsePauliOp, Statevector
 
-from chemrefine.engines.qiskit.measurement import (
+from chemrefine.engines.qiskit.components.sampling import SampleBatch
+from chemrefine.engines.qiskit.experiments.measurement import (
     MeasurementOptions,
     group_statistics,
     measure_observable,
     measurement_groups,
 )
 from chemrefine.engines.qiskit.options import ComponentSelection
-from chemrefine.engines.qiskit.sampling import SampleBatch
 from chemrefine.errors import ConfigError
 
 

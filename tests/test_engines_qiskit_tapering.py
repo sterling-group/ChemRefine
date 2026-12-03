@@ -10,13 +10,16 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from chemrefine.engines.qiskit.components.initial_states import build_selected_reference
-from chemrefine.engines.qiskit.data import ElectronicStructureData
-from chemrefine.engines.qiskit.mapping import map_problem
+from chemrefine.engines.qiskit.components.initialization import build_selected_reference
+from chemrefine.engines.qiskit.components.mappers import map_problem
+from chemrefine.engines.qiskit.components.tapering import (
+    Z2TaperingOptions,
+    build_tapering_transform,
+)
+from chemrefine.engines.qiskit.integrals import ElectronicStructureData
 from chemrefine.engines.qiskit.options import ComponentSelection
 from chemrefine.engines.qiskit.problem import prepare_problem
 from chemrefine.engines.qiskit.registry import ANSATZE, INITIAL_STATES
-from chemrefine.engines.qiskit.tapering import Z2TaperingOptions, build_tapering_transform
 from chemrefine.engines.qiskit.workflow import run_problem
 from chemrefine.errors import ConfigError
 

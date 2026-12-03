@@ -6,10 +6,11 @@ from typing import Any
 import numpy as np
 import pytest
 
-from chemrefine.engines.qiskit.bundles import read_bundle, write_bundle
-from chemrefine.engines.qiskit.data import ElectronicStructureData, MolecularMetadata
-from chemrefine.engines.qiskit.integral_io import (
+from chemrefine.engines.qiskit.artifacts.bundles import read_bundle, write_bundle
+from chemrefine.engines.qiskit.integrals import (
     INTEGRAL_ARRAY_FIELDS,
+    ElectronicStructureData,
+    MolecularMetadata,
     load_integrals,
     save_integrals,
 )

@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from chemrefine.engines.qiskit.lattice import (
+from chemrefine.engines.qiskit.experiments.lattice import (
     FermionicLatticeModel,
     LatticeDynamicsOptions,
     LatticeEdge,
@@ -204,7 +204,7 @@ def test_mapping_contract_rejects_noncommuting_blocks_and_superposed_references(
     _require_stack()
     from qiskit.quantum_info import SparseObservable, SparsePauliOp
 
-    from chemrefine.engines.qiskit import lattice
+    from chemrefine.engines.qiskit.experiments import lattice
 
     mapper = lattice._mapper("jordan_wigner")
 

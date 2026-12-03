@@ -13,7 +13,6 @@ from typing import Any
 
 import numpy as np
 
-from chemrefine.engines.qiskit import components as _builtins  # noqa: F401
 from chemrefine.engines.qiskit.assembly import assemble_components
 from chemrefine.engines.qiskit.components.mappers import map_problem
 from chemrefine.engines.qiskit.context import (
@@ -29,10 +28,8 @@ from chemrefine.engines.qiskit.registry import (
 )
 from chemrefine.engines.qiskit.result import QiskitRunResult as QiskitRunResult
 from chemrefine.engines.qiskit.result import jsonable, summarize_native, summarize_result
-from chemrefine.engines.qiskit.solvers import load_solvers
+from chemrefine.engines.qiskit.solvers import load_solvers as load_solvers
 from chemrefine.errors import ConfigError
-
-load_solvers()
 
 logger = logging.getLogger(__name__)
 EvaluationCallback = Callable[[dict[str, Any]], None]

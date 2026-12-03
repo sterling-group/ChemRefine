@@ -7,16 +7,16 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from chemrefine.engines.qiskit.determinants import (
-    DeterminantState,
-    FermionicHamiltonian,
-    ReducedDensityMatrices,
-)
-from chemrefine.engines.qiskit.rdm_reconstruction import (
+from chemrefine.engines.qiskit.experiments.rdm_reconstruction import (
     RDMReconstructionOptions,
     dqg_matrices,
     rdm_constraint_diagnostics,
     reconstruct_rdms,
+)
+from chemrefine.engines.qiskit.solvers.determinants import (
+    DeterminantState,
+    FermionicHamiltonian,
+    ReducedDensityMatrices,
 )
 from chemrefine.errors import ConfigError
 
@@ -143,9 +143,12 @@ def test_reconstruction_options_are_frozen_strict_and_finite():
 
 
 def test_reconstruction_artifact_preflight_is_sdk_free_and_never_solves_bad_inputs(tmp_path):
-    from chemrefine.engines.qiskit.bundles import write_bundle
+    from chemrefine.engines.qiskit.artifacts.bundles import write_bundle
     from chemrefine.engines.qiskit.experiment import QiskitExperimentEngine
-    from chemrefine.engines.qiskit.experiment_rdm import RDMExperimentOptions, rdm_experiment
+    from chemrefine.engines.qiskit.experiments.rdm_reconstruction import (
+        RDMExperimentOptions,
+        rdm_experiment,
+    )
 
     path = write_bundle(tmp_path / "wrong.json", kind="determinant_states", arrays={}, metadata={})
     options = RDMExperimentOptions(rdm_bundle_path=str(path), reconstruction={"num_particles": 1})
@@ -189,7 +192,7 @@ def test_reconstruction_example_filing_covers_every_public_nested_control():
 
     import yaml
 
-    from chemrefine.engines.qiskit.experiment_rdm import RDMExperimentOptions
+    from chemrefine.engines.qiskit.experiments.rdm_reconstruction import RDMExperimentOptions
 
     root = Path(__file__).resolve().parents[1] / "examples/tutorials/qiskit_experiment"
     options = yaml.safe_load((root / "rdm_reconstruction.yaml").read_text())["steps"][1]["options"][

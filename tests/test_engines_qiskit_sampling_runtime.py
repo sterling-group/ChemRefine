@@ -9,15 +9,18 @@ from qiskit.primitives import StatevectorSampler
 from qiskit.providers.basic_provider import BasicSimulator
 from qiskit.quantum_info import SparsePauliOp
 
+from chemrefine.engines.qiskit.components.journal import RequestJournal, read_journal
+from chemrefine.engines.qiskit.components.runtime import RuntimePrimitive
+from chemrefine.engines.qiskit.components.runtime_options import RuntimeSamplerOptions
+from chemrefine.engines.qiskit.components.sampling import SamplingSession
 from chemrefine.engines.qiskit.context import SamplerResource
-from chemrefine.engines.qiskit.journal import RequestJournal, read_journal
-from chemrefine.engines.qiskit.measurement import MeasurementOptions, measure_observable
+from chemrefine.engines.qiskit.experiments.measurement import MeasurementOptions, measure_observable
+from chemrefine.engines.qiskit.experiments.shadows import (
+    FermionicShadowOptions,
+    collect_fermionic_shadows,
+)
 from chemrefine.engines.qiskit.options import ComponentSelection
 from chemrefine.engines.qiskit.registry import SAMPLERS, ComponentSpec
-from chemrefine.engines.qiskit.runtime import RuntimePrimitive
-from chemrefine.engines.qiskit.runtime_options import RuntimeSamplerOptions
-from chemrefine.engines.qiskit.sampling import SamplingSession
-from chemrefine.engines.qiskit.shadows import FermionicShadowOptions, collect_fermionic_shadows
 from chemrefine.errors import ConfigError
 
 pytestmark = pytest.mark.filterwarnings(

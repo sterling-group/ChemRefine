@@ -507,7 +507,7 @@ def test_dashboard_status_results_failures(client: Any, tmp_path: Path):
 def test_dashboard_preserves_aer_provider_failure_and_remediation(client: Any, tmp_path: Path):
     """The existing failure panel exposes the original provider error without another schema."""
     from chemrefine.cache import save_failure_records
-    from chemrefine.engines.qiskit.aer_diagnostics import AerRun
+    from chemrefine.engines.qiskit.components.primitives import AerRun
     from chemrefine.state import FailureKind, FailureRecord
 
     config = _reported_tree(tmp_path)

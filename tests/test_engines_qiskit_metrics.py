@@ -9,11 +9,12 @@ from typing import Any, cast
 
 import pytest
 
-from chemrefine.engines.qiskit.metrics import (
+from chemrefine.engines.qiskit.result import (
+    CircuitMetrics,
+    QiskitRunResult,
     logical_circuit_metrics,
     transpiled_circuit_metrics,
 )
-from chemrefine.engines.qiskit.result import CircuitMetrics, QiskitRunResult
 
 
 def test_result_sidecar_preserves_existing_diagnostics() -> None:

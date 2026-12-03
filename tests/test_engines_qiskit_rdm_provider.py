@@ -8,24 +8,24 @@ cp = pytest.importorskip(
 )
 pytest.importorskip("scs", reason="RDM numerical provider requires approved SCS installation")
 
-from chemrefine.engines.qiskit.bundles import read_bundle, write_bundle  # noqa: E402
-from chemrefine.engines.qiskit.data import ElectronicStructureData  # noqa: E402
-from chemrefine.engines.qiskit.determinants import (  # noqa: E402
+from chemrefine.engines.qiskit.artifacts.bundles import read_bundle, write_bundle  # noqa: E402
+from chemrefine.engines.qiskit.experiment import run_experiment  # noqa: E402
+from chemrefine.engines.qiskit.experiments.rdm_reconstruction import (  # noqa: E402
+    RDMExperimentOptions,
+    RDMReconstructionOptions,
+    rdm_constraint_diagnostics,
+    rdm_experiment,
+    reconstruct_rdms,
+)
+from chemrefine.engines.qiskit.integrals import (  # noqa: E402
+    ElectronicStructureData,
+    save_integrals,
+)
+from chemrefine.engines.qiskit.solvers.determinants import (  # noqa: E402
     DeterminantState,
     FermionicHamiltonian,
     FermionTerm,
     ReducedDensityMatrices,
-)
-from chemrefine.engines.qiskit.experiment import run_experiment  # noqa: E402
-from chemrefine.engines.qiskit.experiment_rdm import (  # noqa: E402
-    RDMExperimentOptions,
-    rdm_experiment,
-)
-from chemrefine.engines.qiskit.integral_io import save_integrals  # noqa: E402
-from chemrefine.engines.qiskit.rdm_reconstruction import (  # noqa: E402
-    RDMReconstructionOptions,
-    rdm_constraint_diagnostics,
-    reconstruct_rdms,
 )
 from chemrefine.errors import ConfigError  # noqa: E402
 
@@ -182,7 +182,7 @@ def test_reject_failed_or_missing_primal_and_explicitly_accept_inaccurate_status
     ["contraction_residual", "one_body_minimum_eigenvalue", "one_body_maximum_eigenvalue", "D"],
 )
 def test_solver_status_does_not_override_measured_feasibility(monkeypatch, violation):
-    import chemrefine.engines.qiskit.rdm_reconstruction as module
+    import chemrefine.engines.qiskit.experiments.rdm_reconstruction as module
 
     original = module.rdm_constraint_diagnostics
 

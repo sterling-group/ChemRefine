@@ -11,14 +11,16 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from chemrefine.engines.qiskit import adaptive
 from chemrefine.engines.qiskit.assembly import assemble_components
-from chemrefine.engines.qiskit.components.adaptive import AdaptiveOptions, CEOOptions
-from chemrefine.engines.qiskit.context import AnsatzArtifacts, EstimatorResource, SamplerResource
-from chemrefine.engines.qiskit.data import ElectronicStructureData
-from chemrefine.engines.qiskit.mapping import map_problem
-from chemrefine.engines.qiskit.native import NativeSolveRequest
-from chemrefine.engines.qiskit.operators import OperatorPool
+from chemrefine.engines.qiskit.components.mappers import map_problem
+from chemrefine.engines.qiskit.context import (
+    AnsatzArtifacts,
+    EstimatorResource,
+    NativeSolveRequest,
+    OperatorPool,
+    SamplerResource,
+)
+from chemrefine.engines.qiskit.integrals import ElectronicStructureData
 from chemrefine.engines.qiskit.options import QiskitOptions
 from chemrefine.engines.qiskit.problem import prepare_problem
 from chemrefine.engines.qiskit.registry import (
@@ -27,6 +29,8 @@ from chemrefine.engines.qiskit.registry import (
     consumed_component_categories,
     validate_component_graph,
 )
+from chemrefine.engines.qiskit.solvers import adaptive
+from chemrefine.engines.qiskit.solvers.adaptive import AdaptiveOptions, CEOOptions
 from chemrefine.engines.qiskit.workflow import run_problem
 from chemrefine.errors import ConfigError
 

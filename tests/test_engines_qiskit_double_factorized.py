@@ -5,12 +5,12 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from chemrefine.engines.qiskit.data import ElectronicStructureData
-from chemrefine.engines.qiskit.double_factorized import (
+from chemrefine.engines.qiskit.experiments.double_factorized import (
     DoubleFactorizedOptions,
     build_double_factorized_evolution,
     simulate_double_factorized_evolution,
 )
+from chemrefine.engines.qiskit.integrals import ElectronicStructureData
 from chemrefine.errors import ConfigError
 
 

@@ -7,10 +7,14 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from chemrefine.engines.qiskit.components.sampling import (
+    SampleBatch,
+    SamplingSession,
+    sample_circuit,
+)
 from chemrefine.engines.qiskit.context import SamplerResource
 from chemrefine.engines.qiskit.options import ComponentSelection, QiskitOptions
 from chemrefine.engines.qiskit.registry import SAMPLERS, ComponentSpec, NoComponentOptions
-from chemrefine.engines.qiskit.sampling import SampleBatch, SamplingSession, sample_circuit
 from chemrefine.engines.qiskit.workflow import validate_options
 from chemrefine.errors import ConfigError
 
@@ -232,7 +236,7 @@ def test_session_lifetime_validation_cleanup_and_compiler_options(monkeypatch):
 
 def test_seeded_custom_provider_requires_explicit_stream_support(monkeypatch):
     """A provider-specific integer seed cannot silently restart on every request."""
-    from chemrefine.engines.qiskit.components.samplers import StatevectorSamplerOptions
+    from chemrefine.engines.qiskit.components.primitives import StatevectorSamplerOptions
 
     closed = []
     spec = ComponentSpec(

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from chemrefine.engines.qiskit import aer_diagnostics as diagnostics
+from chemrefine.engines.qiskit.components import primitives as diagnostics
 from chemrefine.errors import ConfigError
 
 
@@ -109,13 +109,14 @@ def test_real_aer_primitive_reports_failure_before_postprocessing(monkeypatch, p
     from qiskit import QuantumCircuit
     from qiskit.quantum_info import SparsePauliOp
 
-    from chemrefine.engines.qiskit.components.estimators import (
+    from chemrefine.engines.qiskit.components.primitives import (
+        AerSamplerOptions,
         AerShotsEstimatorOptions,
         AerStatevectorEstimatorOptions,
+        build_aer_sampler,
         build_aer_shots_estimator,
         build_aer_statevector_estimator,
     )
-    from chemrefine.engines.qiskit.components.samplers import AerSamplerOptions, build_aer_sampler
 
     def failed(self, *args, **kwargs):
         return SimpleNamespace(

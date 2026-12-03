@@ -17,8 +17,11 @@ from chemrefine.engines.qiskit.components.ansatze import (
     build_ucc,
     build_uccsd,
 )
-from chemrefine.engines.qiskit.context import ElectronicStructureContext
-from chemrefine.engines.qiskit.operators import OperatorPool, ucc_pool_metadata
+from chemrefine.engines.qiskit.context import (
+    ElectronicStructureContext,
+    OperatorPool,
+    ucc_pool_metadata,
+)
 from chemrefine.errors import ConfigError
 
 pytestmark = [
@@ -167,8 +170,8 @@ def test_reordered_h2_uccsd_vqe_matches_exact_reference():
     from qiskit_algorithms.optimizers import SLSQP
     from qiskit_nature.second_q.mappers import JordanWignerMapper
 
-    from chemrefine.engines.qiskit.components.initial_states import build_hartree_fock
-    from chemrefine.engines.qiskit.data import ElectronicStructureData
+    from chemrefine.engines.qiskit.components.initialization import build_hartree_fock
+    from chemrefine.engines.qiskit.integrals import ElectronicStructureData
     from chemrefine.engines.qiskit.options import ActiveSpaceOptions
     from chemrefine.engines.qiskit.problem import prepare_problem
     from chemrefine.engines.qiskit.registry import NoComponentOptions

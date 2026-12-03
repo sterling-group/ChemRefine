@@ -26,38 +26,20 @@ from pydantic import BaseModel, ConfigDict, Field
 from chemrefine.config import Config, StepConfig, load_config
 from chemrefine.engines import known_backend_extras, preflight_backends
 from chemrefine.engines.api import BackendRequirement, ProvisionableEngine, get_engine
-from chemrefine.engines.qiskit import assembly, problem, reporting, workflow
-from chemrefine.engines.qiskit.components.algorithms import (
-    AdaptVQEOptions,
-    _require,
-    build_adapt_vqe,
-    build_exact,
-    build_vqe,
-)
+from chemrefine.engines.qiskit import assembly, problem, workflow
+from chemrefine.engines.qiskit import result as reporting
 from chemrefine.engines.qiskit.components.ansatze import (
     EfficientSU2Options,
     UCCSDOptions,
     build_efficient_su2,
     build_uccsd,
 )
-from chemrefine.engines.qiskit.components.estimators import (
-    AerShotsEstimatorOptions,
-    AerStatevectorEstimatorOptions,
-    BasicBackendEstimatorOptions,
-    StatevectorEstimatorOptions,
-    build_aer_shots_estimator,
-    build_aer_statevector_estimator,
-    build_basic_backend_estimator,
-    build_statevector_estimator,
-)
-from chemrefine.engines.qiskit.components.initial_points import (
+from chemrefine.engines.qiskit.components.initialization import (
     RandomInitialPointOptions,
     _parameter_count,
+    build_hartree_fock,
     build_random_initial_point,
     build_zero_initial_point,
-)
-from chemrefine.engines.qiskit.components.initial_states import (
-    build_hartree_fock,
     build_zero_state,
 )
 from chemrefine.engines.qiskit.components.mappers import (
@@ -72,6 +54,16 @@ from chemrefine.engines.qiskit.components.optimizers import (
     build_cobyla,
     build_slsqp,
     build_spsa,
+)
+from chemrefine.engines.qiskit.components.primitives import (
+    AerShotsEstimatorOptions,
+    AerStatevectorEstimatorOptions,
+    BasicBackendEstimatorOptions,
+    StatevectorEstimatorOptions,
+    build_aer_shots_estimator,
+    build_aer_statevector_estimator,
+    build_basic_backend_estimator,
+    build_statevector_estimator,
 )
 from chemrefine.engines.qiskit.context import (
     AlgorithmArtifacts,
@@ -96,6 +88,13 @@ from chemrefine.engines.qiskit.registry import (
     ComponentSpec,
     NoComponentOptions,
     validate_component_graph,
+)
+from chemrefine.engines.qiskit.solvers.ground_state import (
+    AdaptVQEOptions,
+    _require,
+    build_adapt_vqe,
+    build_exact,
+    build_vqe,
 )
 from chemrefine.errors import ConfigError
 from chemrefine.ids import require_template
@@ -633,7 +632,7 @@ def test_qiskit_engine_is_registered_and_provisionable() -> None:
     assert engine.backend_requirement(aer).extra == "qiskit-aer"
     assert engine.backend_requirement(aer).import_name == "qiskit_aer"
     assert engine.backend_requirement({**aer, "algorithm": "exact"}).extra == "qiskit"
-    from chemrefine.engines.qiskit.profiles import BACKEND_PROFILES
+    from chemrefine.engines.qiskit.backend import BACKEND_PROFILES
 
     assert engine.backend_extras() == BACKEND_PROFILES.names()
     assert {"qiskit", "qiskit-aer"} <= known_backend_extras()

@@ -276,7 +276,7 @@ def worker(payload: dict) -> dict:
                 "traceback": traceback.format_exc(),
             }
         )
-    from chemrefine.engines.qiskit.reporting import jsonable
+    from chemrefine.engines.qiskit.result import jsonable
 
     return cast("dict", jsonable({"rows": rows}))
 

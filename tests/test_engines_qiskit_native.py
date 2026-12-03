@@ -9,7 +9,7 @@ import pytest
 
 from chemrefine.engines.api import BackendRequirement
 from chemrefine.engines.qiskit.backend import QiskitBackend
-from chemrefine.engines.qiskit.native import NativeOutcome, NativeSolveRequest, summarize_native
+from chemrefine.engines.qiskit.context import NativeOutcome, NativeSolveRequest
 from chemrefine.engines.qiskit.options import QiskitOptions
 from chemrefine.engines.qiskit.registry import (
     ALGORITHMS,
@@ -18,6 +18,7 @@ from chemrefine.engines.qiskit.registry import (
     ComponentSpec,
     NoComponentOptions,
 )
+from chemrefine.engines.qiskit.result import summarize_native
 from chemrefine.engines.qiskit.workflow import run_problem
 from chemrefine.errors import ConfigError
 

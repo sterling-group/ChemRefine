@@ -9,10 +9,9 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from chemrefine.engines.qiskit.components.spectra import QEOMOptions, VQDOptions
+from chemrefine.engines.qiskit.components.mappers import map_problem
 from chemrefine.engines.qiskit.context import EstimatorResource
-from chemrefine.engines.qiskit.data import ElectronicStructureData
-from chemrefine.engines.qiskit.mapping import map_problem
+from chemrefine.engines.qiskit.integrals import ElectronicStructureData
 from chemrefine.engines.qiskit.problem import prepare_problem
 from chemrefine.engines.qiskit.registry import (
     ESTIMATORS,
@@ -20,7 +19,8 @@ from chemrefine.engines.qiskit.registry import (
     ComponentSpec,
     NoComponentOptions,
 )
-from chemrefine.engines.qiskit.spectra import (
+from chemrefine.engines.qiskit.solvers.spectra import QEOMOptions, VQDOptions
+from chemrefine.engines.qiskit.solvers.spectral_math import (
     energy_residual,
     optimizer_termination,
     residual_hamiltonian,

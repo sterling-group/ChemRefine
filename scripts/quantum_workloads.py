@@ -71,10 +71,10 @@ def primitive(case: dict, device: str):
     from qiskit import QuantumCircuit
     from qiskit.quantum_info import SparsePauliOp, Statevector
 
-    from chemrefine.engines.qiskit.execution import logical_estimator
+    from chemrefine.engines.qiskit.components.primitives import logical_estimator
+    from chemrefine.engines.qiskit.components.sampling import SamplingSession
     from chemrefine.engines.qiskit.options import ComponentSelection
     from chemrefine.engines.qiskit.registry import ESTIMATORS
-    from chemrefine.engines.qiskit.sampling import SamplingSession
 
     n = case["qubits"]
     rng = np.random.default_rng(case["seed"])
@@ -179,8 +179,8 @@ def primitive(case: dict, device: str):
 
 def molecular(case: dict, device: str):
     """Prepare deterministic integral problems and exercise every molecular solver."""
-    from chemrefine.engines.qiskit.data import ElectronicStructureData
-    from chemrefine.engines.qiskit.mapping import map_problem
+    from chemrefine.engines.qiskit.components.mappers import map_problem
+    from chemrefine.engines.qiskit.integrals import ElectronicStructureData
     from chemrefine.engines.qiskit.options import ComponentSelection, QiskitOptions
     from chemrefine.engines.qiskit.problem import prepare_problem
     from chemrefine.engines.qiskit.registry import (
@@ -299,7 +299,7 @@ def tutorial(case: dict, device: str):
     """Time public artifact workflows, preserving all generated input/output bundles."""
     import yaml
 
-    from chemrefine.engines.qiskit.bundles import read_bundle
+    from chemrefine.engines.qiskit.artifacts.bundles import read_bundle
     from chemrefine.engines.qiskit.experiment import (
         EXPERIMENTS,
         QiskitExperimentOptions,

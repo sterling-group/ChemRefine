@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from chemrefine.engines.qiskit.bundles import read_bundle, write_bundle
+from chemrefine.engines.qiskit.artifacts.bundles import read_bundle, write_bundle
 from chemrefine.engines.qiskit.experiment import EXPERIMENTS, LatticeExperimentOptions
 from chemrefine.engines.qiskit.experiment_outputs import (
     register_experiment_output,
@@ -124,8 +124,11 @@ def _case(name):
         }
         return "double_factorized_trajectory", arrays, metadata, options
     if name == "pauli_measurement":
-        from chemrefine.engines.qiskit.measurement import MeasurementOptions
-        from chemrefine.engines.qiskit.measurement_validation import BIT_ORDER, TABLEAU_CONVENTION
+        from chemrefine.engines.qiskit.experiments.measurement import MeasurementOptions
+        from chemrefine.engines.qiskit.experiments.measurement_validation import (
+            BIT_ORDER,
+            TABLEAU_CONVENTION,
+        )
 
         options = {
             "observable": {"Z": 1.0},

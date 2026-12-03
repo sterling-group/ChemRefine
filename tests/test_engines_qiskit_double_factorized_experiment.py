@@ -5,10 +5,9 @@ import io
 import numpy as np
 import pytest
 
-from chemrefine.engines.qiskit.bundles import read_bundle
-from chemrefine.engines.qiskit.data import ElectronicStructureData
+from chemrefine.engines.qiskit.artifacts.bundles import read_bundle
 from chemrefine.engines.qiskit.experiment import QiskitExperimentEngine, run_experiment
-from chemrefine.engines.qiskit.integral_io import save_integrals
+from chemrefine.engines.qiskit.integrals import ElectronicStructureData, save_integrals
 from chemrefine.errors import ConfigError
 
 
@@ -100,11 +99,11 @@ def test_double_factorized_example_exercises_every_public_nested_knob():
 
     import yaml
 
-    from chemrefine.engines.qiskit.double_factorized import DoubleFactorizedIntegratorOptions
-    from chemrefine.engines.qiskit.experiment_double_factorized import (
+    from chemrefine.engines.qiskit.experiments.double_factorized import (
         DoubleFactorizedExperimentOptions,
+        DoubleFactorizedIntegratorOptions,
     )
-    from chemrefine.engines.qiskit.integral_io import load_integrals
+    from chemrefine.engines.qiskit.integrals import load_integrals
 
     root = Path(__file__).resolve().parents[1] / "examples/tutorials/qiskit_experiment"
     raw = yaml.safe_load((root / "double_factorized.yaml").read_text())["steps"][0]["options"][

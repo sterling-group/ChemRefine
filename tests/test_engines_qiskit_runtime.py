@@ -7,9 +7,13 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from chemrefine.engines.qiskit.journal import RequestJournal, read_journal
-from chemrefine.engines.qiskit.runtime import RuntimePrimitive, fingerprint_pubs, sdk_options
-from chemrefine.engines.qiskit.runtime_options import (
+from chemrefine.engines.qiskit.components.journal import RequestJournal, read_journal
+from chemrefine.engines.qiskit.components.runtime import (
+    RuntimePrimitive,
+    fingerprint_pubs,
+    sdk_options,
+)
+from chemrefine.engines.qiskit.components.runtime_options import (
     NoiseLearningOptions,
     PECOptions,
     RuntimeEstimatorOptions,
@@ -341,7 +345,7 @@ def test_target_fingerprint_captures_instruction_connectivity(tmp_path):
     from qiskit.circuit.library import XGate
     from qiskit.transpiler import Target
 
-    from chemrefine.engines.qiskit.runtime import _backend_fingerprint
+    from chemrefine.engines.qiskit.components.runtime import _backend_fingerprint
 
     target = Target(num_qubits=2)
     target.add_instruction(XGate(), {(0,): None, (1,): None})
@@ -362,7 +366,7 @@ def mocked_runtime_sdk(monkeypatch):
     import sys
     from types import ModuleType
 
-    from chemrefine.engines.qiskit import runtime
+    from chemrefine.engines.qiskit.components import runtime
 
     events = []
     backend = BasicSimulator()
@@ -430,7 +434,7 @@ def test_factory_selects_explicit_sdk_implementation_and_real_v2_type(
 ):
     from qiskit.primitives import BaseEstimatorV2, BaseSamplerV2
 
-    from chemrefine.engines.qiskit.runtime import build_runtime_resource
+    from chemrefine.engines.qiskit.components.runtime import build_runtime_resource
 
     model = RuntimeEstimatorOptions if kind == "estimator" else RuntimeSamplerOptions
     resource = build_runtime_resource(
@@ -450,7 +454,7 @@ def test_factory_selects_explicit_sdk_implementation_and_real_v2_type(
 def test_remote_mode_creation_records_id_and_closes_owned_resource(
     tmp_path, mocked_runtime_sdk, mode
 ):
-    from chemrefine.engines.qiskit.runtime import build_runtime_resource
+    from chemrefine.engines.qiskit.components.runtime import build_runtime_resource
 
     settings = RuntimeEstimatorOptions(
         backend_name="ibm_a",
@@ -472,7 +476,7 @@ def test_remote_mode_creation_records_id_and_closes_owned_resource(
 def test_existing_mode_remains_caller_owned_and_factory_failure_closes_new_mode(
     tmp_path, mocked_runtime_sdk, monkeypatch
 ):
-    from chemrefine.engines.qiskit import runtime
+    from chemrefine.engines.qiskit.components import runtime
 
     events, _ = mocked_runtime_sdk
     settings = RuntimeEstimatorOptions(
@@ -502,7 +506,7 @@ def test_existing_mode_remains_caller_owned_and_factory_failure_closes_new_mode(
 def test_factory_requires_durable_journal_and_supported_release_before_provider(
     tmp_path, monkeypatch, mocked_runtime_sdk
 ):
-    from chemrefine.engines.qiskit import runtime
+    from chemrefine.engines.qiskit.components import runtime
 
     monkeypatch.delenv("CHEMREFINE_PROVIDER_JOURNAL_DIR", raising=False)
     settings = RuntimeEstimatorOptions(backend_name="ibm_a")
@@ -526,7 +530,7 @@ def test_factory_requires_durable_journal_and_supported_release_before_provider(
 def test_fake_session_has_no_remote_creation_record_and_bad_fake_name_fails(
     tmp_path, mocked_runtime_sdk
 ):
-    from chemrefine.engines.qiskit.runtime import build_runtime_resource
+    from chemrefine.engines.qiskit.components.runtime import build_runtime_resource
 
     settings = RuntimeSamplerOptions(
         fake_backend="FakeManilaV2", mode="batch", journal_dir=str(tmp_path)
@@ -666,7 +670,7 @@ def test_calibration_and_energy_reserve_job_budget_before_any_submission(
 def test_remote_mode_failure_retains_recovery_state(
     tmp_path, mocked_runtime_sdk, monkeypatch, failure
 ):
-    from chemrefine.engines.qiskit import runtime
+    from chemrefine.engines.qiskit.components import runtime
 
     events, root = mocked_runtime_sdk
     error: type[Exception]

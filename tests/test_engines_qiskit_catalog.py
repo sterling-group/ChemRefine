@@ -5,8 +5,10 @@ from __future__ import annotations
 import dataclasses
 import importlib
 import json
+import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from fake_engine import FakeEngine
@@ -20,9 +22,12 @@ from chemrefine.engines.api import (
     get_engine,
 )
 from chemrefine.engines.qiskit import components
-from chemrefine.engines.qiskit.backend import QiskitBackend
+from chemrefine.engines.qiskit.backend import (
+    BACKEND_PROFILES,
+    BackendProfileRegistry,
+    QiskitBackend,
+)
 from chemrefine.engines.qiskit.options import QiskitOptions
-from chemrefine.engines.qiskit.profiles import BACKEND_PROFILES, BackendProfileRegistry
 from chemrefine.engines.qiskit.registry import (
     ANSATZE,
     INITIAL_STATES,
@@ -197,6 +202,77 @@ def test_split_modules_preserve_scientific_imports():
     assert krylov.build_skqd is skqd.build_skqd
     assert subspace_algorithms.SQDOptions is sqd.SQDOptions
     assert subspace_algorithms.build_sqdrift is sqdrift.build_sqdrift
+
+
+def test_discovered_extension_and_old_pickles_can_import_legacy_modules(tmp_path):
+    """Existing extensions can import renamed modules during the first discovery pass."""
+    package = Path(__file__).resolve().parents[1] / "src/chemrefine"
+    clone = tmp_path / "chemrefine"
+    shutil.copytree(package, clone, ignore=shutil.ignore_patterns("__pycache__"))
+    extension = clone / "engines/qiskit/components/a_custom_ansatz.py"
+    extension.write_text(
+        "from chemrefine.engines.qiskit.components.ansatze_extended import RealAmplitudesOptions\n"
+        "RealAmplitudesOptions.register('legacy_extension')\n"
+    )
+    script = r"""
+import pickle
+import sys
+from importlib import reload
+from importlib.util import find_spec
+
+assert 'chemrefine' not in sys.modules
+assert find_spec('chemrefine.engines.qiskit.components.krylov') is not None
+from chemrefine.engines.qiskit import components
+assert 'estimators' in dir(components)
+assert 'chemrefine.engines.qiskit.components.estimators' not in sys.modules
+
+import chemrefine.engines.qiskit.data as data
+import chemrefine.engines.qiskit.components.krylov as krylov
+from chemrefine.engines import qiskit
+from chemrefine.engines.qiskit.components import subspace_algorithms
+from chemrefine.engines.qiskit.components.krylov import *
+from chemrefine.engines.qiskit.registry import ANSATZE
+from chemrefine.engines.qiskit.solvers import extended_sqd, skqd
+
+assert 'legacy_extension' in ANSATZE.names()
+assert qiskit.data is data is qiskit.integrals
+assert qiskit.components.krylov is krylov
+assert SKQDOptions is skqd.SKQDOptions
+assert ExtendedSQDOptions is extended_sqd.ExtendedSQDOptions
+
+# Protocol 0 GLOBAL refers to the class by its original module and name.
+old_data = b'cchemrefine.engines.qiskit.data\nElectronicStructureData\n.'
+old_krylov = b'cchemrefine.engines.qiskit.components.krylov\nSKQDOptions\n.'
+assert pickle.loads(old_data) is data.ElectronicStructureData
+assert pickle.loads(old_krylov) is SKQDOptions
+
+krylov.SKQDOptions = object()
+sentinel = subspace_algorithms.SQDOptions = object()
+assert reload(krylov) is krylov
+assert krylov.SKQDOptions is skqd.SKQDOptions
+assert subspace_algorithms.SQDOptions is sentinel
+
+root_path = list(qiskit.__path__)
+component_path = list(components.__path__)
+exports = list(components.__all__)
+reload(qiskit)
+reload(components)
+assert qiskit.__path__ == root_path and components.__path__ == component_path
+assert components.__all__ == exports and 'estimators' in exports
+assert components.krylov is krylov and qiskit.data is data
+"""
+    subprocess.run([sys.executable, "-c", script], cwd=tmp_path, check=True)
+
+
+def test_legacy_lookup_stays_on_the_package_path():
+    """Repeated setup preserves the search path and only the historical names resolve."""
+    from chemrefine.engines import qiskit
+
+    original_path = list(qiskit.__path__)
+    qiskit.install_legacy_imports(qiskit.__name__, qiskit.__path__)
+    assert qiskit.__path__ == original_path
+    assert importlib.util.find_spec(f"{qiskit.__name__}.missing_feature") is None
+    assert set(components.__all__).issubset(dir(components))
 
 
 def test_legacy_solver_names_remain_available_on_the_component_package(monkeypatch):

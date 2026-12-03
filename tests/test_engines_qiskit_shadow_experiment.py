@@ -6,12 +6,12 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from chemrefine.engines.qiskit.bundles import read_bundle
+from chemrefine.engines.qiskit.artifacts.bundles import read_bundle
 from chemrefine.engines.qiskit.experiment import (
     QiskitExperimentEngine,
     run_experiment,
 )
-from chemrefine.engines.qiskit.experiment_shadows import ShadowExperimentOptions
+from chemrefine.engines.qiskit.experiments.shadows import ShadowExperimentOptions
 from chemrefine.errors import ConfigError
 
 
@@ -38,7 +38,7 @@ def preparation(tmp_path):
 def test_shadow_worker_preserves_complete_replayable_dataset(
     preparation, ensemble, order, settings
 ):
-    from chemrefine.engines.qiskit.shadows import (
+    from chemrefine.engines.qiskit.experiments.shadows import (
         FermionicShadowOptions,
         ShadowSetting,
         estimate_fermionic_shadows,
@@ -149,7 +149,7 @@ def test_shadow_nested_knobs_have_examples_or_explicit_test_verdicts():
 
     import yaml
 
-    from chemrefine.engines.qiskit.shadows import FermionicShadowOptions
+    from chemrefine.engines.qiskit.experiments.shadows import FermionicShadowOptions
 
     root = Path(__file__).resolve().parents[1] / "examples/tutorials/qiskit_experiment"
     illustrated = set()

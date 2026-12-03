@@ -8,9 +8,9 @@ from types import ModuleType, SimpleNamespace
 import numpy as np
 import pytest
 
-from chemrefine.engines.qiskit.components.algorithms import build_exact
 from chemrefine.engines.qiskit.context import ElectronicStructureContext, SolverComponents
 from chemrefine.engines.qiskit.registry import NoComponentOptions
+from chemrefine.engines.qiskit.solvers.ground_state import build_exact
 
 
 @pytest.mark.parametrize("particles", [(1, 0), (0, 1), (1, 1)])

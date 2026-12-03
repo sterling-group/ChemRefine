@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from chemrefine.engines.qiskit.adapt import AdaptDiagnostics, tracked_adapt_vqe
+from chemrefine.engines.qiskit.solvers.ground_state import AdaptDiagnostics, tracked_adapt_vqe
 
 pytestmark = [
     pytest.mark.filterwarnings("ignore::DeprecationWarning:qiskit"),

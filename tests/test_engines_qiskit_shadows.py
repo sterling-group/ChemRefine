@@ -5,13 +5,7 @@ from itertools import combinations
 import numpy as np
 import pytest
 
-from chemrefine.engines.qiskit.determinants import (
-    DeterminantState,
-    FermionicHamiltonian,
-    FermionTerm,
-)
-from chemrefine.engines.qiskit.options import ComponentSelection
-from chemrefine.engines.qiskit.shadows import (
+from chemrefine.engines.qiskit.experiments.shadows import (
     FermionicShadowOptions,
     ShadowSetting,
     collect_fermionic_shadows,
@@ -20,6 +14,12 @@ from chemrefine.engines.qiskit.shadows import (
     orbital_shadow_snapshot,
     random_shadow_settings,
     shadow_circuit,
+)
+from chemrefine.engines.qiskit.options import ComponentSelection
+from chemrefine.engines.qiskit.solvers.determinants import (
+    DeterminantState,
+    FermionicHamiltonian,
+    FermionTerm,
 )
 from chemrefine.errors import ConfigError
 
@@ -352,8 +352,8 @@ def test_shadow_batches_validate_shape_channels_and_shot_limits():
 
 
 def test_observable_contraction_validates_shape_order_and_hermiticity():
-    from chemrefine.engines.qiskit.determinants import ReducedDensityMatrices
-    from chemrefine.engines.qiskit.shadows import rdm_expectation
+    from chemrefine.engines.qiskit.experiments.shadows import rdm_expectation
+    from chemrefine.engines.qiskit.solvers.determinants import ReducedDensityMatrices
 
     operator = FermionicHamiltonian(2, (FermionTerm((), (), 2), FermionTerm((0,), (0,), -1)))
     raw = ReducedDensityMatrices(np.array([[1, 1j], [-1j, 0]]), None)

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from chemrefine.engines.qiskit.fermionic import _real_dense, fermionic_integrals
+from chemrefine.engines.qiskit.integrals import _real_dense, fermionic_integrals
 from chemrefine.errors import ConfigError
 
 

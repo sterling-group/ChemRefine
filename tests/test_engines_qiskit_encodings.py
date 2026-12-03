@@ -8,17 +8,17 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from chemrefine.engines.qiskit.encodings import (
+from chemrefine.engines.qiskit.components.encodings import (
     LocalEncodingOptions,
     build_local_encoding,
     validate_encoding,
 )
-from chemrefine.engines.qiskit.flow import (
+from chemrefine.engines.qiskit.experiments.flow import (
     commuting_evolution,
     partition_flow_edges,
     vc_flow_diagonalizer,
 )
-from chemrefine.engines.qiskit.lattice import (
+from chemrefine.engines.qiskit.experiments.lattice import (
     LatticeDynamicsOptions,
     build_lattice_dynamics,
     simulate_lattice_dynamics,
@@ -366,7 +366,7 @@ def test_lattice_local_preflight_and_actual_encoded_memory_budget():
 @pytest.mark.parametrize("occupied", [[], [0]])
 def test_edgeless_bksf_uses_explicit_frozen_scalar_padding(occupied):
     """A zero-dimensional physical sector uses a declared one-qubit gauge register."""
-    from chemrefine.engines.qiskit.lattice import FermionicLatticeModel
+    from chemrefine.engines.qiskit.experiments.lattice import FermionicLatticeModel
 
     model = FermionicLatticeModel(num_sites=1, spinful=False, site_potentials=(0.4,))
     result = simulate_lattice_dynamics(
@@ -406,7 +406,7 @@ def test_custom_gauge_and_measurement_basis_validation():
     """Custom encodings expose gauge fixing and refuse silent computational-basis decoding."""
     from dataclasses import replace
 
-    from chemrefine.engines.qiskit.encodings import independent_paulis, pauli_product
+    from chemrefine.engines.qiskit.components.encodings import independent_paulis, pauli_product
 
     encoding = validate_encoding([SparsePauliOp("IX")], {})
     with pytest.raises(ConfigError, match="basis change"):
@@ -441,7 +441,10 @@ def test_custom_gauge_and_measurement_basis_validation():
 
 def test_local_empty_flow_time_and_rectangle_guards():
     """Zero-time and omitted-bond circuits remain valid with honest width estimates."""
-    from chemrefine.engines.qiskit.lattice import FermionicLatticeModel, lattice_encoding_qubits
+    from chemrefine.engines.qiskit.experiments.lattice import (
+        FermionicLatticeModel,
+        lattice_encoding_qubits,
+    )
 
     model = FermionicLatticeModel(num_sites=4, spinful=False)
     configuration = LatticeDynamicsOptions(

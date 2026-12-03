@@ -89,7 +89,7 @@ come from the registries; inspect the current catalog with `chemrefine schema`.
 | Add an experiment | `experiments/` holds the named experiments, their options, and their scientific output checks. `experiment.py` schedules the worker. |
 | Read a circuit or inspect a saved product | `artifacts/circuit_io.py` reads QPY and bound preparations. `artifacts/bundles.py` handles the shared descriptor and numerical payload. |
 
-The public Python interface is `chemrefine.engines.qiskit.api`. Earlier module paths forward to the current implementations so existing scripts and templates can continue to import them.
+The public Python interface is `chemrefine.engines.qiskit.api`. Earlier import paths are registered in `_compat.py`, including paths used by saved Python pickles. Use the locations above for new imports, type checking, and editor navigation. A new feature only needs an entry in `_compat.py` if it takes over a historical import path.
 
 ## Component registries and contracts
 

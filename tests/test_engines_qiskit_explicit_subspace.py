@@ -8,9 +8,12 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from chemrefine.engines.qiskit.components.subspace_algorithms import SQDOptions
-from chemrefine.engines.qiskit.data import ElectronicStructureData
-from chemrefine.engines.qiskit.determinants import FermionicHamiltonian, projected_eigensystem
+from chemrefine.engines.qiskit.integrals import ElectronicStructureData
+from chemrefine.engines.qiskit.solvers.determinants import (
+    FermionicHamiltonian,
+    projected_eigensystem,
+)
+from chemrefine.engines.qiskit.solvers.sqd import SQDOptions
 from chemrefine.errors import ConfigError
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning:qiskit")
@@ -182,8 +185,9 @@ def test_generic_sampling_and_spin_symmetrization_work_with_real_circuits():
 
 
 def test_new_native_root_contract_rejects_mismatched_state_and_energy_counts():
-    from chemrefine.engines.qiskit.native import NativeOutcome, NativeSolveRequest, summarize_native
+    from chemrefine.engines.qiskit.context import NativeOutcome, NativeSolveRequest
     from chemrefine.engines.qiskit.options import QiskitOptions
+    from chemrefine.engines.qiskit.result import summarize_native
 
     prepared = _prepared()
     request = NativeSolveRequest(prepared, QiskitOptions())
@@ -264,7 +268,7 @@ def test_explicit_callback_is_detached_and_sqdrift_uses_same_projector():
 
 
 def test_complex_scalar_metadata_still_requires_a_real_domain():
-    from chemrefine.engines.qiskit.data import MolecularMetadata
+    from chemrefine.engines.qiskit.integrals import MolecularMetadata
 
     with pytest.raises(ConfigError, match="valid numbers"):
         MolecularMetadata(("H",), ((0, 0, 1j),))

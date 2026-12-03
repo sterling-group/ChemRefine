@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 
 from chemrefine.config import Config, StepConfig, resolve_relative_paths
 from chemrefine.engines._input_files import typed_input_references
-from chemrefine.engines.qiskit.bundles import write_bundle
+from chemrefine.engines.qiskit.artifacts.bundles import write_bundle
 from chemrefine.engines.qiskit.experiment import EXPERIMENTS, QiskitExperimentEngine
 from chemrefine.errors import ConfigError
 from chemrefine.input_files import (

@@ -10,7 +10,7 @@ import pytest
 from pydantic import ValidationError
 
 from chemrefine.engines._input_files import typed_input_references
-from chemrefine.engines.qiskit.experiment_spacetime import (
+from chemrefine.engines.qiskit.experiments.spacetime import (
     SpacetimeExperimentOptions,
     spacetime_experiment,
 )
@@ -100,7 +100,7 @@ def test_all_public_knobs_are_explicit_in_the_runnable_example():
     """Every local check and sampler control has an example verdict."""
     import yaml
 
-    from chemrefine.engines.qiskit.spacetime import SpacetimeOptions
+    from chemrefine.engines.qiskit.experiments.spacetime import SpacetimeOptions
 
     path = Path("examples/tutorials/qiskit_experiment/spacetime_postselection.yaml")
     if not path.exists():

@@ -14,7 +14,7 @@ from qiskit import QuantumCircuit, qpy
 
 from chemrefine.config import load_config
 from chemrefine.engines.api import preflight_steps
-from chemrefine.engines.qiskit.bundles import read_bundle, write_bundle
+from chemrefine.engines.qiskit.artifacts.bundles import read_bundle, write_bundle
 from chemrefine.engines.qiskit.experiment import (
     EXPERIMENTS,
     QiskitExperimentEngine,
@@ -22,7 +22,7 @@ from chemrefine.engines.qiskit.experiment import (
     run_experiment,
     validate_experiment,
 )
-from chemrefine.engines.qiskit.experiment_measurement import (
+from chemrefine.engines.qiskit.experiments.measurement import (
     MeasurementExperimentOptions,
     read_circuit,
 )
@@ -226,7 +226,7 @@ def test_measurement_device_validation_and_constant_bundle(tmp_path):
 
 def test_measurement_bundle_reconstructs_actual_joint_counts(tmp_path):
     """Packed bitstrings, frequencies and covariance describe the executed experiment."""
-    from chemrefine.engines.qiskit.sampling import SampleBatch
+    from chemrefine.engines.qiskit.components.sampling import SampleBatch
 
     path = tmp_path / "bell.qpy"
     circuit = QuantumCircuit(2)

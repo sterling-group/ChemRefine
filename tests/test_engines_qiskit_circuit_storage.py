@@ -8,7 +8,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from chemrefine.engines.qiskit.bundles import (
+from chemrefine.engines.qiskit.artifacts.bundles import (
     MAX_DESCRIPTOR_BYTES,
     ArrayDescription,
     BundleDescription,
@@ -16,7 +16,7 @@ from chemrefine.engines.qiskit.bundles import (
     read_bundle,
     write_bundle,
 )
-from chemrefine.engines.qiskit.circuit_storage import (
+from chemrefine.engines.qiskit.artifacts.circuit_io import (
     CircuitDescription,
     decode_circuit_data,
     encode_circuit_data,

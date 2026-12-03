@@ -10,15 +10,15 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from chemrefine.engines.qiskit.components.subspace_algorithms import (
+from chemrefine.engines.qiskit.options import QiskitOptions
+from chemrefine.engines.qiskit.solvers.sqd import (
     SQDOptions,
-    SqDRIFTOptions,
-    _checked_counts,
-    _spin_diagnostics,
     check_sampling_memory,
     validate_subspace_options,
 )
-from chemrefine.engines.qiskit.options import QiskitOptions
+from chemrefine.engines.qiskit.solvers.sqd import spin_diagnostics as _spin_diagnostics
+from chemrefine.engines.qiskit.solvers.sqd import validate_sample_counts as _checked_counts
+from chemrefine.engines.qiskit.solvers.sqdrift import SqDRIFTOptions
 from chemrefine.errors import ConfigError
 
 # Nature 0.8 uses Qiskit's deprecated circuit superclasses. Keep this
@@ -313,9 +313,9 @@ def test_sqd_provider_failures_do_not_escape_resource_or_result_checks(
     """Check real adapter contracts around the external diagonalization routine."""
     import qiskit_addon_sqd.fermion as provider
 
-    from chemrefine.engines.qiskit.components.subspace_algorithms import _solve_samples
-    from chemrefine.engines.qiskit.fermionic import fermionic_integrals
-    from chemrefine.engines.qiskit.native import NativeSolveRequest
+    from chemrefine.engines.qiskit.context import NativeSolveRequest
+    from chemrefine.engines.qiskit.integrals import fermionic_integrals
+    from chemrefine.engines.qiskit.solvers.sqd import solve_sampled_subspace as _solve_samples
 
     data = fermionic_integrals(h2_prepared)
 
@@ -345,9 +345,10 @@ def test_sqd_provider_failures_do_not_escape_resource_or_result_checks(
 def test_sqd_large_orbital_count_and_sqdrift_parameters_rejected(h2_prepared):
     """Downstream limits apply to externally supplied samples and randomized circuits."""
     from chemrefine.engines.qiskit.api import run_problem
-    from chemrefine.engines.qiskit.components.subspace_algorithms import _chemistry, _solve_samples
-    from chemrefine.engines.qiskit.fermionic import fermionic_integrals
-    from chemrefine.engines.qiskit.native import NativeSolveRequest
+    from chemrefine.engines.qiskit.context import NativeSolveRequest
+    from chemrefine.engines.qiskit.integrals import fermionic_integrals
+    from chemrefine.engines.qiskit.solvers.sqd import prepare_sqd_integrals as _chemistry
+    from chemrefine.engines.qiskit.solvers.sqd import solve_sampled_subspace as _solve_samples
 
     request = NativeSolveRequest(h2_prepared, QiskitOptions(algorithm="sqd"))
     data = replace(fermionic_integrals(h2_prepared), norb=64)
@@ -365,8 +366,8 @@ def test_sqdrift_rejects_nonfinite_operator_before_sampling(h2_prepared, monkeyp
     import qiskit_fermions.operators.terms.grouping as grouping
     import qiskit_fermions.operators.terms.ordering as ordering
 
-    from chemrefine.engines.qiskit.fermionic import fermionic_integrals
-    from chemrefine.engines.qiskit.sqdrift import sqdrift_circuits
+    from chemrefine.engines.qiskit.integrals import fermionic_integrals
+    from chemrefine.engines.qiskit.solvers.sqdrift import sqdrift_circuits
 
     monkeypatch.setattr(
         ordering,
@@ -521,8 +522,8 @@ def test_sqdrift_preserves_particle_sectors_reference_order_and_seed(h2_prepared
     pytest.importorskip("qiskit_fermions")
     from qiskit.quantum_info import Statevector
 
-    from chemrefine.engines.qiskit.fermionic import fermionic_integrals
-    from chemrefine.engines.qiskit.sqdrift import sqdrift_circuits
+    from chemrefine.engines.qiskit.integrals import fermionic_integrals
+    from chemrefine.engines.qiskit.solvers.sqdrift import sqdrift_circuits
 
     data = fermionic_integrals(h2_prepared)
     data = replace(data, occupations=((1,), (0,)))

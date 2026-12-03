@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from chemrefine.engines.qiskit.components import optimizers_extended as extended
+from chemrefine.engines.qiskit.components import optimizers as extended
 from chemrefine.engines.qiskit.options import ComponentSelection
 from chemrefine.engines.qiskit.registry import OPTIMIZERS
 

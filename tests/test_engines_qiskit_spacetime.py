@@ -9,13 +9,13 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from chemrefine.engines.qiskit.options import ComponentSelection
-from chemrefine.engines.qiskit.spacetime import (
+from chemrefine.engines.qiskit.experiments.spacetime import (
     SpacetimeOptions,
     build_spacetime_circuit,
     collect_spacetime_counts,
     postselect_spacetime_counts,
 )
+from chemrefine.engines.qiskit.options import ComponentSelection
 from chemrefine.errors import ConfigError
 
 

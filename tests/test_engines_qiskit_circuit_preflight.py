@@ -10,11 +10,12 @@ import pytest
 from qiskit import QuantumCircuit
 from qiskit.circuit import Parameter
 
-from chemrefine.engines.qiskit import assembly, circuit_io
-from chemrefine.engines.qiskit.bundles import MAX_DESCRIPTOR_BYTES
+from chemrefine.engines.qiskit import assembly
+from chemrefine.engines.qiskit.artifacts import circuit_io
+from chemrefine.engines.qiskit.artifacts.bundles import MAX_DESCRIPTOR_BYTES
+from chemrefine.engines.qiskit.components.mappers import map_problem
 from chemrefine.engines.qiskit.context import AnsatzArtifacts, EstimatorResource
-from chemrefine.engines.qiskit.data import ElectronicStructureData
-from chemrefine.engines.qiskit.mapping import map_problem
+from chemrefine.engines.qiskit.integrals import ElectronicStructureData
 from chemrefine.engines.qiskit.options import QiskitOptions
 from chemrefine.engines.qiskit.problem import prepare_problem
 from chemrefine.engines.qiskit.workflow import run_problem

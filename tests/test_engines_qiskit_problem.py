@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from chemrefine.engines.qiskit.data import ElectronicStructureData, MolecularMetadata
+from chemrefine.engines.qiskit.integrals import ElectronicStructureData, MolecularMetadata
 from chemrefine.engines.qiskit.options import ActiveSpaceOptions, QiskitOptions
 from chemrefine.engines.qiskit.problem import prepare_problem, prepare_pyscf_problem
 from chemrefine.errors import ConfigError

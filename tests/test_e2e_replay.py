@@ -1447,7 +1447,7 @@ def _fairchem_sp(run: Replayed) -> None:
 
 def _qiskit_handoff(run: Replayed) -> None:
     """H2's optimized preparation yields molecular energy and odd alpha parity."""
-    from chemrefine.engines.qiskit.bundles import read_bundle
+    from chemrefine.engines.qiskit.artifacts.bundles import read_bundle
 
     first, second = run.outcomes
     (molecule,) = first.state.structures

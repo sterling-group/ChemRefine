@@ -9,8 +9,8 @@ from typing import Any
 import numpy as np
 import pytest
 
-from chemrefine.engines.qiskit.data import ElectronicStructureData
-from chemrefine.engines.qiskit.operators import OperatorPool
+from chemrefine.engines.qiskit.context import OperatorPool
+from chemrefine.engines.qiskit.integrals import ElectronicStructureData
 from chemrefine.engines.qiskit.options import ActiveSpaceOptions
 from chemrefine.engines.qiskit.result import QiskitRunResult
 

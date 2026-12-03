@@ -6,12 +6,12 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from chemrefine.engines.qiskit.determinants import (
+from chemrefine.engines.qiskit.solvers.determinants import (
     FermionicHamiltonian,
     FermionTerm,
     projected_operator,
 )
-from chemrefine.engines.qiskit.orbitals import (
+from chemrefine.engines.qiskit.solvers.orbitals import (
     OrbitalOptimizationOptions,
     optimize_orbitals,
     rotate_hamiltonian,
@@ -127,7 +127,7 @@ def test_nonfinite_optimizer_result_is_a_configuration_failure(monkeypatch):
 def test_original_basis_rdms_match_explicit_exterior_power_state():
     from dataclasses import replace
 
-    from chemrefine.engines.qiskit.determinants import DeterminantState
+    from chemrefine.engines.qiskit.solvers.determinants import DeterminantState
 
     rng = np.random.default_rng(91)
     rotation = np.linalg.qr(rng.normal(size=(4, 4)) + 1j * rng.normal(size=(4, 4)))[0]
@@ -161,7 +161,7 @@ def test_original_basis_rdms_match_explicit_exterior_power_state():
 
 @pytest.mark.parametrize("rotation", [np.ones((2, 2)), np.eye(3), np.full((2, 2), np.nan)])
 def test_state_rejects_invalid_orbital_frame(rotation):
-    from chemrefine.engines.qiskit.determinants import DeterminantState
+    from chemrefine.engines.qiskit.solvers.determinants import DeterminantState
 
     with pytest.raises(ConfigError, match="orbital_rotation"):
         DeterminantState(2, (1,), [1], orbital_rotation=rotation)
@@ -209,7 +209,7 @@ def test_orbital_optimization_is_available_in_explicit_sqd_and_records_frame():
 def test_orbital_options_preserve_sectors_and_share_total_solve_budget(options):
     from pydantic import ValidationError
 
-    from chemrefine.engines.qiskit.components.subspace_algorithms import SQDOptions
+    from chemrefine.engines.qiskit.solvers.sqd import SQDOptions
 
     with pytest.raises(ValidationError):
         SQDOptions(**options)
@@ -244,7 +244,7 @@ def test_orbital_optimization_report_mode_does_not_require_a_spin_observable():
 
 
 def test_non_numeric_orbital_frame_is_classified():
-    from chemrefine.engines.qiskit.determinants import DeterminantState
+    from chemrefine.engines.qiskit.solvers.determinants import DeterminantState
 
     with pytest.raises(ConfigError, match="finite complex"):
         DeterminantState(2, (1,), [1], orbital_rotation=[["bad", 0], [0, 1]])

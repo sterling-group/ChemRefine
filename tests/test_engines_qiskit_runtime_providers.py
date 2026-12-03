@@ -7,9 +7,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from chemrefine.engines.qiskit.journal import read_journal
-from chemrefine.engines.qiskit.runtime import build_runtime_resource
-from chemrefine.engines.qiskit.runtime_options import RuntimeEstimatorOptions, RuntimeSamplerOptions
+from chemrefine.engines.qiskit.components.journal import read_journal
+from chemrefine.engines.qiskit.components.runtime import build_runtime_resource
+from chemrefine.engines.qiskit.components.runtime_options import (
+    RuntimeEstimatorOptions,
+    RuntimeSamplerOptions,
+)
 
 pytest.importorskip("qiskit_ibm_runtime")
 from qiskit import QuantumCircuit
@@ -148,7 +151,7 @@ def test_executor_calibration_layers_roundtrip_through_public_schema_without_net
 
 
 def test_offline_molecular_vqe_uses_registered_runtime_resource_and_layout(tmp_path):
-    from chemrefine.engines.qiskit.data import ElectronicStructureData
+    from chemrefine.engines.qiskit.integrals import ElectronicStructureData
     from chemrefine.engines.qiskit.problem import prepare_problem
     from chemrefine.engines.qiskit.workflow import run_problem
 
@@ -198,8 +201,8 @@ def test_real_executor_known_noise_correction_preserves_signed_normalization(
     from qiskit_ibm_runtime.executor_estimator import Estimator
     from qiskit_ibm_runtime.fake_provider import FakeManilaV2
 
-    from chemrefine.engines.qiskit.journal import RequestJournal
-    from chemrefine.engines.qiskit.runtime import RuntimePrimitive, sdk_options
+    from chemrefine.engines.qiskit.components.journal import RequestJournal
+    from chemrefine.engines.qiskit.components.runtime import RuntimePrimitive, sdk_options
 
     # Keep the real fake-device target and replace its snapshot noise with a known
     # layer channel exp(lambda * (X rho X - rho)). Bell ZZ decays as exp(-2 lambda).

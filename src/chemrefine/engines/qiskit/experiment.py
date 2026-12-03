@@ -28,7 +28,7 @@ from chemrefine.engines.qiskit.artifacts.bundles import (
 from chemrefine.engines.qiskit.backend import BACKEND_PROFILES, QiskitInputs
 from chemrefine.engines.qiskit.experiments import EXPERIMENTS as EXPERIMENTS
 from chemrefine.engines.qiskit.experiments import ExperimentResult as ExperimentResult
-from chemrefine.engines.qiskit.experiments import load_experiments
+from chemrefine.engines.qiskit.experiments import load_experiments as load_experiments
 from chemrefine.engines.qiskit.experiments.lattice import (
     FermionicLatticeModel as FermionicLatticeModel,
 )
@@ -270,6 +270,3 @@ class QiskitExperimentEngine(QiskitInputs):
     def extra_header_fields(self, ctx: StepContext) -> tuple[tuple[str, object], ...]:
         """Record the selected experiment in the shared run log."""
         return (("experiment", self._options(ctx).experiment.name),)
-
-
-load_experiments()

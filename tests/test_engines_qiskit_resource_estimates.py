@@ -8,9 +8,8 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from chemrefine.engines.qiskit.bundles import write_bundle
-from chemrefine.engines.qiskit.data import ElectronicStructureData
-from chemrefine.engines.qiskit.factorized_resources import (
+from chemrefine.engines.qiskit.artifacts.bundles import write_bundle
+from chemrefine.engines.qiskit.experiments.factorized_resources import (
     FactorizedResourceOptions,
     THCFactors,
     estimate_factorized_resources,
@@ -19,7 +18,7 @@ from chemrefine.engines.qiskit.factorized_resources import (
     restricted_resource_integrals,
     save_thc_factors,
 )
-from chemrefine.engines.qiskit.resources import (
+from chemrefine.engines.qiskit.experiments.resources import (
     MagicFactory,
     PauliResourceOptions,
     QPEBudget,
@@ -29,6 +28,7 @@ from chemrefine.engines.qiskit.resources import (
     estimate_surface_code,
     qpe_queries,
 )
+from chemrefine.engines.qiskit.integrals import ElectronicStructureData
 from chemrefine.errors import ConfigError
 
 
@@ -369,7 +369,7 @@ def test_thc_bundle_round_trip_and_kind(tmp_path):
 )
 def test_each_provider_qrom_domain_guard(method, norb, parameters, changes, match):
     """Released QR assumptions are checked without shrinking supplied precision or fake ranks."""
-    from chemrefine.engines.qiskit.factorized_resources import provider_qrom_tables
+    from chemrefine.engines.qiskit.experiments.factorized_resources import provider_qrom_tables
 
     controls = FactorizedResourceOptions(
         method=method,
@@ -382,7 +382,7 @@ def test_each_provider_qrom_domain_guard(method, norb, parameters, changes, matc
 
 def test_valid_qrom_sizes_are_reported_without_modifying_inputs():
     """The QROM contract describes table entries and payload bits independently of costs."""
-    from chemrefine.engines.qiskit.factorized_resources import provider_qrom_tables
+    from chemrefine.engines.qiskit.experiments.factorized_resources import provider_qrom_tables
 
     controls = FactorizedResourceOptions(
         budget=QPEBudget(energy_error_hartree=0.01, synthesis_error_hartree=0.001)

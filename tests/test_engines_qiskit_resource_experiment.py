@@ -5,13 +5,15 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from chemrefine.engines.qiskit.bundles import read_bundle
+from chemrefine.engines.qiskit.artifacts.bundles import read_bundle
 from chemrefine.engines.qiskit.experiment import run_experiment
-from chemrefine.engines.qiskit.experiment_resources import (
+from chemrefine.engines.qiskit.experiments.factorized_resources import (
     FactorizedResourceExperimentOptions,
+)
+from chemrefine.engines.qiskit.experiments.resources import (
+    SurfaceCodeOptions,
     surface_code_resource_experiment,
 )
-from chemrefine.engines.qiskit.resources import SurfaceCodeOptions
 
 
 def test_pauli_experiment_publishes_durable_report(tmp_path):

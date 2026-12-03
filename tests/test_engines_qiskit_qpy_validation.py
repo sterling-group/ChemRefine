@@ -11,7 +11,7 @@ import sys
 import numpy as np
 import pytest
 
-from chemrefine.engines.qiskit.qpy_validation import validate_qpy_payload
+from chemrefine.engines.qiskit.artifacts.qpy_validation import validate_qpy_payload
 
 # Actual Qiskit 1.4.0 (v10/12) and 2.5.2 (v13/17) output for
 # QuantumCircuit(1, name="qpy-validation").

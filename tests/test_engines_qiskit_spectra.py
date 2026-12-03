@@ -12,22 +12,15 @@ import pytest
 from pydantic import ValidationError
 
 from chemrefine.engines.qiskit.assembly import assemble_components
-from chemrefine.engines.qiskit.components.qnspsa import QNSPSAOptions, build_qnspsa
-from chemrefine.engines.qiskit.components.spectra import (
-    QEOMOptions,
-    VQDOptions,
-    _check_circuit,
-    _product,
-    _response_basis,
-)
+from chemrefine.engines.qiskit.components.mappers import map_problem
+from chemrefine.engines.qiskit.components.optimizers import QNSPSAOptions, build_qnspsa
 from chemrefine.engines.qiskit.context import (
     AnsatzArtifacts,
     EstimatorResource,
     SamplerResource,
     SolverComponents,
 )
-from chemrefine.engines.qiskit.data import ElectronicStructureData
-from chemrefine.engines.qiskit.mapping import map_problem
+from chemrefine.engines.qiskit.integrals import ElectronicStructureData
 from chemrefine.engines.qiskit.options import QiskitOptions
 from chemrefine.engines.qiskit.problem import prepare_problem
 from chemrefine.engines.qiskit.registry import (
@@ -37,7 +30,14 @@ from chemrefine.engines.qiskit.registry import (
     consumed_component_categories,
     validate_component_graph,
 )
-from chemrefine.engines.qiskit.spectra import (
+from chemrefine.engines.qiskit.solvers.spectra import (
+    QEOMOptions,
+    VQDOptions,
+    _check_circuit,
+    _product,
+    _response_basis,
+)
+from chemrefine.engines.qiskit.solvers.spectral_math import (
     ExpectationSession,
     real_value,
     sector_diagnostics,
@@ -382,7 +382,7 @@ def test_qeom_detects_invalid_upstream_basis_and_zero_reconstruction(
 ):
     import qiskit_nature.second_q.circuit.library.ansatzes.utils as utils
 
-    import chemrefine.engines.qiskit.components.spectra as implementation
+    import chemrefine.engines.qiskit.solvers.spectra as implementation
 
     context = map_problem(h2)
     with monkeypatch.context() as local:

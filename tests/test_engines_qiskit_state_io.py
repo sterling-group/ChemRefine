@@ -7,10 +7,14 @@ import json
 import numpy as np
 import pytest
 
-from chemrefine.engines.qiskit.bundles import read_bundle, write_bundle
-from chemrefine.engines.qiskit.determinants import DeterminantState
+from chemrefine.engines.qiskit.artifacts.bundles import read_bundle, write_bundle
+from chemrefine.engines.qiskit.artifacts.state_io import (
+    load_states,
+    save_states,
+    validate_state_references,
+)
 from chemrefine.engines.qiskit.engine import QiskitEngine
-from chemrefine.engines.qiskit.state_io import load_states, save_states, validate_state_references
+from chemrefine.engines.qiskit.solvers.determinants import DeterminantState
 from chemrefine.engines.qiskit.workflow import run_job
 from chemrefine.errors import ConfigError, OutputParseError
 from chemrefine.state import StepInputs

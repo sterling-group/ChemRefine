@@ -12,15 +12,15 @@ from qiskit.primitives import StatevectorEstimator
 from qiskit.quantum_info import SparsePauliOp, Statevector
 from scipy.linalg import expm
 
-from chemrefine.engines.qiskit.bundles import read_bundle
+from chemrefine.engines.qiskit.artifacts.bundles import read_bundle
+from chemrefine.engines.qiskit.components.primitives import logical_estimator
 from chemrefine.engines.qiskit.context import EstimatorResource
-from chemrefine.engines.qiskit.dynamics import (
+from chemrefine.engines.qiskit.experiment import run_experiment
+from chemrefine.engines.qiskit.experiments.dynamics import (
     VariationalDynamicsOptions,
     metric_velocity,
     variational_dynamics,
 )
-from chemrefine.engines.qiskit.execution import logical_estimator
-from chemrefine.engines.qiskit.experiment import run_experiment
 from chemrefine.engines.qiskit.options import ComponentSelection
 from chemrefine.engines.qiskit.registry import ESTIMATORS
 from chemrefine.errors import ConfigError
@@ -279,7 +279,7 @@ def test_variational_yaml_uses_qpy_and_manifest_contract(tmp_path):
     assert bundle.description.kind == "variational_trajectory"
     assert bundle.arrays["times"].tolist() == [0, 0.1]
     assert bundle.arrays["expectations"].shape == (2, 2)
-    from chemrefine.engines.qiskit.experiment_dynamics import VariationalExperimentOptions
+    from chemrefine.engines.qiskit.experiments.dynamics import VariationalExperimentOptions
 
     with pytest.raises(ValueError, match="Pauli labels"):
         VariationalExperimentOptions(

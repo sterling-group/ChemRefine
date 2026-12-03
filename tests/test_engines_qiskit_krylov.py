@@ -7,14 +7,13 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from chemrefine.engines.qiskit.components.krylov import (
-    ExtendedSQDOptions,
-    SKQDOptions,
-    _reference_excitations,
-    krylov_circuits,
-)
-from chemrefine.engines.qiskit.native import NativeSolveRequest
+from chemrefine.engines.qiskit.context import NativeSolveRequest
 from chemrefine.engines.qiskit.options import QiskitOptions
+from chemrefine.engines.qiskit.solvers.extended_sqd import ExtendedSQDOptions
+from chemrefine.engines.qiskit.solvers.extended_sqd import (
+    reference_excitations as _reference_excitations,
+)
+from chemrefine.engines.qiskit.solvers.skqd import SKQDOptions, krylov_circuits
 from chemrefine.errors import ConfigError
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning:qiskit")

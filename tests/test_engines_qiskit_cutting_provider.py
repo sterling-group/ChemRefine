@@ -10,7 +10,7 @@ pytest.importorskip("qiskit_addon_cutting")
 from qiskit import QuantumCircuit
 from qiskit.quantum_info import SparsePauliOp, Statevector
 
-from chemrefine.engines.qiskit.cutting import (
+from chemrefine.engines.qiskit.experiments.cutting import (
     CuttingOptions,
     WireCut,
     execute_cutting,
@@ -168,7 +168,7 @@ def test_artifact_cutting_publishes_replayable_ordered_observations(tmp_path):
     """The artifact workflow preserves signed records and observable order in a saved bundle."""
     from qiskit import qpy
 
-    from chemrefine.engines.qiskit.bundles import read_bundle
+    from chemrefine.engines.qiskit.artifacts.bundles import read_bundle
     from chemrefine.engines.qiskit.experiment import run_experiment
 
     circuit = QuantumCircuit(1)
@@ -204,7 +204,7 @@ def test_cutting_output_budget_rejects_before_sampler_submission(monkeypatch):
     """Planning may proceed but an oversized durable result never submits quantum shots."""
     from types import SimpleNamespace
 
-    from chemrefine.engines.qiskit import experiment_cutting as adapter
+    from chemrefine.engines.qiskit.experiments import cutting as adapter
 
     options = adapter.CuttingExperimentOptions(circuit_path="not-read.qpy", observable={"Z": 1})
     monkeypatch.setattr(adapter, "read_circuit", lambda *args, **kwargs: QuantumCircuit(1))
@@ -226,7 +226,7 @@ def reconstruction_case():
     """An actual one-term measured result exercises durable reconstruction validation."""
     from qiskit import ClassicalRegister
 
-    from chemrefine.engines.qiskit.cutting import CuttingPlan
+    from chemrefine.engines.qiskit.experiments.cutting import CuttingPlan
 
     circuit = QuantumCircuit(1)
     observable = ClassicalRegister(1, "observable_measurements")

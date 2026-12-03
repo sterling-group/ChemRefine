@@ -10,21 +10,22 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from chemrefine.engines.qiskit.components.fermionic_algorithms import (
-    FfsimVQEOptions,
-    build_ffsim_vqe,
-    validate_ffsim_options,
-)
-from chemrefine.engines.qiskit.data import ElectronicStructureData, MolecularMetadata
-from chemrefine.engines.qiskit.fermionic import (
+from chemrefine.engines.qiskit.context import NativeSolveRequest
+from chemrefine.engines.qiskit.integrals import (
+    ElectronicStructureData,
+    MolecularMetadata,
     fermionic_integrals,
     to_fermion_operator,
     to_ffsim_hamiltonian,
 )
-from chemrefine.engines.qiskit.native import NativeSolveRequest
 from chemrefine.engines.qiskit.options import ActiveSpaceOptions, QiskitOptions
 from chemrefine.engines.qiskit.problem import prepare_problem
 from chemrefine.engines.qiskit.registry import OPTIMIZERS
+from chemrefine.engines.qiskit.solvers.ffsim_vqe import (
+    FfsimVQEOptions,
+    build_ffsim_vqe,
+    validate_ffsim_options,
+)
 from chemrefine.errors import ConfigError
 
 pytest.importorskip("qiskit_nature")
@@ -314,7 +315,7 @@ def test_invalid_problem_dependent_options_fail_before_optimizer(h2_data, unchan
 @pytest.mark.parametrize("value", [[1j], ["bad"]])
 def test_objective_parameter_conversion_rejects_nonreal_values(value):
     """Numeric optimizers may not coerce complex or textual parameters."""
-    from chemrefine.engines.qiskit.components.fermionic_algorithms import _parameters
+    from chemrefine.engines.qiskit.solvers.ffsim_vqe import _parameters
 
     with pytest.raises(ConfigError, match="finite real"):
         _parameters(value, 1, label="test")
@@ -322,7 +323,7 @@ def test_objective_parameter_conversion_rejects_nonreal_values(value):
 
 def test_ffsim_rejects_gpu_and_preserves_custom_interaction_pairs():
     """Custom opposite-spin graphs are accepted while local ffsim stays CPU-only."""
-    from chemrefine.engines.qiskit.components.fermionic_algorithms import _interaction_pairs
+    from chemrefine.engines.qiskit.solvers.ffsim_vqe import _interaction_pairs
 
     with pytest.raises(ConfigError, match="device: cpu"):
         validate_ffsim_options(QiskitOptions(algorithm="ffsim_vqe", device="cuda"))

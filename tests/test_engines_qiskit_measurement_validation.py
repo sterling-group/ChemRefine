@@ -10,7 +10,7 @@ import sys
 import numpy as np
 import pytest
 
-from chemrefine.engines.qiskit.bundles import read_bundle, write_bundle
+from chemrefine.engines.qiskit.artifacts.bundles import read_bundle, write_bundle
 from chemrefine.engines.qiskit.experiment_outputs import validate_experiment_output
 from chemrefine.errors import OutputParseError
 
@@ -188,11 +188,11 @@ def test_actual_complex_state_counts_certify_and_reconstruct(tmp_path, grouping)
     from qiskit import QuantumCircuit, qpy
     from qiskit.quantum_info import SparsePauliOp, Statevector
 
-    from chemrefine.engines.qiskit.experiment_measurement import (
+    from chemrefine.engines.qiskit.experiments.measurement import (
         MeasurementExperimentOptions,
+        MeasurementOptions,
         measurement_experiment,
     )
-    from chemrefine.engines.qiskit.measurement import MeasurementOptions
 
     circuit = QuantumCircuit(2)
     circuit.ry(0.8, 0)
@@ -242,7 +242,10 @@ def test_group_partition_and_signed_relations_are_independent_of_statistics(tmp_
     """A self-consistent covariance cannot make noncommuting labels a valid joint group."""
     from qiskit.quantum_info import Clifford, SparsePauliOp
 
-    from chemrefine.engines.qiskit.measurement import MeasurementOptions, measurement_groups
+    from chemrefine.engines.qiskit.experiments.measurement import (
+        MeasurementOptions,
+        measurement_groups,
+    )
 
     case = _case()
     case[2]["num_qubits"] = 2
@@ -286,7 +289,7 @@ def test_signed_tableau_phase_algebra_matches_dense_conjugation():
 
     from qiskit.quantum_info import Operator, Pauli, random_clifford
 
-    from chemrefine.engines.qiskit.measurement_validation import _frame, _image
+    from chemrefine.engines.qiskit.experiments.measurement_validation import _frame, _image
 
     for width in (1, 2, 3):
         clifford = random_clifford(width, seed=29 + width)

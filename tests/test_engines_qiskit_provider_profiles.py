@@ -11,7 +11,7 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
 from chemrefine.engines.api import BackendRequirement
-from chemrefine.engines.qiskit.profiles import BACKEND_PROFILES
+from chemrefine.engines.qiskit.backend import BACKEND_PROFILES
 
 PROJECT = Path(__file__).resolve().parents[1] / "pyproject.toml"
 METADATA = tomllib.loads(PROJECT.read_text(encoding="utf-8"))["project"]

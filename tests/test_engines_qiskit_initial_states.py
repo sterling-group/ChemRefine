@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from chemrefine.engines.qiskit.components.initial_states import build_hartree_fock
+from chemrefine.engines.qiskit.components.initialization import build_hartree_fock
 from chemrefine.engines.qiskit.context import ElectronicStructureContext
 from chemrefine.engines.qiskit.registry import NoComponentOptions
 from chemrefine.errors import ConfigError

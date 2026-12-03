@@ -8,15 +8,18 @@ import numpy as np
 import pytest
 from test_engines_qiskit import _install_module
 
-from chemrefine.engines.qiskit.adapt import AdaptDiagnostics, tracked_adapt_vqe
 from chemrefine.engines.qiskit.components.ansatze import (
     UCCOptions,
     UCCSDOptions,
     build_ucc,
     build_uccsd,
 )
-from chemrefine.engines.qiskit.context import ElectronicStructureContext
-from chemrefine.engines.qiskit.operators import OperatorPool, ucc_pool_metadata
+from chemrefine.engines.qiskit.context import (
+    ElectronicStructureContext,
+    OperatorPool,
+    ucc_pool_metadata,
+)
+from chemrefine.engines.qiskit.solvers.ground_state import AdaptDiagnostics, tracked_adapt_vqe
 from chemrefine.errors import ConfigError
 
 

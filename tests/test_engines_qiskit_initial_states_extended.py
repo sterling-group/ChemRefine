@@ -8,11 +8,11 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from chemrefine.engines.qiskit.components.initial_states import reference_occupations
-from chemrefine.engines.qiskit.components.initial_states_extended import (
+from chemrefine.engines.qiskit.components.initialization import (
     REFERENCE_OCCUPATIONS_KEY,
     DeterminantOptions,
     build_determinant,
+    reference_occupations,
 )
 from chemrefine.engines.qiskit.context import ElectronicStructureContext
 from chemrefine.errors import ConfigError

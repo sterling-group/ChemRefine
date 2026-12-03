@@ -2,7 +2,7 @@
 
 import pytest
 
-from chemrefine.engines.qiskit.components.estimators import build_aer_backend
+from chemrefine.engines.qiskit.components.primitives import build_aer_backend
 
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])

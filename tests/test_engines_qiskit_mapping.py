@@ -7,7 +7,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from chemrefine.engines.qiskit.mapping import map_problem
+from chemrefine.engines.qiskit.components.mappers import map_problem
 from chemrefine.engines.qiskit.options import ComponentSelection, QiskitOptions
 from chemrefine.engines.qiskit.problem import PreparedProblem
 from chemrefine.engines.qiskit.registry import MAPPERS, validate_component_graph

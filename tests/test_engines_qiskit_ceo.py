@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 from scipy.linalg import expm
 
-from chemrefine.engines.qiskit.adaptive import append_block, select_blocks
-from chemrefine.engines.qiskit.ceo import (
+from chemrefine.engines.qiskit.solvers.adaptive import AdaptiveOptions, append_block, select_blocks
+from chemrefine.engines.qiskit.solvers.ceo import (
     exchange_pool,
     mvp_circuit,
     ovp_circuit,
@@ -16,7 +16,6 @@ from chemrefine.engines.qiskit.ceo import (
     qubit_exchange,
     single_exchange_circuit,
 )
-from chemrefine.engines.qiskit.components.adaptive import AdaptiveOptions
 from chemrefine.errors import ConfigError
 
 pytest.importorskip("qiskit_nature")

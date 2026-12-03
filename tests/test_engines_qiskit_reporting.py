@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from chemrefine.engines.qiskit import reporting
+from chemrefine.engines.qiskit import result as reporting
 from chemrefine.engines.qiskit.context import (
     AlgorithmArtifacts,
     AnsatzArtifacts,

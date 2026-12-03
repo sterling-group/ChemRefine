@@ -20,7 +20,7 @@ def test_molecular_circuit_to_measurement_pipeline_and_cache(tmp_path, device):
     requested = "GPU" if device == "cuda" else "CPU"
     if requested not in aer.AerSimulator().available_devices():
         pytest.skip(f"{requested} unavailable in the installed Aer build")
-    from chemrefine.engines.qiskit.bundles import read_bundle
+    from chemrefine.engines.qiskit.artifacts.bundles import read_bundle
 
     source = Path(__file__).resolve().parents[1] / "examples/tutorials"
     for directory in ("qiskit_sp", "qiskit_handoffs"):

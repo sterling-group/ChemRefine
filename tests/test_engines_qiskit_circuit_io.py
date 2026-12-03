@@ -14,8 +14,8 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from chemrefine.engines.qiskit.bundles import read_bundle, write_bundle
-from chemrefine.engines.qiskit.circuit_io import (
+from chemrefine.engines.qiskit.artifacts.bundles import read_bundle, write_bundle
+from chemrefine.engines.qiskit.artifacts.circuit_io import (
     BoundCircuit,
     CircuitDescription,
     bound_circuit,
@@ -24,9 +24,9 @@ from chemrefine.engines.qiskit.circuit_io import (
     save_circuit,
     validate_circuit_bundle,
 )
-from chemrefine.engines.qiskit.components.initial_states import build_explicit_reference
-from chemrefine.engines.qiskit.data import ElectronicStructureData
-from chemrefine.engines.qiskit.mapping import map_problem
+from chemrefine.engines.qiskit.components.initialization import build_explicit_reference
+from chemrefine.engines.qiskit.components.mappers import map_problem
+from chemrefine.engines.qiskit.integrals import ElectronicStructureData
 from chemrefine.engines.qiskit.problem import prepare_problem
 from chemrefine.errors import ConfigError, OutputParseError
 
