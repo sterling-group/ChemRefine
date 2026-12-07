@@ -18,7 +18,7 @@ ci:
 
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: 25bcf95026b96e2dd3c0aec3090c3d6ef6ca2e6c  # frozen: v0.17.3
+    rev: 9026c9127e153371d7a78dfcb0c45ae2046a3d10  # frozen: v0.17.6
     hooks:
       - id: ruff-check
         args: [--fix]
@@ -43,7 +43,7 @@ repos:
   # is the thing pre-commit.ci's autoupdate maintains. Naming the version twice would
   # leave one copy the bot bumps and one it never touches.
   - repo: https://github.com/biomejs/pre-commit
-    rev: bc3c1d9acd69eaa1e5912f282ca563f914fd78d3  # frozen: v2.6.4
+    rev: 547b957af8b765616b8cc291d9cd3156d9e1e430  # frozen: v2.6.10
     hooks:
       - id: biome-check
         # `biome check --write` is format + lint + fix, the same shape as the ruff hook's
