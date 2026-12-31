@@ -457,7 +457,9 @@ def test_every_engine_that_declares_operations_is_held_to_them_up_front():
     its own to forget; derived from the registry, so a new one is covered by existing.
     """
     declaring = sorted(n for n in ENGINES if isinstance(get_engine(n), OperationsDeclaring))
-    assert declaring == ["mlip-extopt", "orca", "pyscf-extopt", "qchem"], "the declaring set moved"
+    assert declaring == ["mlip-extopt", "orca", "pyscf-extopt", "qchem", "qiskit"], (
+        "the declaring set moved"
+    )
     for name in declaring:
         step_cfg = StepConfig(
             step=1, engine=name, operation="opt-sp", options=_REQUIRED_OPTIONS.get(name, {})

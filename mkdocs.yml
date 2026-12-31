@@ -144,7 +144,7 @@ nav:
       - Transition states: tutorials/ts_finding.md
       - Host-guest docking: tutorials/host_guest.md
       - Training a potential: tutorials/mlip_training.md
-      - Qiskit molecular energies: tutorials/qiskit.md
+      - Qiskit energies and measurements: tutorials/qiskit.md
       - Redox properties: tutorials/redox.md
       - Spin states: tutorials/spin.md
   - Writing a workflow:
@@ -155,25 +155,33 @@ nav:
       - AI agents: workflow/agents.md
   - Engines & backends:
       - engines/index.md
-      - Qiskit molecular calculations: engines/qiskit.md
-      - Qiskit support status: engines/qiskit-status.md
-      - Reproducible quantum checkpoints: engines/qiskit-checkpoints.md
-      - Quantum data handoffs: engines/qiskit-handoffs.md
-      - Quantum experiments: engines/qiskit-experiment.md
-      - Sampled quantum states: engines/qiskit-states.md
-      - Spacetime postselection: engines/qiskit-spacetime.md
-      - Fermionic shadows: engines/qiskit-shadows.md
-      - RDM reconstruction: engines/qiskit-rdm-reconstruction.md
-      - Double-factorized evolution: engines/qiskit-double-factorized.md
-      - Variational dynamics: engines/qiskit-dynamics.md
-      - Quantum spectra: engines/qiskit-spectra.md
-      - Adaptive quantum solvers: engines/qiskit-adaptive.md
-      - Local fermionic encodings: engines/qiskit-encodings.md
-      - Reference-aware tapering: engines/qiskit-tapering.md
-      - Quantum provider recovery: engines/qiskit-recovery.md
-      - IBM Runtime execution: engines/qiskit-runtime.md
-      - Quantum resource estimates: engines/qiskit-resources.md
-      - Circuit cutting: engines/qiskit-cutting.md
+      - Qiskit:
+          - Workflow and YAML reference: engines/qiskit.md
+          - Reports and linked inputs: engines/qiskit-experiment.md
+          - H₂ benchmark and IBM hardware: engines/qiskit-hardware.md
+          - Single-point energy:
+              - Molecular calculations: engines/qiskit-sp.md
+              - Adaptive solvers: engines/qiskit-adaptive.md
+              - Spectra: engines/qiskit-spectra.md
+              - Sampled states: engines/qiskit-states.md
+              - Symmetry tapering: engines/qiskit-tapering.md
+          - Electronic properties:
+              - Fermionic shadows: engines/qiskit-shadows.md
+              - RDM reconstruction: engines/qiskit-rdm-reconstruction.md
+          - Quantum dynamics:
+              - Lattice encodings: engines/qiskit-encodings.md
+              - Variational dynamics: engines/qiskit-dynamics.md
+              - Double-factorized evolution: engines/qiskit-double-factorized.md
+          - Circuit analysis:
+              - Circuit cutting: engines/qiskit-cutting.md
+              - Spacetime postselection: engines/qiskit-spacetime.md
+          - Resource estimation: engines/qiskit-resources.md
+          - Execution and reproducibility:
+              - Capabilities and limitations: engines/qiskit-status.md
+              - Data handoffs: engines/qiskit-handoffs.md
+              - Reproducible checkpoints: engines/qiskit-checkpoints.md
+              - IBM Runtime: engines/qiskit-runtime.md
+              - Provider recovery: engines/qiskit-recovery.md
       - Installing engines & backends: engines/installing.md
   - Running a workflow:
       - Command line: running/cli.md
@@ -225,6 +233,7 @@ nav:
       - Contributing: developer/contributing.md
       - Adding an engine: developer/adding-an-engine.md
       - Quantum validation: developer/quantum-validation.md
+      - Extending Qiskit components: developer/qiskit-components.md
   - About:
       - Changelog: changelog.md
       - Security policy: security-policy.md

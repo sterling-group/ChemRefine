@@ -17,6 +17,7 @@
   ],
   "tests_only": [
     "freeze_core",
+    "checkpoint_export",
     "device",
     "backend_python"
   ]

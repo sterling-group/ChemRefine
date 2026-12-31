@@ -131,6 +131,12 @@ estimator publications; it does not count inner optimizer energy or fidelity cal
 Optimizer iteration settings, sampling precision and QNSPSA `fidelity_shots` must also
 be budgeted. Resources close on both solver and callback failures.
 
+For one logical qubit with `ibm_runtime`, a bound measurement session
+[shares sampled Pauli axes](qiskit-spectra.md#shared-pauli-measurements-on-one-qubit)
+across its observables. Reusing an axis can reduce the publication count.
+The returned estimates then share sampling noise. Each new session
+acquires fresh values.
+
 QNSPSA requires a selected sampler. It rebuilds its fidelity circuit and Hessian state
 at each inner solve, with the configured random seed. The upstream `adapt_vqe` still
 rejects QNSPSA because that driver does not provide this rebuilding contract.

@@ -11,6 +11,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from chemrefine.config import StepConfig
+from chemrefine.engines.api import get_step_engine
 from chemrefine.engines.qiskit.artifacts.bundles import read_bundle, write_bundle
 from chemrefine.engines.qiskit.experiment import EXPERIMENTS, LatticeExperimentOptions
 from chemrefine.engines.qiskit.experiment_outputs import (
@@ -25,6 +27,7 @@ NAMES = (
     "variational_dynamics",
     "double_factorized_evolution",
     "pauli_measurement",
+    "pauli_estimation",
     "fermionic_shadows",
     "rdm_reconstruction",
     "spacetime_postselection",
@@ -123,6 +126,37 @@ def _case(name):
             "units": {"energy": "hartree", "time": "hbar/hartree", "hbar": 1},
         }
         return "double_factorized_trajectory", arrays, metadata, options
+    if name == "pauli_estimation":
+        options = {
+            "circuit_path": "input.qpy",
+            "observable": {"Z": 1.0},
+            "estimator": {
+                "name": "ibm_runtime",
+                "options": {"fake_backend": "FakeManilaV2", "default_shots": 100},
+            },
+        }
+        arrays = {"moments": np.array([0.5]), "term_stds": np.array([0.08])}
+        metadata = {
+            "provider_job_ids": ["local"],
+            "provider_backend": "fake_manila",
+            "labels": ["Z"],
+            "trex": False,
+            "zne": False,
+            "noise_factors": [],
+            "twirling_randomizations": 1,
+            "nominal_shots": 100,
+            "measurement_bases": 1,
+            "shots_per_basis": 100,
+            "calibration_shots": 0,
+            "shots": 100,
+            "z_verification": None,
+            "sector_weight": None,
+            "expectation": 0.5,
+            "unverified_expectation": 0.5,
+            "standard_error": None,
+            "units": "observable_coefficient_units",
+        }
+        return name, arrays, metadata, options
     if name == "pauli_measurement":
         from chemrefine.engines.qiskit.experiments.measurement import MeasurementOptions
         from chemrefine.engines.qiskit.experiments.measurement_validation import (
@@ -400,6 +434,9 @@ def test_unitary_qpy_products_match_declared_logical_dimensions(
         ("pauli_measurement", "counts", np.array([0], np.uint64)),
         ("pauli_measurement", "counts", np.array([1], np.uint64)),
         ("pauli_measurement", "bitstrings", np.zeros((1, 1), np.uint16)),
+        ("pauli_estimation", "term_stds", np.array([-1.0])),
+        ("pauli_estimation", "moments", np.array([0.25])),
+        ("pauli_estimation", "moments", np.array([0.5, 0.5])),
         ("fermionic_shadows", "setting_offsets", np.array([1, 1, 2], np.uint64)),
         ("fermionic_shadows", "counts", np.array([3, 1], np.uint64)),
         ("fermionic_shadows", "standard_error_real_one_body", np.array([[-1.0]])),
@@ -430,6 +467,12 @@ def test_wrong_array_semantics_fail_even_with_matching_descriptor(
         ("double_factorized_evolution", "orbital_order", "interleaved"),
         ("pauli_measurement", "groups", []),
         ("pauli_measurement", "shots", 1),
+        ("pauli_estimation", "provider_job_ids", []),
+        ("pauli_estimation", "provider_backend", ""),
+        ("pauli_estimation", "trex", True),
+        ("pauli_estimation", "zne", True),
+        ("pauli_estimation", "shots", 200),
+        ("pauli_estimation", "sector_weight", 1.0),
         ("fermionic_shadows", "ensemble", "majorana_clifford"),
         ("fermionic_shadows", "num_modes", 0),
         ("rdm_reconstruction", "status", "infeasible"),
@@ -514,18 +557,24 @@ def test_byte_aligned_packing_and_registered_extensions(tmp_path, monkeypatch):
 
 def test_undeclared_output_contract_is_refused_before_builder_or_submission(monkeypatch, tmp_path):
     """Provider-free preflight refuses an extension whose completion contract is absent."""
-    from chemrefine.engines.qiskit.experiment import QiskitExperimentEngine, run_experiment
+    from chemrefine.engines.qiskit.experiment import run_experiment
 
     monkeypatch.setattr(EXPERIMENTS, "_specs", dict(EXPERIMENTS._specs))
 
-    @EXPERIMENTS.register("no_output_contract")
+    @EXPERIMENTS.register("no_output_contract", operation="properties")
     def never_build(**context):
         """A missing local contract must be discovered before executing scientific code."""
         pytest.fail("preflight invoked experiment builder")
 
     raw = {"experiment": "no_output_contract"}
     with pytest.raises(ConfigError, match="must declare"):
-        QiskitExperimentEngine().backend_requirement(raw)
+        step = StepConfig(
+            step=1,
+            engine="qiskit",
+            operation="properties",
+            options={"algorithm": "no_output_contract"},
+        )
+        get_step_engine(step).backend_requirement(step.options)
     with pytest.raises(ConfigError, match="must declare"):
         run_experiment(raw, tmp_path / "artifact.json")
     assert not (tmp_path / "artifact.json").exists()
@@ -535,7 +584,7 @@ def test_archived_lattice_metadata_accepts_omitted_compatible_defaults():
     """The recorded pre-complex-hopping fixture remains semantically valid after expansion."""
     from chemrefine.engines.qiskit.experiment import QiskitExperimentOptions
 
-    path = Path(__file__).parent / "data/engines/qiskit-experiment/lattice/artifact.json"
+    path = Path(__file__).parent / "data/engines/qiskit/reports/lattice/artifact.json"
     bundle = read_bundle(path)
     selection = QiskitExperimentOptions.from_raw(bundle.metadata["resolved_options"]).experiment
     validate_experiment_output(
@@ -580,9 +629,8 @@ def test_engine_rejects_semantically_empty_but_integrity_valid_bundle(tmp_path):
     """The public completion/cache/rebuild capability executes the scientific contract."""
     from test_engines_qiskit_experiment import _ctx
 
-    from chemrefine.engines.qiskit.experiment import QiskitExperimentEngine
-
-    engine, ctx = QiskitExperimentEngine(), _ctx(tmp_path)
+    ctx = _ctx(tmp_path)
+    engine = get_step_engine(ctx.step_cfg)
     inputs = engine.prepare(ctx)
     write_bundle(engine.artifact(ctx), kind="lattice_trajectory", arrays={}, metadata={})
     with pytest.raises(OutputParseError, match="lattice_dynamics experiment product"):
@@ -607,24 +655,24 @@ def test_real_example_builders_satisfy_local_semantic_contract(tmp_path, example
     """Contract dimensions and counters agree with real provider products, including pilots."""
     import yaml
 
-    from chemrefine.engines.qiskit.experiment import QiskitExperimentOptions
-
     pytest.importorskip("qiskit")
     if example in {"input", "double_factorized", "orbital_shadows", "majorana_shadows"}:
         pytest.importorskip("ffsim")
     root = Path(__file__).resolve().parents[1] / "examples/tutorials/qiskit_experiment"
-    data = yaml.safe_load((root / f"{example}.yaml").read_text())["steps"][0]["options"]
-    raw = data["experiment"]["options"]
+    step = StepConfig.model_validate(
+        yaml.safe_load((root / f"{example}.yaml").read_text())["steps"][0]
+    )
+    raw = step.options["algorithm"]["options"]
     for key in ("circuit_path", "integral_bundle_path", "preparation_path"):
         if raw.get(key):
             raw[key] = str(root / raw[key])
-    resolved = QiskitExperimentOptions.from_raw(data)
+    resolved = get_step_engine(step).options_cls.from_raw(step.options)
     result = EXPERIMENTS.build(
-        resolved.experiment, cores=1, device="cpu", max_output_bytes=resolved.max_output_bytes
+        resolved.algorithm, cores=1, device="cpu", max_output_bytes=resolved.max_output_bytes
     )
-    options = EXPERIMENTS.options_for(resolved.experiment).model_dump(mode="json")
+    options = EXPERIMENTS.options_for(resolved.algorithm).model_dump(mode="json")
     bundle = _bundle(tmp_path, (result.kind, result.arrays, result.metadata, options))
-    validate_experiment_output(resolved.experiment.name, bundle, options)
+    validate_experiment_output(resolved.algorithm.name, bundle, options)
 
 
 def test_semantic_corruption_invalidates_cache_and_rebuild_without_submission(
@@ -634,11 +682,11 @@ def test_semantic_corruption_invalidates_cache_and_rebuild_without_submission(
     from test_engines_qiskit_experiment import _ctx
 
     from chemrefine.config import Config
-    from chemrefine.engines.qiskit.experiment import QiskitExperimentEngine
     from chemrefine.errors import NoUsableCacheError
     from chemrefine.step import StepMode, rebuild_cache_step, run_step
 
-    engine, ctx = QiskitExperimentEngine(), _ctx(tmp_path)
+    ctx = _ctx(tmp_path)
+    engine = get_step_engine(ctx.step_cfg)
     config = Config(
         template_dir=ctx.template_dir,
         output_dir=tmp_path,
@@ -657,7 +705,7 @@ def test_semantic_corruption_invalidates_cache_and_rebuild_without_submission(
         pytest.fail("passive recovery attempted submission")
 
     monkeypatch.setattr(engine, "submit", refuse_submit)
-    monkeypatch.setattr("chemrefine.step.get_engine", lambda name: engine)
+    monkeypatch.setattr("chemrefine.step.get_step_engine", lambda step: engine)
     with pytest.raises(NoUsableCacheError):
         run_step(config, ctx.step_cfg, ctx.prev_state, engine=engine, mode=StepMode.CACHE_ONLY)
     with pytest.raises(OutputParseError):

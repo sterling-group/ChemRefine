@@ -1,4 +1,4 @@
-"""Read circuits and store bound preparations with their molecular interpretation."""
+"""Portable bound preparations and parameterized ansätze with molecular interpretation."""
 
 from __future__ import annotations
 
@@ -233,6 +233,7 @@ class BoundCircuit:
 
     circuit: Any
     description: CircuitDescription
+    parameterized: Any | None = None
 
 
 def _description(
@@ -318,33 +319,57 @@ class _BoundedStream(io.BytesIO):
 
 def save_circuit(path: Path, value: BoundCircuit, *, max_bytes: int = 33554432) -> Path:
     """Publish QPY bytes inside a hashed NPZ bundle, preserving its logical conventions."""
-    from qiskit import qpy
-
     if (
         value.circuit.num_parameters
         or value.circuit.num_clbits
         or value.circuit.num_qubits != value.description.num_qubits
     ):
         raise ConfigError("circuit export requires one bound, unmeasured logical preparation")
-    remaining = preflight_storage(value.description, max_bytes=max_bytes, path=path)
-    metadata, arrays = encode_circuit_data(value.description)
+    return _write_circuit(path, value.circuit, value.description, "bound_circuit", max_bytes)
+
+
+def save_logical_circuit(
+    path: Path, circuit: Any, description: CircuitDescription, *, max_bytes: int
+) -> Path:
+    """Keep an unbound ansatz together with its solved point for subsequent evolution."""
+    if (
+        not circuit.num_parameters
+        or tuple(map(str, circuit.parameters)) != description.parameter_order
+    ):
+        raise ConfigError("parameterized circuit has inconsistent parameter order")
+    if circuit.num_clbits or circuit.num_qubits != description.num_qubits:
+        raise ConfigError("parameterized circuit does not match the unmeasured logical register")
+    return _write_circuit(path, circuit, description, "parameterized_circuit", max_bytes)
+
+
+def _write_circuit(
+    path: Path, circuit: Any, description: CircuitDescription, kind: str, max_bytes: int
+) -> Path:
+    """Apply identical storage limits to both logical circuit representations."""
+    from qiskit import qpy
+
+    remaining = preflight_storage(description, max_bytes=max_bytes, path=path)
+    metadata, arrays = encode_circuit_data(description)
     stream = _BoundedStream(remaining)
-    qpy.dump(value.circuit, stream, version=13)
+    qpy.dump(circuit, stream, version=13)
     return write_bundle(
         path,
-        kind="bound_circuit",
+        kind=kind,
         arrays=arrays | {"qpy": np.frombuffer(stream.getvalue(), dtype=np.uint8)},
         metadata=metadata,
         max_bytes=max_bytes,
     )
 
 
-def validate_circuit_bundle(bundle: QuantumBundle) -> CircuitDescription:
+def validate_circuit_bundle(
+    bundle: QuantumBundle, *, parameterized: bool = False
+) -> CircuitDescription:
     """Check a circuit artifact locally without importing Qiskit or contacting a provider."""
     try:
         description = decode_circuit_data(bundle)
-        if bundle.description.kind != "bound_circuit":
-            raise ValueError("expected a bound_circuit artifact with one QPY payload")
+        kind = "parameterized_circuit" if parameterized else "bound_circuit"
+        if bundle.description.kind != kind or (parameterized and not description.parameter_order):
+            raise ValueError(f"expected a {kind} artifact with one QPY payload")
         validate_qpy_payload(
             bundle.arrays["qpy"],
             circuits=1,
@@ -353,29 +378,37 @@ def validate_circuit_bundle(bundle: QuantumBundle) -> CircuitDescription:
         )
         return description
     except (ValueError, TypeError) as exc:
-        raise OutputParseError(f"invalid bound circuit bundle: {exc}") from exc
+        form = "parameterized" if parameterized else "bound"
+        raise OutputParseError(f"invalid {form} circuit bundle: {exc}") from exc
 
 
 def load_circuit(path: Path, *, max_bytes: int = 33554432) -> BoundCircuit:
     """Deserialize one validated bound preparation inside a selected worker environment."""
+    circuit, description = load_logical_circuit(path, max_bytes=max_bytes, parameterized=False)
+    circuit.metadata = {"chemrefine_preparation": description.model_dump(mode="json")}
+    return BoundCircuit(circuit, description)
+
+
+def load_logical_circuit(
+    path: Path, *, max_bytes: int, parameterized: bool
+) -> tuple[Any, CircuitDescription]:
+    """Use the SDK to verify a checkpoint's actual circuit register and free parameters."""
     from qiskit import qpy
     from qiskit.exceptions import QiskitError
 
     bundle = read_bundle(path, max_bytes=max_bytes)
-    description = validate_circuit_bundle(bundle)
+    description = validate_circuit_bundle(bundle, parameterized=parameterized)
     try:
         circuits = qpy.load(io.BytesIO(bundle.arrays["qpy"].tobytes()))
         if len(circuits) != 1:
-            raise ValueError("expected exactly one bound circuit")
+            raise ValueError("expected exactly one logical circuit")
         circuit = circuits[0]
-        if (
-            circuit.num_parameters
-            or circuit.num_clbits
-            or circuit.num_qubits != description.num_qubits
-        ):
-            raise ValueError("QPY contents differ from the bound logical circuit description")
-        circuit.metadata = {"chemrefine_preparation": description.model_dump(mode="json")}
-        return BoundCircuit(circuit, description)
+        if circuit.num_clbits or circuit.num_qubits != description.num_qubits:
+            raise ValueError("QPY contents differ from the logical register")
+        expected = description.parameter_order if parameterized else ()
+        if tuple(map(str, circuit.parameters)) != expected:
+            raise ValueError("QPY contents differ from the expected parameter order")
+        return circuit, description
     except (QiskitError, ValueError, TypeError, EOFError, StructError) as exc:
         raise OutputParseError(f"invalid circuit QPY in {path}: {exc}") from exc
 

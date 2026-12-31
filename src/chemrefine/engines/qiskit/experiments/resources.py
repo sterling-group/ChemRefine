@@ -331,6 +331,7 @@ def validate_pauli_output(bundle: QuantumBundle, options: Mapping[str, Any]) -> 
 @register_experiment(
     "pauli_resources",
     PauliResourceOptions,
+    operation="resources",
     kind="resource_estimate",
     validator=validate_pauli_output,
     status="experimental",
@@ -375,6 +376,7 @@ def validate_surface_code_output(bundle: QuantumBundle, options: Mapping[str, An
 @register_experiment(
     "surface_code_resources",
     SurfaceCodeOptions,
+    operation="resources",
     kind="resource_estimate",
     validator=validate_surface_code_output,
     status="experimental",

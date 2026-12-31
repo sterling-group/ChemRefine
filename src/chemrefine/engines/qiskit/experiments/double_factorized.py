@@ -345,6 +345,7 @@ class DoubleFactorizedExperimentOptions(BaseModel):
 @register_experiment(
     "double_factorized_evolution",
     DoubleFactorizedExperimentOptions,
+    operation="dynamics",
     kind="double_factorized_trajectory",
     validator=validate_output,
     status="experimental",

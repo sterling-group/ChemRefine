@@ -59,10 +59,9 @@ matches the backend:
 | ORCA optimises using *this* engine's gradients | `ExtOptOrcaEngine` | the ClassVars `backend` / `wrapper_filename` / `options_cls` / `calculator_cls`, plus a `ComputeBackend` in `extopt_calc.py` |
 | Not a per-structure job (e.g. a training step) | `CalculationEngine` directly | `prepare` / `submit` / `parse`, plus `artifact` + `run_dir` for `ArtifactEngine`, the `JobExecutable` members to run through the scheduler, and `label` / `template_suffix` / `template_starter` when it reads a template |
 
-The Qiskit package demonstrates both shapes: `QiskitEngine` is a script engine
-whose thin worker calls the reusable molecular API, and `QiskitExperimentEngine`
-is an artifact engine that schedules one quantum experiment and passes its input
-structures through unchanged. See their [API reference](../api/engines_qiskit.md).
+The [Qiskit engine](../api/engines_qiskit.md) uses both shapes. Single points
+run a thin Python template per structure. Reports publish an artifact bundle
+once per step or per linked structure and preserve incoming molecular energies.
 
 A `JobEngine` provides only **primitives** — the public provision surface chemrefine requests
 (`build_input` / `run_block` / `parse_one` / `pal` / `gpus`, the `JobExecutable` contract). The
@@ -114,8 +113,11 @@ flowchart LR
   A["import chemrefine.engines"] --> B["auto-discovers every\nbare-named engines/&lt;pkg&gt;/"]
   B --> C["each engine module runs\n@register('name')"]
   C --> D["ENGINES['name'] = EngineClass"]
-  E["step.run_step"] --> F["get_engine('name')"]
+  E["step.run_step"] --> S["get_step_engine(step)"] --> F["get_engine(step.engine)"]
   F --> D --> G["fresh EngineClass() instance"]
+  G --> H{"StepVariants?"}
+  H -->|yes| I["for_step(step)"]
+  H -->|no| J["use instance directly"]
 ```
 
 ```python
@@ -179,13 +181,13 @@ wrappers with cleanup callbacks and any required transpiler. A separately
 installed provider declares its `BackendRequirement` on the registry entry.
 
 Registrations must be imported in both the orchestrator and the backend worker.
-In-tree molecular components are imported by `components/__init__.py`; in-tree
-experiment builders are imported by `experiment.py`. Third-party automatic
-entry-point discovery is not implemented. For an experiment, also register its
-artifact kind and local output validator with `register_experiment_output`.
-Preflight refuses an experiment without that contract.
+Public modules in `components/`, `solvers/` and `experiments/` are discovered
+in both processes. Use `@register_experiment` for a report method to declare its
+operation, artifact kind and local output validator together. Preflight refuses
+an experiment without that contract. Third-party modules must arrange equivalent
+early imports.
 
-Use the [Qiskit extension recipe](../engines/qiskit.md#extending-the-registries)
+Use the [Qiskit extension recipe](qiskit-components.md#extending-the-registries)
 and [component contracts](../api/engines_qiskit.md#component-registries-and-contracts)
 when adding a builder. Cover strict options, graph compatibility, lazy imports,
 provider cleanup, scientific conventions, allocation limits, and failure paths.
@@ -320,6 +322,13 @@ options. Introspection and the GUI consume that catalog without importing SDKs.
 Artifact engines file an `artifact_contract.json` naming executable contract tests
 and recorded fixtures. Per-structure engines retain the parsed-result cases below.
 
+When operations need different templates or execution contracts, implement
+`StepVariants` on the registered engine. Its `operation_profiles()` describes
+the supported methods, options and capabilities for discovery. Its `for_step`
+selects the execution object before template lookup. The [Qiskit engine](../api/engines_qiskit.md)
+also uses `LinkedInputs` to request upstream exports and bind accepted products
+to matching structure IDs. See the [contract reference](../api/engines_api.md).
+
 Add `tests/test_engines_<name>*.py`, mirroring the existing engine tests. New code ships at 100%
 line+branch coverage with a docstring on every public symbol.
 
@@ -382,7 +391,7 @@ An engine documents itself on a page of its own, `docs/engines/<name>.md`, and a
 line to `mkdocs.yml` (a page without one fails `mkdocs build --strict`). Add its
 Python API page under `docs/api/`, link it from the API index, and register it in
 the Python API navigation. Engines registered by one package may share an API
-page, as the molecular and experiment Qiskit engines do. The drift guard
+page. Qiskit documents the operation variants on one page. The drift guard
 (`test_docs_drift`) looks for that page before the shared engines page, so every field of the
 options model must be named on it, and the generated engine table links the engine's row to
 the page the moment the file exists. The engine, backend and extras tables are generated from

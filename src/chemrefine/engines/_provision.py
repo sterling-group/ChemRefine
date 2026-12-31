@@ -62,6 +62,7 @@ from chemrefine.engines.api import (
     OptionsDeclaring,
     ProvisionableEngine,
     get_engine,
+    get_step_engine,
 )
 from chemrefine.errors import BackendProvisionError, ConfigError
 
@@ -353,7 +354,7 @@ def preflight_backends(steps: Sequence[StepConfig]) -> None:
     it.
     """
     for step_cfg in steps:
-        engine = get_engine(step_cfg.engine)
+        engine = get_step_engine(step_cfg)
         if isinstance(engine, ProvisionableEngine):
             raw = step_cfg.options or {}
             requirement = engine.backend_requirement(raw)

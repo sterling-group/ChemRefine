@@ -1,5 +1,3 @@
-examples/tutorials/qiskit_sp/outputs*/
-
 # Distribution / packaging
 .Python
 build/
@@ -126,3 +124,6 @@ __pycache__/
 
 # Machine-local paths for scripts/release-check.sh (PY / LIVE_PY / ORCA).
 scripts/release-check.env
+
+# Local quantum results, job journals and backend-specific run records.
+/examples/tutorials/qiskit*/outputs*/

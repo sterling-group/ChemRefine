@@ -34,6 +34,7 @@ from typing import TextIO
 
 from chemrefine import ids, io, job_log
 from chemrefine.errors import CacheError, ConfigError, JobSubmissionError
+from chemrefine.hardware_access import worker_environment
 from chemrefine.slurm.script import array_fallback_log, sbatch_literal
 from chemrefine.throttle import GpuBudget, StallDeadline
 
@@ -325,7 +326,7 @@ def _submit_local(script_path: str | Path, *, env: dict[str, str] | None = None)
             ["bash", str(script_path)],  # noqa: S607
             stdout=out_handle,
             stderr=err_handle,
-            env={**os.environ, **env} if env else None,
+            env=worker_environment(env),
             start_new_session=True,
         )
         stack.pop_all()
@@ -747,6 +748,7 @@ def submit(
                 *_logged(sbatch_literal(runlog), sbatch_literal(errlog)),
                 str(script_path),
             ],
+            env=worker_environment(),
             capture_output=True,
             text=True,
             check=True,
@@ -979,6 +981,7 @@ def submit_array(
                 str(script_path),
                 str(manifest),
             ],
+            env=worker_environment(),
             capture_output=True,
             text=True,
             check=True,

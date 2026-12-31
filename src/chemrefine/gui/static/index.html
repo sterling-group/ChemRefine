@@ -175,14 +175,14 @@
           <label><span>operation</span>
             <select @change="setStep(index, 'operation', $event.target.value || undefined)">
               <option value="" :selected="!step.operation"
-                      x-text="operationsFor(step).length ? '(from template)' : '(not used)'">
+                      x-text="descriptorFor(step)?.operation_profiles ? '(default)' : operationsFor(step).length ? '(from template)' : '(not used)'">
               </option>
               <template x-for="op in operationsFor(step)" :key="op">
                 <option :value="op" :selected="op === step.operation" x-text="op"></option>
               </template>
             </select>
           </label>
-          <label><span>template</span>
+          <label x-show="!descriptorFor(step)?.operation_profiles || isTemplateDriven(step) || step.template"><span>template</span>
             <input type="text" :value="step.template ?? ''"
                    :placeholder="templatePlaceholder(step)"
                    @input="setStep(index, 'template', $event.target.value || undefined)">
@@ -254,19 +254,44 @@
         <p class="muted" x-show="!descriptorFor(step)?.options_schema">
           This engine is configured through its template file — no options form.
         </p>
-        <template x-for="category in componentCategories(step.engine)" :key="category">
+        <template x-for="category in componentCategories(step)" :key="category">
           <details class="subform">
             <summary x-text="category + ': ' + componentName(step, category)"></summary>
             <label><span x-text="category"></span>
               <select @change="setComponentName(index, category, $event.target.value)">
+                <template x-if="!componentName(step, category)">
+                  <option value="" selected disabled>choose a method</option>
+                </template>
                 <template x-for="choice in componentChoices(step, category)" :key="choice">
                   <option :value="choice" :selected="choice === componentName(step, category)"
-                          x-text="choice + (componentCatalog(step.engine)[category]?.components[choice]?.status === 'experimental' ? ' (experimental)' : '')"></option>
+                          x-text="choice + (componentCatalog(step)[category]?.components[choice]?.status === 'experimental' ? ' (experimental)' : '')"></option>
                 </template>
               </select>
             </label>
+            <template x-if="category === 'algorithm' && descriptorFor(step)?.methods">
+              <div class="fields">
+                <label x-show="step.options?.source || descriptorFor(step)?.linked_methods?.includes(componentName(step, category))">
+                  <span>source</span>
+                  <select @change="setMethodSource(index, $event.target.value)">
+                    <option value="" :selected="!step.options?.source">Standalone inputs</option>
+                    <option value="previous" :disabled="index === 0"
+                            :selected="step.options?.source === 'previous'">Previous step per structure</option>
+                    <template x-for="prior in sourceChoices(step, index)" :key="prior.step">
+                      <option :value="(prior.name === 'previous' ? prior.step : prior.name || prior.step)"
+                              :selected="sourceSelected(step, prior)"
+                              x-text="'Step ' + prior.step + (prior.name ? ' · ' + prior.name : '')"></option>
+                    </template>
+                  </select>
+                </label>
+                <label x-show="step.options?.source?.step"><span>root</span>
+                  <input type="number" min="0" step="1" placeholder="selected state"
+                         :value="step.options?.source?.root ?? ''"
+                         @change="setMethodRoot(index, $event.target.value)">
+                </label>
+              </div>
+            </template>
             <p class="muted">Changing the component keeps its existing settings. Validate after editing.</p>
-            <p class="muted" x-text="(componentCatalog(step.engine)[category]?.components[componentName(step, category)]?.supported_domains || []).join('; ')"></p>
+            <p class="muted" x-text="(componentCatalog(step)[category]?.components[componentName(step, category)]?.supported_domains || []).join('; ')"></p>
             <div class="fields">
               <template x-for="field in componentFields(step, category)" :key="field.key">
                 <label :title="field.doc">
@@ -298,7 +323,7 @@
                 </label>
               </template>
             </div>
-            <button type="button" @click="openOptionsEditor(index, category)">Edit all component options as YAML</button>
+            <button type="button" :disabled="!componentName(step, category)" @click="openOptionsEditor(index, category)">Edit all component options as YAML</button>
           </details>
         </template>
         <button type="button" x-show="descriptorFor(step)?.options_schema"

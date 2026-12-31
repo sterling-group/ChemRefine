@@ -10,8 +10,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
+from chemrefine.config import Config, StepConfig, load_config
+from chemrefine.engines.api import get_step_engine, plan_inputs, preview_work
 from chemrefine.engines.qiskit.options import (
     ActiveSpaceOptions,
     CircuitExportOptions,
@@ -19,6 +22,9 @@ from chemrefine.engines.qiskit.options import (
     IntegralSourceOptions,
 )
 from chemrefine.engines.qiskit.registry import REGISTRIES
+from chemrefine.errors import ConfigError
+from chemrefine.introspect import schema_document
+from chemrefine.validate import validate_config_file
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -267,8 +273,68 @@ _UNIVERSE = {
 }
 
 
+def test_tutorials_cover_every_operation_and_method():
+    """Every method offered in the schema has a working configuration in a tutorial."""
+    profiles = schema_document()["engines"]["qiskit"]["operation_profiles"]
+    expected = {
+        (operation, method)
+        for operation, profile in profiles.items()
+        for method in profile["methods"]
+    }
+    illustrated = set()
+    for path in sorted(REPO.glob("examples/tutorials/qiskit*/*.yaml")):
+        report = validate_config_file(path)
+        assert report.ok and report.config is not None, (path, report.issues)
+        preview = preview_work(report.config)
+        for step in report.config.steps:
+            if step.engine == "qiskit":
+                options = get_step_engine(step).options_cls.from_raw(step.options)
+                assert options.algorithm.name in preview[step.step], path
+                illustrated.add((step.operation or "sp", options.algorithm.name))
+    assert illustrated == expected
+
+
+@pytest.mark.parametrize(
+    ("tutorial", "budget"),
+    [
+        ("qiskit_experiment/measurement", "4096 shots per job"),
+        ("qiskit_experiment/majorana_shadows", "1600 shots per job"),
+        ("qiskit_cutting/automatic", "4096 shots per subexperiment"),
+    ],
+)
+def test_standalone_work_preview_counts_shots_at_the_right_scope(tutorial, budget):
+    """A standalone acquisition has its own budget regardless of input seed count."""
+    config = load_config(REPO / "examples/tutorials" / f"{tutorial}.yaml")
+    preview = preview_work(config)[1]
+    assert "one standalone job" in preview
+    assert budget in preview
+    assert config.steps[0].options["algorithm"]["name"] in preview
+
+
+def test_work_preview_distinguishes_unknown_and_unreadable_ensemble_sizes(tmp_path):
+    step = StepConfig(step=1, engine="qiskit")
+    config = Config(steps=[step])
+    assert "one job per survivor" in preview_work(config)[1]
+    invalid = tmp_path / "incomplete.xyz"
+    invalid.write_text("2\n")
+    with pytest.raises(ConfigError, match="input geometries"):
+        preview_work(Config(steps=[step], input=invalid))
+
+
+def test_preview_warns_only_when_a_consumer_adds_an_export():
+    """An explicit producer export already participates in the molecular cache key."""
+    config = load_config(REPO / "examples/tutorials/qiskit_linked/input.yaml")
+    requested = preview_work(config)
+    explicit = preview_work(plan_inputs(config))
+    assert "export bound_circuit" in requested[1]
+    assert requested[1] == explicit[1]
+    for step in (2, 3):
+        assert "recomputing" in requested[step]
+        assert "recomputing" not in explicit[step]
+
+
 def _example_options() -> list[dict[str, Any]]:
-    """The raw options of each shipped Qiskit example, before defaults are filled in."""
+    """Raw single-point options, before defaults are filled in."""
     return [
         step.get("options") or {}
         for path in sorted(
@@ -276,7 +342,7 @@ def _example_options() -> list[dict[str, Any]]:
             | set(REPO.glob("examples/tutorials/qiskit_sp/*.yaml"))
         )
         for step in yaml.safe_load(path.read_text(encoding="utf-8")).get("steps", [])
-        if step.get("engine") == "qiskit"
+        if step.get("engine") == "qiskit" and step.get("operation") in (None, "sp")
     ]
 
 

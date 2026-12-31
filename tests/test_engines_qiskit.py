@@ -25,7 +25,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from chemrefine.config import Config, StepConfig, load_config
 from chemrefine.engines import known_backend_extras, preflight_backends
-from chemrefine.engines.api import BackendRequirement, ProvisionableEngine, get_engine
+from chemrefine.engines.api import (
+    BackendRequirement,
+    ProvisionableEngine,
+    get_engine,
+    get_step_engine,
+)
 from chemrefine.engines.qiskit import assembly, problem, workflow
 from chemrefine.engines.qiskit import result as reporting
 from chemrefine.engines.qiskit.components.ansatze import (
@@ -663,6 +668,31 @@ def test_shipped_qiskit_template_renders_valid_python(tmp_path: Path) -> None:
     ast.parse(script.read_text(encoding="utf-8"))
 
 
+@pytest.mark.parametrize(
+    ("operation", "row_key", "fingerprint"),
+    [
+        (None, "70885ffe047c9856", "79676fafd6a884bb"),
+        ("sp", "0a5cf3d58b8b7adf", "7e57c15c8edc0ce0"),
+    ],
+)
+def test_unlinked_molecular_cache_identity(
+    tmp_path: Path, operation: str | None, row_key: str, fingerprint: str
+) -> None:
+    """The default H₂ keys from fe745690 survive the one-engine migration."""
+    from chemrefine.step import build_context, derive_step_key
+
+    (tmp_path / "step1.py").write_bytes(b"energy_hartree = 0.0\n")
+    step = StepConfig(step=1, engine="qiskit", operation=operation)
+    config = Config(template_dir=tmp_path, charge=0, multiplicity=1, steps=[step])
+    engine = get_step_engine(step)
+    ctx = build_context(config, step, PipelineState(structures=(_seed(),)), engine)
+    key = derive_step_key(ctx, step, engine)
+    assert key.operation == operation
+    assert key.row_keys == (row_key,)
+    assert key.fingerprint == fingerprint
+    assert "checkpoint_export" not in engine.options_cls.from_raw(step.options).as_job_spec()
+
+
 def test_prepare_renders_a_complete_json_job_spec(tmp_path: Path) -> None:
     options = {
         "basis": "sto-3g",
@@ -697,6 +727,9 @@ def test_prepare_renders_a_complete_json_job_spec(tmp_path: Path) -> None:
     assert len(loads_calls) == 1
     rendered_options = json.loads(ast.literal_eval(loads_calls[0].args[0]))
     assert rendered_options["algorithm"] == {"name": "vqe", "options": {}}
+    assert {"source", "experiment", "max_output_bytes", "checkpoint_export"}.isdisjoint(
+        rendered_options
+    )
     assert rendered_options["estimator"] == {
         "name": "statevector",
         "options": {"seed": 7},

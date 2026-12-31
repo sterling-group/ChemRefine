@@ -7,11 +7,12 @@ max_cores: 2
 dispatch: local
 steps:
 - step: 1
-  engine: qiskit-experiment
+  engine: qiskit
+  operation: dynamics
   options:
     cores: 1
     max_output_bytes: 268435456
-    experiment:
+    algorithm:
       name: lattice_dynamics
       options:
         model:

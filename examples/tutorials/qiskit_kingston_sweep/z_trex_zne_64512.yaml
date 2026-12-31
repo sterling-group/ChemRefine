@@ -1,0 +1,124 @@
+# H2 on IBM Kingston. Step 5 is one hardware job with 64,512 expanded shots.
+# Steps 1-4 share the local mitigated.yaml checkpoints. Step 4 is a simulator.
+# Inspect with chemrefine qiskit estimate. Real submissions need separate approval.
+input: ../qiskit_sp/h2.xyz
+template_dir: ../qiskit_sp/templates
+output_dir: ../qiskit_hardware/outputs_mitigated
+charge: 0
+multiplicity: 1
+max_cores: 1
+dispatch: local
+steps:
+- step: 1
+  name: exact
+  engine: qiskit
+  operation: sp
+  options:
+    integral_source: {bundle_path: ../qiskit_sp/h2_mo.json}
+    mapper:
+      name: parity
+      options: {two_qubit_reduction: true}
+    algorithm: exact
+- step: 2
+  name: vqe
+  engine: qiskit
+  operation: sp
+  template: step1.py
+  options:
+    integral_source: {bundle_path: ../qiskit_sp/h2_mo.json}
+    mapper:
+      name: parity
+      options: {two_qubit_reduction: true}
+    algorithm: vqe
+    ansatz: uccsd
+    estimator:
+      name: statevector
+      options: {default_precision: 0.0}
+    optimizer:
+      name: slsqp
+      options: {maxiter: 100, ftol: 1.0e-12}
+    circuit_export: {}
+- step: 3
+  name: ideal_shots
+  engine: qiskit
+  operation: properties
+  options:
+    source: {step: vqe}
+    algorithm:
+      name: pauli_measurement
+      options:
+        observable: hamiltonian
+        measurement: {grouping: qwc, shots: 8192, pilot_shots: 256, seed: 7}
+        sampler:
+          name: statevector
+          options: {seed: 7}
+- step: 4
+  name: noisy
+  engine: qiskit
+  operation: properties
+  options:
+    source: {step: vqe}
+    algorithm:
+      name: pauli_estimation
+      options:
+        observable: hamiltonian
+        z_verification: {pauli: ZZ, sector: -1}
+        estimator:
+          name: ibm_runtime
+          options:
+            implementation: executor
+            mode: job
+            fake_backend: FakeManilaV2
+            initial_layout: [3, 4]
+            seed_simulator: 1001
+            seed_transpiler: 7
+            default_shots: 1152
+            resilience_level: 0
+            trex: true
+            twirling: {enable_gates: false, num_randomizations: 32, shots_per_randomization: 36}
+            zne:
+              enable: true
+              amplifier: gate_folding
+              noise_factors: [1, 3, 5]
+              extrapolator: [linear]
+            max_jobs: 1
+            max_parameter_sets: 1
+            max_pubs_per_job: 1
+            max_nominal_shots: 4608
+            max_execution_time: 300
+            resubmission_policy: refuse_unresolved
+- step: 5
+  name: kingston_sweep_z_trex_zne_64512
+  engine: qiskit
+  operation: properties
+  options:
+    source: {step: vqe}
+    algorithm:
+      name: pauli_estimation
+      options:
+        observable: hamiltonian
+        z_verification: {pauli: ZZ, sector: -1}
+        estimator:
+          name: ibm_runtime
+          options:
+            implementation: executor
+            mode: job
+            backend_name: ibm_kingston
+            account_name: chemrefine
+            initial_layout: [68, 67]
+            seed_transpiler: 7
+            default_shots: 9216
+            resilience_level: 0
+            trex: true
+            twirling: {enable_gates: false, enable_measure: true, num_randomizations: 32, shots_per_randomization: 288}
+            zne:
+              enable: true
+              amplifier: gate_folding
+              noise_factors: [1, 3, 5]
+              extrapolator: [linear]
+            max_jobs: 1
+            max_parameter_sets: 1
+            max_pubs_per_job: 1
+            max_nominal_shots: 36864
+            max_execution_time: 300
+            resubmission_policy: refuse_unresolved

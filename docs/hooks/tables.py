@@ -68,6 +68,10 @@ def _engines_table() -> str:
     rows: list[tuple[str, ...]] = []
     for d in describe_engines():
         template = f"`step{{N}}.{d.template_suffix}` ({d.label})" if d.template_driven else "none"
+        if d.operation_profiles:
+            required = [op for op, p in d.operation_profiles.items() if p.template_driven]
+            if required and len(required) < len(d.operation_profiles):
+                template += f" for {_code_list(required, '')} only"
         page = _ENGINE_PAGES / f"{d.name}.md"
         rows.append(
             (
@@ -84,6 +88,24 @@ def _engines_table() -> str:
     return _table(
         ("Engine", "Step template", "`operation:`", "NMS", "`executables:`", "Backend env"), rows
     )
+
+
+def _qiskit_methods_table() -> str:
+    """Read operation and source support from the same profiles as the workflow builder."""
+    from chemrefine.introspect import describe_engines
+
+    qiskit = next(d for d in describe_engines() if d.name == "qiskit")
+    if not qiskit.operation_profiles:
+        raise ValueError("missing Qiskit operation profiles")
+    rows = [
+        (
+            f"`{operation}`",
+            _code_list(profile.methods, "—"),
+            _code_list(profile.linked_methods, "—"),
+        )
+        for operation, profile in qiskit.operation_profiles.items()
+    ]
+    return _table(("Operation", "Available algorithms", "Accepts `source`"), rows)
 
 
 def _releases(tasks: list[str]) -> str:
@@ -199,6 +221,7 @@ def _aliases(extra: str) -> list[str]:
 #: Directive name -> the markdown it expands to. Adding a table means adding one entry.
 _TABLES: dict[str, Callable[[], str]] = {
     "engines": _engines_table,
+    "qiskit-methods": _qiskit_methods_table,
     "backends": _backends_table,
     "extras": _extras_table,
 }

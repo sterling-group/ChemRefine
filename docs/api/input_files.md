@@ -15,7 +15,7 @@ consuming step even when the descriptor path is unchanged.
 
 See [Declared files and artifact validation](../developer/adding-an-engine.md#declared-files-and-artifact-validation)
 for authoring the capabilities, and [Quantum data handoffs](../engines/qiskit-handoffs.md)
-for their use by both Qiskit engines.
+for their use in Qiskit molecular jobs and reports.
 
 ::: chemrefine.input_files
     options:

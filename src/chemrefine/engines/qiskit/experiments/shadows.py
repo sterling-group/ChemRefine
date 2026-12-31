@@ -488,10 +488,13 @@ def collect_fermionic_shadows(
     cores: int = 1,
 ) -> ShadowResult:
     """Execute real randomized circuits through the selected local/provider sampler."""
-    from chemrefine.engines.qiskit.components.sampling import SamplingSession
+    from chemrefine.engines.qiskit.components.sampling import SamplingSession, check_sampler_budget
 
     if preparation.num_clbits or preparation.num_parameters:
         raise ConfigError("shadow preparation must have no classical bits or unbound parameters")
+    check_sampler_budget(
+        sampler, jobs=options.num_settings, shots=options.num_settings * options.shots_per_setting
+    )
     settings = random_shadow_settings(preparation.num_qubits, options)
     simulation_bytes = 0
     if sampler.name in {"statevector", "basic_backend"}:
@@ -589,6 +592,7 @@ class ShadowExperimentOptions(BaseModel):
 @register_experiment(
     "fermionic_shadows",
     ShadowExperimentOptions,
+    operation="properties",
     kind="fermionic_shadows",
     validator=validate_output,
     requires=frozenset({"sampler"}),

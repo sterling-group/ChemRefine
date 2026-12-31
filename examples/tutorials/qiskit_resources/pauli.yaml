@@ -7,10 +7,11 @@ dispatch: local
 max_cores: 1
 steps:
   - step: 1
-    engine: qiskit-experiment
+    engine: qiskit
+    operation: resources
     options:
       cores: 1
-      experiment:
+      algorithm:
         name: pauli_resources
         options:
           hamiltonian: {II: -0.5, ZI: 0.8, IZ: -0.4, XX: 0.2}

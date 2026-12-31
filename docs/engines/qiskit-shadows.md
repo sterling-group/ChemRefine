@@ -18,7 +18,11 @@ classical reference workflow.
 
 ## YAML acquisition
 
-Supply one bound, unmeasured circuit in Qiskit's QPY format or a portable
+For `operation: properties`, put the following algorithm under `options`.
+A [linked preparation](qiskit-experiment.md#link-a-report-to-a-structure)
+uses `source` alongside `algorithm` and omits `circuit_path`.
+
+For a standalone report, supply one bound, unmeasured circuit in Qiskit's QPY format or a portable
 `bound_circuit` descriptor saved by a molecular run. A molecular checkpoint must
 use the unreduced `jordan_wigner` mapper: parity, Bravyi–Kitaev and tapered
 preparations are explicitly rejected. For raw QPY, the caller is responsible
@@ -37,7 +41,7 @@ rotation. Each sampling record includes its request index and actual child seed.
 The settings seed and shot-stream seed remain separate controls.
 
 ```yaml
-experiment:
+algorithm:
   name: fermionic_shadows
   options:
     circuit_path: one_particle.qpy
@@ -63,7 +67,7 @@ local ideal sampling and require `chemrefine[qiskit-fermionic]`.
 
 ## Controls and knob verdicts
 
-The experiment has four fields: required `circuit_path` and `shadows`,
+The worker takes `circuit_path` and `shadows`,
 `sampler` (default `statevector`), and `max_circuit_bytes` (default 33554432).
 Unknown fields are rejected. The nested controls are:
 
@@ -79,7 +83,7 @@ Unknown fields are rejected. The nested controls are:
 | `max_memory_mb` | `512` | Bound estimated settings, count, tensor and supported simulator storage; allocation tests. This does not request scheduler memory. |
 | `seed` | `0` | Local generator seed for settings; independent from the sampler seed. Reproducibility tests. |
 
-`max_output_bytes` is the artifact engine's separate payload limit. Both budgets
+`max_output_bytes` is the report's separate payload limit. Both budgets
 are checked before sampling. Standalone snapshot functions also accept
 `max_memory_mb`. Supplied count batches may contain fewer shots than the declared
 per-setting budget but must use positive integer physical frequencies.
@@ -121,10 +125,10 @@ a partially completed acquisition. Provider retrieval must follow the explicit
 
 The Python entry points are `collect_fermionic_shadows` for acquisition and
 `estimate_fermionic_shadows` for previously acquired data, in
-`chemrefine.engines.qiskit.shadows`.
+`chemrefine.engines.qiskit.experiments.shadows`.
 
 Custom acquisition loops should use `SamplingSession` from
-`chemrefine.engines.qiskit.sampling` around all calls to `session.sample(...)`.
+`chemrefine.engines.qiskit.components.sampling` around all calls to `session.sample(...)`.
 `sample_circuit` remains the convenience function for one request. A custom
 sampler with local seed controls must supply the `SamplerResource.set_sampling_seed`
 callback, applying each request seed through its supported public provider API.

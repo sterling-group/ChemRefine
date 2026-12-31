@@ -68,11 +68,11 @@ from typing import Any, ClassVar, Protocol, runtime_checkable
 import numpy as np
 from numpy.typing import NDArray
 
-from chemrefine.config import StepConfig, fold_engine_name
+from chemrefine.config import Config, StepConfig, fold_engine_name
 from chemrefine.engines._options import EngineOptions
 from chemrefine.errors import ConfigError, EngineNotFoundError
 from chemrefine.ids import StepTemplate, require_template
-from chemrefine.state import JobBatch, StepContext, StepInputs, StepResults
+from chemrefine.state import JobBatch, RowInput, StepContext, StepInputs, StepResults
 
 # Part of the contract this module publishes, not an implementation detail of it: an engine
 # returns one from `run_block`, so it reads the type from the same place it reads the
@@ -1041,6 +1041,143 @@ def get_engine(name: str) -> CalculationEngine:
     return engine_cls()
 
 
+@dataclass(frozen=True)
+class OperationProfile:
+    """One operation's input form and execution capabilities for schema clients."""
+
+    template_driven: bool
+    options_schema: dict[str, Any]
+    capabilities: tuple[str, ...]
+    methods: tuple[str, ...]
+    linked_methods: tuple[str, ...] = ()
+    default: bool = False
+
+
+@runtime_checkable
+class StepVariants(Protocol):
+    """An engine with different workflows behind one registry name."""
+
+    def for_step(self, step: StepConfig) -> CalculationEngine:
+        """Select the capabilities used by this step before any template lookup."""
+        ...
+
+    def operation_profiles(self) -> dict[str, OperationProfile]:
+        """Describe the forms offered alongside the default engine descriptor."""
+        ...
+
+    def describe_work(self, step: StepConfig) -> str:
+        """Summarize selected providers, budgets and outputs without running a worker."""
+        ...
+
+
+@dataclass(frozen=True)
+class InputLink:
+    """A declared upstream source, its requested exports and a local reader."""
+
+    producer: StepConfig
+    description: str
+    bind: Callable[[StepConfig, str, Path, str], RowInput]
+
+
+@runtime_checkable
+class LinkedInputs(Protocol):
+    """An engine that can request a matching earlier product for each survivor."""
+
+    def input_link(self, config: Config, step: StepConfig) -> InputLink | None:
+        """Check the declaration without accessing worker files or providers."""
+        ...
+
+
+def get_step_engine(step: StepConfig) -> CalculationEngine:
+    """Select the workflow once the operation and options are known."""
+    engine = get_engine(step.engine)
+    return engine.for_step(step) if isinstance(engine, StepVariants) else engine
+
+
+def input_link(config: Config, step: StepConfig) -> InputLink | None:
+    """Discover dependencies without constructing unrelated or unknown plugins."""
+    cls = ENGINES.get(step.engine)
+    if cls is None or not isinstance(cls, LinkedInputs):
+        return None
+    return cls().input_link(config, step)
+
+
+def plan_inputs(config: Config) -> Config:
+    """Propagate requested exports upstream without modifying authored options.
+
+    Work backwards so multiple consumers share their producer's accumulated
+    requirements. A link may request exports only from an earlier step.
+    """
+    steps = list(config.steps)
+    planned = config
+    for index in reversed(range(len(steps))):
+        link = input_link(planned, steps[index])
+        if link is not None:
+            steps[link.producer.step - 1] = link.producer
+            planned = config.model_copy(update={"steps": steps})
+    return planned
+
+
+@runtime_checkable
+class HardwareTargeting(Protocol):
+    """An engine able to identify external targets that may consume an allocation."""
+
+    def hardware_targets(self, step: StepConfig) -> tuple[str, ...]:
+        """List real submission targets without reading credentials or opening a service."""
+        ...
+
+
+def require_hardware_access(steps: Sequence[StepConfig]) -> None:
+    """Gate only steps allowed to submit work, before provisioning or cache invalidation."""
+    from chemrefine.hardware_access import require_hardware
+
+    for step in steps:
+        cls = ENGINES.get(step.engine)
+        if cls is not None and isinstance(cls, HardwareTargeting):
+            for target in cls().hardware_targets(step):
+                require_hardware(target)
+
+
+def preview_work(config: Config) -> dict[int, str]:
+    """Explain conditional job counts, dependencies and costs without provisioning."""
+    from chemrefine import io
+    from chemrefine.config import MaxSample, MinSample
+
+    planned = plan_inputs(config)
+    notes: dict[int, str] = {}
+    limit: int | None = None
+    for step in planned.steps:
+        cls = ENGINES.get(step.engine)
+        if cls is not None and isinstance(cls, StepVariants):
+            preflight_steps([step], charge=planned.charge, multiplicity=planned.multiplicity)
+            if (
+                step.step == 1
+                and config.input
+                and config.input.suffix.lower() == ".xyz"
+                and io.file_there(config.input)
+            ):
+                try:
+                    limit = len(io.read_xyz_frames(config.input))
+                except (ValueError, OSError, IndexError, KeyError) as exc:
+                    raise ConfigError(f"cannot read input geometries: {exc}") from exc
+            jobs = "one job per survivor" if limit is None else f"up to {limit} job(s)"
+            if isinstance(get_step_engine(step), ArtifactEngine):
+                jobs = "one standalone job"
+            parts = [jobs, cls().describe_work(step)]
+            link = input_link(planned, step)
+            if link is not None:
+                parts.append(link.description)
+                if link.producer.options != config.steps[link.producer.step - 1].options:
+                    parts.append("new exports may require recomputing the source")
+            notes[step.step] = ", ".join(parts)
+        else:
+            limit = None
+        sample = step.sample
+        if isinstance(sample, (MinSample, MaxSample)) and sample.count and not sample.by_parent:
+            limit = min(limit, sample.count) if limit is not None else sample.count
+    return notes
+
+
 def check_operation(engine: CalculationEngine, step_cfg: StepConfig) -> None:
     """Refuse an explicit ``operation:`` outside the vocabulary ``engine`` declares.
 
@@ -1141,7 +1278,7 @@ def preflight_steps(steps: Sequence[StepConfig], *, charge: int, multiplicity: i
     from chemrefine.input_files import resolve_input_file_options
 
     for step_cfg in steps:
-        engine = get_engine(step_cfg.engine)
+        engine = get_step_engine(step_cfg)
         step_cfg = resolve_input_file_options(step_cfg, engine)
         check_operation(engine, step_cfg)
         if isinstance(engine, PreflightChecking):

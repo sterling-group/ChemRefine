@@ -152,7 +152,9 @@ def validate_measurement(bundle: QuantumBundle, options: Mapping[str, Any]) -> N
     _require(
         metadata["clifford_tableau_convention"] == TABLEAU_CONVENTION, "invalid tableau convention"
     )
-    _require(metadata["units"] == "observable_coefficient_units", "invalid measurement units")
+    offsets = options.get("energy_offsets")
+    units = "hartree" if offsets is not None else "observable_coefficient_units"
+    _require(metadata["units"] == units, "invalid measurement units")
     grouping = controls["grouping"]
     _require(metadata["grouping"] == grouping, "configured measurement grouping disagrees")
     _require(metadata["pilot_policy"] == "independent_allocation_only", "invalid pilot policy")
@@ -242,3 +244,21 @@ def validate_measurement(bundle: QuantumBundle, options: Mapping[str, Any]) -> N
     _equal(_number(metadata["expectation"]), expectation, "expectation")
     _require(_number(metadata["standard_error"]) >= 0, "negative measurement uncertainty")
     _equal(metadata["standard_error"], math.sqrt(uncertainty), "standard error")
+    if offsets is not None:
+        _require(
+            metadata["source_fields"] == {"observable": "active_hamiltonian"},
+            "invalid molecular observable source",
+        )
+        stored = metadata["energy_offsets"]
+        _require(
+            isinstance(stored, dict)
+            and stored.keys() == offsets.keys()
+            and all(_number(value) == offsets[key] for key, value in stored.items()),
+            "measurement energy offsets disagree with source",
+        )
+        _equal(_number(metadata["active_energy_hartree"]), expectation, "active energy")
+        _equal(
+            _number(metadata["total_energy_hartree"]),
+            math.fsum([expectation, *offsets.values()]),
+            "total energy",
+        )

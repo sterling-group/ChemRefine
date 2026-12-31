@@ -18,10 +18,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from chemrefine.engines.qiskit.artifacts.bundles import QuantumBundle
 from chemrefine.engines.qiskit.artifacts.qpy_validation import validate_qpy_payload
-from chemrefine.engines.qiskit.registry import ComponentBuilder, ComponentRegistry
+from chemrefine.engines.qiskit.registry import ALGORITHMS, ComponentBuilder, ComponentRegistry
 from chemrefine.errors import ConfigError, OutputParseError
 
-EXPERIMENTS = ComponentRegistry("experiment")
+REPORT_OPERATIONS = ("properties", "dynamics", "circuit_analysis", "resources")
+EXPERIMENTS = ComponentRegistry("experiment", operations=REPORT_OPERATIONS, disjoint=ALGORITHMS)
 
 
 @dataclass(frozen=True)

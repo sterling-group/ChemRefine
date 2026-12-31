@@ -105,7 +105,7 @@ def test_all_public_knobs_are_explicit_in_the_runnable_example():
     path = Path("examples/tutorials/qiskit_experiment/spacetime_postselection.yaml")
     if not path.exists():
         pytest.fail("runnable spacetime example is missing")
-    experiment = yaml.safe_load(path.read_text())["steps"][0]["options"]["experiment"]["options"]
+    experiment = yaml.safe_load(path.read_text())["steps"][0]["options"]["algorithm"]["options"]
     assert set(SpacetimeExperimentOptions.model_fields) == set(experiment)
     assert set(SpacetimeOptions.model_fields) == set(experiment["spacetime"])
 

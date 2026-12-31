@@ -15,8 +15,9 @@ from pydantic import BaseModel, Field
 
 from chemrefine.config import Config, StepConfig, resolve_relative_paths
 from chemrefine.engines._input_files import typed_input_references
+from chemrefine.engines.api import get_step_engine
 from chemrefine.engines.qiskit.artifacts.bundles import write_bundle
-from chemrefine.engines.qiskit.experiment import EXPERIMENTS, QiskitExperimentEngine
+from chemrefine.engines.qiskit.experiment import EXPERIMENTS
 from chemrefine.errors import ConfigError
 from chemrefine.input_files import (
     declared_input_files,
@@ -64,11 +65,15 @@ def nested_engine(monkeypatch):
     """Register declarations only; dependency inspection never invokes a worker."""
     monkeypatch.setattr(EXPERIMENTS, "_specs", dict(EXPERIMENTS._specs))
 
-    @EXPERIMENTS.register("nested_files", _Nested)
+    @EXPERIMENTS.register("nested_files", _Nested, operation="properties")
     def builder(**kwargs):
         pytest.fail("input discovery cannot execute scientific code")
 
-    return QiskitExperimentEngine()
+    return get_step_engine(
+        StepConfig(
+            step=1, engine="qiskit", operation="properties", options={"algorithm": "nested_files"}
+        )
+    )
 
 
 def _step(base, selection, **patch):
@@ -78,9 +83,10 @@ def _step(base, selection, **patch):
             steps=[
                 StepConfig(
                     step=1,
-                    engine="qiskit-experiment",
+                    engine="qiskit",
+                    operation="properties",
                     options={
-                        "experiment": {
+                        "algorithm": {
                             "name": "nested_files",
                             "options": {"selection": selection, **patch},
                         }
@@ -130,7 +136,7 @@ def test_nested_bundle_payloads_are_hashed_and_identity_survives_relocation(
         "a~1b~0c/bundle/payload" in key and path.suffix == ".npz" for key, path in files.items()
     )
     resolved = resolve_input_file_options(step, nested_engine)
-    assert resolved.options["experiment"]["options"]["sources"][0]["a/b~c"]["bundle"] == str(arrays)
+    assert resolved.options["algorithm"]["options"]["sources"][0]["a/b~c"]["bundle"] == str(arrays)
     assert normalized_input_options(resolved, nested_engine, resolved.options) == step.options
     seeds = PipelineState(structures=(Structure(id="0", atoms=Atoms("H")),))
     key = derive_step_key(build_context(config, step, seeds, nested_engine), step, nested_engine)
@@ -157,19 +163,19 @@ def test_nested_bundle_payloads_are_hashed_and_identity_survives_relocation(
 def test_selected_format_prevents_unrelated_components_from_parsing_plain_inputs(
     tmp_path, nested_engine, monkeypatch
 ):
-    @EXPERIMENTS.register("unrelated_bundle", _Bundle)
+    @EXPERIMENTS.register("unrelated_bundle", _Bundle, operation="properties")
     def unrelated(**kwargs):
         pytest.fail("unselected component must not execute")
 
-    @EXPERIMENTS.register("flat_plain", _Plain)
+    @EXPERIMENTS.register("flat_plain", _Plain, operation="properties")
     def flat_plain(**kwargs):
         pytest.fail("dependency discovery cannot execute a flat input consumer")
 
     plain = tmp_path / "plain.json"
     plain.write_text("not even JSON")
-    flat_options = {"experiment": {"name": "flat_plain", "options": {"path": str(plain)}}}
+    flat_options = {"algorithm": {"name": "flat_plain", "options": {"path": str(plain)}}}
     assert (
-        nested_engine.input_file_dependencies(flat_options, {"/experiment/options/path": plain})
+        nested_engine.input_file_dependencies(flat_options, {"/algorithm/options/path": plain})
         == {}
     )
     _, step = _step(tmp_path, {"kind": "plain", "path": plain.name})
@@ -182,13 +188,17 @@ def test_selected_format_prevents_unrelated_components_from_parsing_plain_inputs
 
 def test_typed_reference_discovery_imports_no_quantum_sdk():
     code = """import sys
-from chemrefine.engines._input_files import typed_input_references
-from chemrefine.engines.qiskit.experiment import QiskitExperimentEngine
-engine = QiskitExperimentEngine()
-assert engine.input_file_options({"experiment": {
-    "name": "fermionic_shadows",
-    "options": {"circuit_path": "state.qpy", "shadows": {"num_particles": 1}}
-}})
+from chemrefine.config import StepConfig
+from chemrefine.engines.api import get_step_engine
+step = StepConfig(
+    step=1, engine="qiskit", operation="properties", options={"algorithm": {
+        "name": "fermionic_shadows",
+        "options": {"circuit_path": "state.qpy", "shadows": {"num_particles": 1}}
+    }}
+)
+assert get_step_engine(step).input_file_options(step.options) == (
+    ("algorithm", "options", "circuit_path"),
+)
 assert not any(
     name == prefix or name.startswith(prefix + ".")
     for name in sys.modules

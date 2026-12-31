@@ -25,9 +25,10 @@ cached so unchanged steps skip automatically.
   [engine table](engines/index.md) is generated from the
   registry, so it is never out of date; new engines drop in via a registry
   decorator (see [Adding an Engine](developer/adding-an-engine.md)).
-- **Quantum workflows** with [Qiskit Nature](engines/qiskit.md) for molecular
-  single-point energies and [quantum experiments](engines/qiskit-experiment.md)
-  for measurement, dynamics and resource artifacts. Save integrals and preparations
+- **[Qiskit workflows](engines/qiskit.md)** for molecular energies, properties,
+  dynamics, circuit analysis and resource estimates. [Link reports to each
+  surviving geometry](tutorials/qiskit.md#follow-each-surviving-structure)
+  or supply independent inputs. Save integrals and preparations
   as [reproducible checkpoints](engines/qiskit-checkpoints.md); check the
   [support status](engines/qiskit-status.md) for working paths and known limitations.
 - **Filtering** by Boltzmann cumulative weight, or the lowest / highest

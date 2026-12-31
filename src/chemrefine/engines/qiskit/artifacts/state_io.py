@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import defaultdict
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from chemrefine.engines.qiskit.artifacts.bundles import DEFAULT_MAX_BYTES, read_bundle, write_bundle
+from chemrefine.engines.qiskit.options import QiskitOptions
 from chemrefine.engines.qiskit.solvers.determinants import DeterminantState
 from chemrefine.errors import ConfigError, OutputParseError
 
@@ -114,8 +116,8 @@ def load_states(path: Path, *, max_bytes: int = DEFAULT_MAX_BYTES) -> tuple[Dete
         raise OutputParseError(f"invalid determinant states in {path}: {exc}") from exc
 
 
-def validate_state_references(output_path: Path, *, circuit_max_bytes: int = 33554432) -> None:
-    """Validate a molecular sidecar's referenced quantum states without provider calls."""
+def artifact_references(output_path: Path) -> tuple[dict[str, Any], list[Path]]:
+    """Read the worker's authoritative references, never scanning a job directory."""
     try:
         raw = json.loads(output_path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict) or not isinstance(raw.get("engine_metadata", {}), dict):
@@ -123,20 +125,72 @@ def validate_state_references(output_path: Path, *, circuit_max_bytes: int = 335
         references = raw.get("engine_metadata", {}).get("quantum_artifacts", [])
         if not isinstance(references, list):
             raise ValueError("quantum_artifacts must be a list of local filenames")
+        paths = []
         for name in references:
             if not isinstance(name, str) or not name or Path(name).name != name or "\\" in name:
                 raise ValueError("quantum_artifacts must contain local filenames")
             path = output_path.parent / name
             if path.resolve().parent != output_path.parent.resolve():
                 raise ValueError("quantum state descriptor escapes its output directory")
-            bundle = read_bundle(path, max_bytes=max(DEFAULT_MAX_BYTES, circuit_max_bytes))
-            if bundle.description.kind == "bound_circuit":
-                from chemrefine.engines.qiskit.artifacts.circuit_io import validate_circuit_bundle
-
-                validate_circuit_bundle(bundle)
-                if sum(array.nbytes for array in bundle.arrays.values()) > circuit_max_bytes:
-                    raise ValueError("bound circuit payload exceeds configured circuit_max_bytes")
-            else:
-                load_states(path)
+            paths.append(path)
+        return raw.get("engine_metadata", {}), paths
     except (FileNotFoundError, TypeError, ValueError) as exc:
         raise OutputParseError(f"invalid quantum state references in {output_path}: {exc}") from exc
+
+
+def _required_exports(options: QiskitOptions) -> dict[str, int]:
+    """Count expected products from the validated job, independently of its output."""
+    from chemrefine.engines.qiskit.registry import ALGORITHMS
+    from chemrefine.engines.qiskit.solvers.spectra import VQDOptions
+    from chemrefine.engines.qiskit.solvers.sqd import SubspaceOptions
+
+    solver = ALGORITHMS.options_for(options.algorithm)
+    required = {}
+    if options.circuit_export is not None:
+        required["bound_circuit"] = solver.k if isinstance(solver, VQDOptions) else 1
+    if "parameterized_circuit" in options.checkpoint_export:
+        required["parameterized_circuit"] = 1
+    if "integrals" in options.checkpoint_export:
+        required["electronic_structure"] = 1
+    if isinstance(solver, SubspaceOptions):
+        required["determinant_states"] = solver.num_roots
+    return required
+
+
+def validate_state_references(
+    output_path: Path, *, circuit_max_bytes: int = 33554432, options: QiskitOptions | None = None
+) -> None:
+    """Validate local payloads and account for every requested export and root.
+
+    A standalone sidecar may predate checkpoint support. Pipeline callers pass
+    the job's options so a missing reference cannot silently drop a required
+    output from a fresh run, cache hit or rebuild.
+    """
+    from chemrefine.engines.qiskit.artifacts.circuit_io import validate_circuit_bundle
+    from chemrefine.engines.qiskit.integrals import load_integrals
+
+    _, paths = artifact_references(output_path)
+    roots: dict[str, list[int]] = defaultdict(list)
+    for path in paths:
+        bundle = read_bundle(path, max_bytes=max(DEFAULT_MAX_BYTES, circuit_max_bytes))
+        kind = bundle.description.kind
+        if kind in {"bound_circuit", "parameterized_circuit"}:
+            description = validate_circuit_bundle(
+                bundle, parameterized=kind == "parameterized_circuit"
+            )
+            roots[kind].append(description.root)
+            if sum(array.nbytes for array in bundle.arrays.values()) > circuit_max_bytes:
+                raise OutputParseError("bound circuit payload exceeds configured circuit_max_bytes")
+        elif kind == "electronic_structure":
+            load_integrals(path)
+            roots[kind].append(0)
+        else:
+            roots[kind].extend(range(len(load_states(path))))
+    if options is not None:
+        for kind, count in _required_exports(options).items():
+            found = sorted(roots[kind])
+            if len(found) != count or any(i != root for i, root in enumerate(found)):
+                raise OutputParseError(
+                    f"{output_path} requires {count} {kind} export(s) with unique roots "
+                    f"0 through {count - 1}, found {found}"
+                )

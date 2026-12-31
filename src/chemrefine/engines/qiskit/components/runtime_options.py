@@ -13,7 +13,9 @@ from chemrefine.engines.qiskit.components.journal import ResubmissionPolicy
 class RuntimeModel(BaseModel):
     """Strict immutable controls shared by Runtime execution and mitigation."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", allow_inf_nan=False, hide_input_in_errors=True
+    )
 
 
 class DynamicalDecouplingOptions(RuntimeModel):
@@ -217,11 +219,21 @@ class RuntimeEstimatorOptions(RuntimeOptions):
     pec: PECOptions = Field(default_factory=PECOptions)
     noise_learning: NoiseLearningOptions = Field(default_factory=NoiseLearningOptions)
 
+    @property
+    def trex_enabled(self) -> bool:
+        """Apply an explicit readout override before the resilience preset."""
+        return self.trex if self.trex is not None else self.resilience_level >= 1
+
+    @property
+    def zne_enabled(self) -> bool:
+        """Apply an explicit extrapolation override before the resilience preset."""
+        return self.zne.enable if self.zne.enable is not None else self.resilience_level == 2
+
     @model_validator(mode="after")
     def _mitigation_contract(self) -> Self:
         """Resolve inherited toggles before checking mitigation and calibration compatibility."""
-        zne = self.zne.enable if self.zne.enable is not None else self.resilience_level == 2
-        trex = self.trex if self.trex is not None else self.resilience_level >= 1
+        zne = self.zne_enabled
+        trex = self.trex_enabled
         learned = self.pec.enable or (zne and self.zne.amplifier == "pea")
         if self.pec.enable and zne:
             raise ValueError("PEC and ZNE cannot be enabled together")

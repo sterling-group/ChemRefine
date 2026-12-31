@@ -10,9 +10,17 @@ from pathlib import Path
 
 import pytest
 
+from chemrefine import attempts
 from chemrefine.config import StepConfig
-from chemrefine.engines.qiskit.engine import QiskitEngine
-from chemrefine.engines.qiskit.experiment import QiskitExperimentEngine
+from chemrefine.engines.api import get_step_engine
+from chemrefine.engines.qiskit.components.journal import (
+    RequestSummary,
+    read_journal,
+    request_digest,
+)
+from chemrefine.engines.qiskit.components.runtime import _runtime_journal
+from chemrefine.engines.qiskit.components.runtime_options import RuntimeSamplerOptions
+from chemrefine.errors import ConfigError
 from chemrefine.slurm.script import (
     build_array_script,
     build_script,
@@ -22,11 +30,56 @@ from chemrefine.slurm.script import (
 from chemrefine.state import PipelineState, StepContext
 
 
-@pytest.mark.parametrize("engine_cls", [QiskitEngine, QiskitExperimentEngine])
+@pytest.mark.parametrize(
+    ("archive_id", "job_dir"),
+    [("2", "2"), ("experiment", "experiment"), ("2", "2/experiment")],
+)
+def test_retry_refuses_prior_unresolved_request(tmp_path, monkeypatch, archive_id, job_dir):
+    """Archive the same directories as the pipeline, then retry without touching a provider."""
+    step = tmp_path / "step2"
+    directory = step / job_dir / "provider_jobs"
+    monkeypatch.setenv("CHEMREFINE_PROVIDER_JOURNAL_DIR", str(directory))
+    options = RuntimeSamplerOptions(backend_name="ibm_test")
+    digest = request_digest(b"unresolved request")
+    summary = RequestSummary(kind="sampler", implementation="executor", backend="ibm_test")
+    _runtime_journal(options).begin(digest, summary)
+    attempts.archive_previous(step, [archive_id])
+
+    retry = _runtime_journal(options)
+    with pytest.raises(ConfigError, match="matching provider request remains intent"):
+        retry.begin(digest, summary)
+    assert read_journal(directory) == ()
+
+
+def test_linked_journal_history_stays_with_its_structure(tmp_path, monkeypatch):
+    """A different survivor or an explicit external journal has an independent history."""
+    step = tmp_path / "step2"
+    for sid in ("2", "3"):
+        (step / sid / "experiment/provider_jobs").mkdir(parents=True)
+    old, _ = attempts.archive_previous(step, ["2", "3"])
+    directory = step / "2/experiment/provider_jobs"
+    monkeypatch.setenv("CHEMREFINE_PROVIDER_JOURNAL_DIR", str(directory))
+    options = RuntimeSamplerOptions(backend_name="ibm_test")
+    assert _runtime_journal(options).history_directories == (old / "experiment/provider_jobs",)
+    explicit = RuntimeSamplerOptions(backend_name="ibm_test", journal_dir=str(directory))
+    assert _runtime_journal(explicit).history_directories == ()
+
+
+@pytest.mark.parametrize(
+    ("operation", "algorithm"), [("sp", "exact"), ("dynamics", "lattice_dynamics")]
+)
 @pytest.mark.parametrize("array", [False, True])
-def test_provider_records_are_durable_before_failed_worker_copyback(tmp_path, engine_cls, array):
+def test_provider_records_are_durable_before_failed_worker_copyback(
+    tmp_path, operation, algorithm, array
+):
     """Execute both real shell paths without submitting to SLURM or any quantum provider."""
-    engine = engine_cls()
+    step = StepConfig(
+        step=1,
+        engine="qiskit",
+        operation=operation,
+        options={"algorithm": algorithm, "backend_python": sys.executable, "cores": 8},
+    )
+    engine = get_step_engine(step)
     output = tmp_path / "durable job"
     output.mkdir()
     source = output / "worker.py"
@@ -41,13 +94,11 @@ def test_provider_records_are_durable_before_failed_worker_copyback(tmp_path, en
     header = tmp_path / "header"
     header.write_text("#!/bin/bash\n")
     ctx = StepContext(
-        step_cfg=StepConfig(
-            step=1, engine=engine.name, options={"backend_python": sys.executable, "cores": 8}
-        ),
+        step_cfg=step,
         step_dir=tmp_path,
         template_dir=tmp_path,
         template=None,
-        operation=None,
+        operation=operation,
         scratch_dir=tmp_path / "scratch",
         prev_state=PipelineState(),
         charge=0,
@@ -65,7 +116,7 @@ def test_provider_records_are_durable_before_failed_worker_copyback(tmp_path, en
         "output_dir": output,
         "scratch_dir": ctx.scratch_dir,
         "engine": engine.name,
-        "operation": "sp",
+        "operation": operation,
         "step": 1,
         "output_globs": engine.output_globs,
         "output_dirs": engine.output_dirs(ctx),

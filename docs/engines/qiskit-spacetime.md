@@ -38,7 +38,12 @@ unbiased reconstruction of the ideal state.
 
 ## YAML and retained artifacts
 
-Run the complete example from its directory:
+Use `operation: circuit_analysis` with `algorithm.name: spacetime_postselection`.
+When you set `options.source`, the selected circuit supplies only the initial
+preparation. Omit `preparation_path` and still provide the Clifford payload
+as `circuit_path`. The two circuits must have the same data width.
+
+Run the complete standalone example from its directory.
 
 ```bash
 chemrefine run spacetime_postselection.yaml --dry-run
@@ -91,7 +96,7 @@ Every public option below appears explicitly in the runnable example.
 | Option | Default | Effect and domain |
 | --- | --- | --- |
 | `circuit_path` | required | One bound Clifford payload in QPY or a circuit bundle; typed file dependency. |
-| `preparation_path` | `null` | Optional bound, width-matched preparation in QPY or a circuit bundle; zero state if absent. |
+| `preparation_path` | `null` | Optional bound, width-matched preparation in QPY or a circuit bundle; zero state with no preparation or source. |
 | `max_circuit_bytes` | 33554432 | Per-QPY input byte limit. |
 | `sampler` | required | `aer` with a serialized nonideal `noise_model`; preserves the standard sampler's device, precision, method, seed and compilation controls. |
 | `spacetime.checks` | required | Nonempty equal-width Pauli labels, optional `+`/`-`; identity-only checks rejected. |

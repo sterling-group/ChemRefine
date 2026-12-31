@@ -39,7 +39,7 @@ def test_molecular_circuit_to_measurement_pipeline_and_cache(tmp_path, device):
         "name": "aer_statevector",
         "options": {"seed_simulator": 7, "seed_transpiler": 7},
     }
-    config["steps"][1]["options"]["experiment"]["options"]["sampler"] = {
+    config["steps"][1]["options"]["algorithm"]["options"]["sampler"] = {
         "name": "aer",
         "options": {"seed_simulator": 7, "seed_transpiler": 7},
     }

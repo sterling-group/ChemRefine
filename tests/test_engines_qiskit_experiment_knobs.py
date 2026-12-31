@@ -13,10 +13,11 @@ from typing import Any
 import pytest
 import yaml
 
-from chemrefine.engines.api import get_engine
+from chemrefine.config import StepConfig
+from chemrefine.engines.api import get_engine, get_step_engine
 
 REPO = Path(__file__).resolve().parent.parent
-VERDICTS = REPO / "tests/data/engines/qiskit-experiment/component_knobs.json"
+VERDICTS = REPO / "tests/data/engines/qiskit/reports/component_knobs.json"
 
 
 def _schema_fields(schema: dict[str, Any]) -> set[str]:
@@ -134,11 +135,16 @@ def _validate_filing(name: str, fields: set[str], filing: dict[str, Any]) -> Non
         assert path.is_file() and item["fields"], (name, item)
         document = yaml.safe_load(path.read_text(encoding="utf-8"))
         matches = [step for step in document["steps"] if step["step"] == item["step"]]
-        assert len(matches) == 1 and matches[0]["engine"] == "qiskit-experiment", item
+        assert len(matches) == 1 and matches[0]["engine"] == "qiskit", item
+        step = StepConfig.model_validate(matches[0])
+        engine = get_step_engine(step)
+        engine.check_step(
+            step, charge=document.get("charge", 0), multiplicity=document.get("multiplicity", 1)
+        )
         options = matches[0]["options"]
         if name != "engine":
-            assert options["experiment"]["name"] == name, item
-            options = options["experiment"]["options"]
+            assert options["algorithm"]["name"] == name, item
+            options = options["algorithm"]["options"]
         for field in item["fields"]:
             assert _present(options, field), f"{name}.{field}: absent from raw example {path}"
 
@@ -148,8 +154,11 @@ def test_every_experiment_schema_field_has_one_explicit_knob_verdict():
     filed = json.loads(VERDICTS.read_text(encoding="utf-8"))
     assert set(filed) == {"version", "engine", "components", "delegates"}
     assert filed["version"] == 1
-    engine = get_engine("qiskit-experiment")
-    components = engine.component_catalog()["experiment"].components
+    step = StepConfig(
+        step=1, engine="qiskit", operation="dynamics", options={"algorithm": "lattice_dynamics"}
+    )
+    engine = get_step_engine(step)
+    components = get_engine("qiskit").component_catalog()["experiment"].components
     assert set(filed["components"]) == set(components)
     for name, component in components.items():
         _validate_filing(name, _schema_fields(component.options_schema), filed["components"][name])
@@ -186,7 +195,7 @@ class NoProviders(importlib.abc.MetaPathFinder):
             raise AssertionError('optional provider import: ' + fullname)
 sys.meta_path.insert(0, NoProviders())
 from chemrefine.engines.api import get_engine
-catalog = get_engine('qiskit-experiment').component_catalog()['experiment'].components
+catalog = get_engine('qiskit').component_catalog()['experiment'].components
 assert all(component.options_schema['properties'] for component in catalog.values())
 """
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)

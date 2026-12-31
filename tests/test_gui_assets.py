@@ -780,6 +780,232 @@ def test_an_engines_operation_dropdown_offers_its_own_vocabulary():
     assert json.loads(out) == [[], ["x", *schema["engines"]["orca"]["operations"]], []]
 
 
+def test_operation_profiles_drive_methods_fields_and_template_visibility():
+    """Switching calculation type updates one step without changing the shared engine."""
+    from chemrefine.introspect import schema_document
+
+    schema = schema_document()
+    descriptor = schema["engines"]["qiskit"]
+    profiles = descriptor["operation_profiles"]
+    out = _run_component_in_node(f"""
+      const b = builder();
+      // Alpine evaluates these getters while the schema request is still pending.
+      if (b.topFields.length || b.executableKeys.length) throw Error("data before bootstrap");
+      b.schema = {json.dumps(schema)};
+      const step = {{ step: 2, engine: "QISKIT" }};
+      const describe = (operation) => {{
+        step.operation = operation;
+        const d = b.descriptorFor(step);
+        return {{
+          methods: d.methods,
+          fields: b.engineFields(step).map(f => f.key),
+          template: b.isTemplateDriven(step),
+          placeholder: b.templatePlaceholder(step),
+          operations: d.operations,
+        }};
+      }};
+      const before = JSON.stringify(b.schema.engines.qiskit);
+      const rows = [undefined, ...b.operationsFor(step), "PROPERTIES", undefined].map(describe);
+      console.log(JSON.stringify([rows, before === JSON.stringify(b.schema.engines.qiskit)]));
+    """)
+    rows, unchanged = json.loads(out)
+    assert unchanged
+    operations = ["sp", *descriptor["operations"], "properties", "sp"]
+    for row, operation in zip(rows, operations, strict=True):
+        profile = profiles[operation]
+        assert row["operations"] == list(descriptor["operations"])
+        assert row["methods"] == list(profile["methods"])
+        assert row["template"] == profile["template_driven"]
+        assert row["placeholder"] == ("step2.py (default)" if row["template"] else "(no template)")
+        assert ("basis" in row["fields"]) == (operation == "sp")
+        assert ("max_output_bytes" in row["fields"]) == (operation != "sp")
+
+
+def test_report_method_editor_round_trips_linked_inputs_and_rejects_stale_drafts():
+    """The component editor uses the report's method schema and keeps nested JSON or YAML."""
+    from chemrefine.config import StepConfig
+    from chemrefine.engines.api import preflight_steps
+    from chemrefine.introspect import schema_document
+
+    out = _run_component_in_node(
+        f"global.jsyaml = require({json.dumps(str(STATIC / 'vendor/js-yaml.min.js'))});\n"
+        f"const b = builder(); b.schema = {json.dumps(schema_document())};\n"
+        + """
+      (async () => {
+        b.syncYaml = () => {};
+        const step = {step: 3, engine: "QISKIT", operation: "properties", options: {cores: 2}};
+        b.cfg.steps = [
+          {step: 1, engine: "orca"},
+          {step: 2, engine: "qiskit", options: {algorithm: "vqe"}},
+          step,
+          {step: 4, engine: "qiskit"},
+        ];
+        b.setComponentName(2, "algorithm", "pauli_measurement");
+        b.openOptionsEditor(2, "algorithm");
+        b.optionsEditor.text = '{"observable":{"IIZZ":1}}';
+        b.applyOptionsEditor();
+        const choices = b.sourceChoices(step, 2).map(s => s.step);
+        b.setMethodSource(2, "2");
+        const numeric = step.options.source;
+        b.setMethodSource(2, "previous");
+        const linked = JSON.parse(JSON.stringify(step));
+        const extra = b.passthroughKeys(step);
+        b.api = async () => {throw Error("submitted the stale YAML")};
+        b.openOptionsEditor(2, "algorithm");
+        b.optionsEditor.text = "{";
+        b.applyOptionsEditor();
+        await b.validateNow();
+        await b.openSave();
+        const invalid = Boolean(b.optionsEditor.error);
+        b.optionsEditor.text = "{}";
+        step.operation = "resources";
+        b.applyOptionsEditor();
+        const stale = b.optionsEditor.error;
+        step.operation = "properties";
+        const unchanged = JSON.stringify(linked) === JSON.stringify(step);
+        b.setMethodSource(2, "");
+        console.log(JSON.stringify({choices, numeric, linked, extra, invalid, stale, unchanged,
+          cleared: step.options}));
+      })();
+    """
+    )
+    result = json.loads(out)
+    assert result["choices"] == [2]
+    assert result["numeric"] == {"step": 2}
+    assert result["extra"] == []
+    assert result["invalid"] and result["unchanged"] and "step changed" in result["stale"]
+    step = StepConfig.model_validate(result["linked"])
+    assert step.options == {
+        "cores": 2,
+        "algorithm": {"name": "pauli_measurement", "options": {"observable": {"IIZZ": 1}}},
+        "source": "previous",
+    }
+    assert result["cleared"] == {"cores": 2, "algorithm": step.options["algorithm"]}
+    preflight_steps([step], charge=0, multiplicity=1)
+
+
+def test_named_method_source_preserves_explicit_root_zero_and_can_clear_it():
+    """A root of zero must survive editing even when the producer selected an excited state."""
+    out = _run_component_in_node("""
+      const b = builder();
+      b.syncYaml = () => {};
+      const step = {step: 3, engine: "qiskit", operation: "properties",
+                    options: {algorithm: "pauli_measurement"}};
+      b.cfg.steps = [{step: 1, engine: "qiskit", name: "solve"}, {step: 2, engine: "qiskit"}, step];
+      b.setMethodSource(2, "solve");
+      const selected = b.sourceChoices(step, 2).map(prior => b.sourceSelected(step, prior));
+      const selections = ["0", "1", ""].map(raw => {
+        b.setMethodRoot(2, raw);
+        return {...step.options.source};
+      });
+      console.log(JSON.stringify([selected, selections]));
+    """)
+    selected, selections = json.loads(out)
+    assert selected == [True, False]  # An undefined binding can select an unnamed step too.
+    assert selections == [
+        {"step": "solve", "root": 0},
+        {"step": "solve", "root": 1},
+        {"step": "solve"},
+    ]
+
+
+def test_report_sources_follow_their_producer_during_card_edits():
+    """A step number must continue to select the same preparation after a move or deletion."""
+    from chemrefine.introspect import schema_document
+
+    out = _run_component_in_node(
+        f"const b = builder(); b.schema = {json.dumps(schema_document())};\n"
+        + """
+      b.syncYaml = () => {};
+      const report = (step, source) => ({step, engine: "QISKIT", operation: "PROPERTIES",
+          options: {algorithm: "pauli_measurement", source}});
+      b.cfg.steps = [
+        {step: 1, engine: "orca"},
+        {step: 2, name: "solve", engine: "qiskit"},
+        {step: 3, engine: "qiskit"},
+        report(4, {step: 2, root: 0}), report(5, {step: "02", root: 1}),
+        report(6, {step: "solve"}), report(7, "previous"),
+        {step: 8, engine: "orca", options: {source: {step: 2}}},
+      ];
+      b.rekeySteps();
+      const sources = () => b.cfg.steps.filter(s => s.options).map(s => s.options.source);
+      b.moveStep(1, 1);
+      const moved = sources();
+      b.removeStep(0);
+      console.log(JSON.stringify({moved, removed: sources()}));
+    """
+    )
+    result = json.loads(out)
+    for action, number in (("moved", 3), ("removed", 2)):
+        assert result[action] == [
+            {"step": number, "root": 0},
+            {"step": number, "root": 1},
+            {"step": "solve"},
+            "previous",
+            {"step": 2},
+        ]
+
+
+def test_removing_a_report_source_requires_first_unlinking_the_consumer():
+    """A deletion must never silently redirect an attached report to a different state."""
+    from chemrefine.introspect import schema_document
+
+    out = _run_component_in_node(
+        f"const b = builder(); b.schema = {json.dumps(schema_document())};\n"
+        + """
+      const check = (source) => {
+        b.syncYaml = () => { throw Error("changed a referenced step"); };
+        b.cfg.steps = [
+          {step: 1, engine: "qiskit"},
+          {step: 2, engine: "qiskit", name: "solve"},
+          {step: 3, engine: "qiskit", operation: "properties",
+           options: {algorithm: "pauli_measurement", source}},
+        ];
+        b.rekeySteps();
+        const before = JSON.stringify([b.cfg, b.stepKeys]);
+        b.flash = "";
+        b.removeStep(1);
+        const kept = JSON.stringify([b.cfg, b.stepKeys]) === before;
+        b.syncYaml = () => {};
+        b.setMethodSource(2, "");
+        b.removeStep(1);
+        return [kept, b.flash, b.cfg.steps.length];
+      };
+      const choices = [{step: 2}, {step: "02"}, {step: "solve"}, "previous"];
+      console.log(JSON.stringify(choices.map(check)));
+    """
+    )
+    for kept, warning, remaining in json.loads(out):
+        assert kept and "step 3" in warning and "step 2" in warning
+        assert remaining == 2
+
+
+def test_validation_flushes_a_just_edited_method_root():
+    """The root input changes on blur, before the normal form debounce expires."""
+    out = _run_component_in_node("""
+      (async () => {
+        const b = builder();
+        b.cfg.steps = [{step: 2, options: {source: {step: "solve"}}}];
+        b.yamlText = "previous config";
+        b.api = async (_method, url, body) => {
+          if (url === "/api/yaml") return {yaml_text: JSON.stringify(body.config)};
+          if (url === "/api/validate") return {checked: body.yaml_text};
+        };
+        b.setMethodRoot(0, "1");
+        await b.validateNow();
+        const emitted = JSON.parse(b.report.checked);
+        b.setMethodRoot(0, "0");
+        b.rawEdit = true;
+        b.yamlText = "edited YAML";
+        await b.validateNow();
+        console.log(JSON.stringify([emitted, b.report.checked]));
+      })();
+    """)
+    emitted, raw = json.loads(out)
+    assert emitted["steps"][0]["options"]["source"] == {"step": "solve", "root": 1}
+    assert raw == "edited YAML"
+
+
 def test_the_api_key_never_reaches_localstorage_but_does_reach_the_request():
     """The panel's security claim, gated instead of asserted.
 
@@ -3428,13 +3654,13 @@ def test_real_quantum_catalogs_work_in_the_javascript_editor(tmp_path):
         + """
         c.syncYaml = () => {};
         const found = {};
-        for (const engine of ['qiskit', 'qiskit-experiment']) {
-          c.cfg = {steps: [{step: 1, engine, options: {}}]};
+        for (const operation of c.schema.engines.qiskit.operations) {
+          c.cfg = {steps: [{step: 1, engine: 'qiskit', operation, options: {}}]};
           const step = c.cfg.steps[0];
-          found[engine] = {};
-          for (const category of c.componentCategories(engine)) {
+          found[operation] = {};
+          for (const category of c.componentCategories(step)) {
             const names = c.componentChoices(step, category);
-            found[engine][category] = names;
+            found[operation][category] = names;
             for (const name of names) {
               c.setComponentName(0, category, name);
               c.componentFields(step, category);
@@ -3454,11 +3680,20 @@ def test_real_quantum_catalogs_work_in_the_javascript_editor(tmp_path):
         """
     )
     result = json.loads(out)
-    for engine, categories in result["found"].items():
-        for category, names in categories.items():
-            assert set(names) == set(
-                schema["engines"][engine]["component_catalog"][category]["components"]
-            )
+    engine = schema["engines"]["qiskit"]
+    catalog = engine["component_catalog"]
+    assert set(result["found"]["sp"]) == catalog.keys() - {"experiment"}
+    reports = set()
+    for operation, categories in result["found"].items():
+        if operation == "sp":
+            for category, names in categories.items():
+                assert set(names) == set(catalog[category]["components"])
+        else:
+            assert categories == {
+                "algorithm": list(engine["operation_profiles"][operation]["methods"])
+            }
+            reports.update(categories["algorithm"])
+    assert reports == set(catalog["experiment"]["components"])
     options = result["config"]["steps"][0]["options"]
     assert options["optimizer"]["options"]["maxiter"] == 40
     assert options["ansatz"]["options"]["excitations"] == [[[0], [1]]]

@@ -1,8 +1,8 @@
 # Qiskit capabilities and known limitations
 
-The Qiskit integration supports molecular single-point calculations and a separate
-quantum-experiment engine. Local numerical validation covers the standard solver
-stack and the research workflows below within their documented domains. It does
+The `qiskit` engine supports single-point energies, electronic properties,
+dynamics, circuit analysis and resource estimates. Local numerical validation
+covers the solvers below within their documented domains. It does
 not establish convergence, chemical accuracy, or physical quantum-hardware
 performance for an arbitrary configuration.
 
@@ -25,27 +25,28 @@ the documented convergence, sector and approximation checks.
 
 | Capability | What works | Status and practical limits | Guide |
 | --- | --- | --- | --- |
-| Molecular preparation and exact reference | XYZ/PySCF or supplied MO integrals; frozen core and explicit active spaces; particle- and total-spin-filtered exact diagonalization. | Standard. Exact solving scales exponentially. Integral order, occupations and scalar energy offsets must be explicit. | [Molecular engine](qiskit.md), [Integral handoffs](qiskit-handoffs.md) |
-| VQE and upstream ADAPT-VQE | Fixed-circuit optimization and adaptive UCC/external operator pools; callbacks, resource metrics and selected-operator diagnostics. | Standard. Completion is distinct from convergence. Upstream ADAPT requires `reps: 1` and has the stopping limitation below. | [Molecular engine](qiskit.md#vqe-versus-adapt-vqe) |
-| Mappers, references and ansatze | JW, BK, parity reduction; Hartree–Fock and explicit determinants; UCCSD, supplied UCC, rank-selected UCC, EfficientSU2, RealAmplitudes and excitation-preserving circuits. | Standard. Explicit UCC needs excitations. `excitation_preserving` requires untapered JW. Particle conservation alone does not establish total spin. | [Component choices](qiskit.md#built-in-components), [Additional choices](qiskit.md#additional-circuit-and-search-choices) |
-| Estimators, samplers and optimizers | Exact local expectations, basic/Aer finite shots, serialized Aer noise models, single/double Aer arithmetic; SLSQP, COBYLA, SPSA, L-BFGS-B, Powell, Nelder–Mead, CG, BFGS and sampler-backed QNSPSA. | Standard local components. Statistical precision and arithmetic precision are different controls. QNSPSA is unsupported by upstream ADAPT but supported by the owned adaptive drivers. | [Estimator semantics](qiskit.md#estimators), [QNSPSA](qiskit-spectra.md#qnspsa) |
+| Molecular preparation and exact reference | XYZ/PySCF or supplied MO integrals; frozen core and explicit active spaces; particle- and total-spin-filtered exact diagonalization. | Standard. Exact solving scales exponentially. Integral order, occupations and scalar energy offsets must be explicit. | [Single points](qiskit-sp.md), [Integral handoffs](qiskit-handoffs.md) |
+| VQE and upstream ADAPT-VQE | Fixed-circuit optimization and adaptive UCC/external operator pools; callbacks, resource metrics and selected-operator diagnostics. | Standard. Completion is distinct from convergence. Upstream ADAPT requires `reps: 1` and has the stopping limitation below. | [Single points](qiskit-sp.md#vqe-versus-adapt-vqe) |
+| Mappers, references and ansatze | JW, BK, parity reduction; Hartree–Fock and explicit determinants; UCCSD, supplied UCC, rank-selected UCC, EfficientSU2, RealAmplitudes and excitation-preserving circuits. | Standard. Explicit UCC needs excitations. `excitation_preserving` requires untapered JW. Particle conservation alone does not establish total spin. | [Component choices](qiskit-sp.md#built-in-components), [Additional choices](qiskit-sp.md#additional-circuit-and-search-choices) |
+| Estimators, samplers and optimizers | Exact local expectations, basic/Aer finite shots, serialized Aer noise models, single/double Aer arithmetic; SLSQP, COBYLA, SPSA, L-BFGS-B, Powell, Nelder–Mead, CG, BFGS and sampler-backed QNSPSA. | Standard local components. Statistical precision and arithmetic precision are different controls. QNSPSA is unsupported by upstream ADAPT but supported by the owned adaptive drivers. | [Estimator semantics](qiskit-sp.md#estimators), [QNSPSA](qiskit-spectra.md#qnspsa) |
 | Molecular spectra | VQD roots and complex qEOM; root/sector diagnostics and optional physical Hamiltonian residual measurements. | Experimental. VQD overlaps remain sampled. qEOM response residuals are distinct from physical eigenstate residuals; root ordering and accuracy need validation. | [Spectra](qiskit-spectra.md) |
 | TETRIS and CEO adaptive solvers | Batched operator selection, QE/CEO pools, complex quadratures, explicit evolution synthesis, spin checks and energy-increase rollback. | Experimental. QE/CEO pools use JW or JW-based tapering; logical circuit counts exclude hardware routing. | [Adaptive solvers](qiskit-adaptive.md) |
-| Native UCJ/LUCJ | `ffsim_vqe` optimizes balanced/unbalanced UCJ and restricted LUCJ in a fixed alpha/beta determinant sector. | Experimental, noiseless classical simulation of a quantum ansatz. Combinatorial state size and a strict final total-spin residual apply. No automatic coupled-cluster initialization. | [Fermionic workflows](qiskit.md#ucj-and-lucj-with-ffsim) |
-| Cartesian SQD and grouped SqDRIFT | Fixed-circuit samples or supplied counts, occupancy recovery and selected-subspace diagonalization; grouped fermionic qDRIFT preparation. | Experimental. Released preparation/Cartesian kernels require real shared spatial integrals, untapered JW, nonempty alpha/beta populations and at most 63 spatial orbitals. | [Sampling and SQD](qiskit.md#sampling-and-sqd), [SqDRIFT](qiskit.md#grouped-sqdrift) |
+| Native UCJ/LUCJ | `ffsim_vqe` optimizes balanced/unbalanced UCJ and restricted LUCJ in a fixed alpha/beta determinant sector. | Experimental, noiseless classical simulation of a quantum ansatz. Combinatorial state size and a strict final total-spin residual apply. No automatic coupled-cluster initialization. | [Fermionic workflows](qiskit-sp.md#ucj-and-lucj-with-ffsim) |
+| Cartesian SQD and grouped SqDRIFT | Fixed-circuit samples or supplied counts, occupancy recovery and selected-subspace diagonalization; grouped fermionic qDRIFT preparation. | Experimental. Released preparation/Cartesian kernels require real shared spatial integrals, untapered JW, nonempty alpha/beta populations and at most 63 spatial orbitals. | [Sampling and SQD](qiskit-sp.md#sampling-and-sqd), [SqDRIFT](qiskit-sp.md#grouped-sqdrift) |
 | Explicit SQD and retained determinant states | Exact sampled-determinant projection, multiple roots, complex/unrestricted Hamiltonians and integrity-checked complex state artifacts; state and transition RDMs. | Experimental. Supplied-count explicit projection avoids Cartesian closure and its determinant-width restriction. Memory and subspace budgets still apply; circuit preparation may have narrower limits. | [Sampled states](qiskit-states.md) |
 | Active orbitals and sampled Krylov spaces | Active-orbital minimization, SKQD evolution powers and extended-SQD excitation expansion, with retained orbital frames and states. | Experimental. Only active orbitals are optimized. Approximate evolution affects sampled coverage; larger sampled spaces do not guarantee a correct-spin or accurate state. | [Orbitals and Krylov spaces](qiskit-states.md#optimize-active-orbitals) |
-| Lattice dynamics | Complex hopping graphs, Hubbard/extended interactions and potentials; JW/BK/parity propagation, Lie/Suzuki formulas and bounded exact comparisons. | Standard API and artifact workflow. Product-formula error needs refinement checks; time and energy units follow the model. | [Lattice API](qiskit.md#fermionic-lattice-dynamics), [Experiment engine](qiskit-experiment.md#lattice-trajectories) |
+| Lattice dynamics | Complex hopping graphs, Hubbard/extended interactions and potentials, JW/BK/parity propagation, Lie/Suzuki formulas and bounded exact comparisons. | Experimental report. Check product-formula error by refining the time step. Time and energy units follow the model. | [Lattice API](qiskit-sp.md#fermionic-lattice-dynamics), [Reports](qiskit-experiment.md#lattice-trajectories) |
 | Local encodings and flow sets | Graph BKSF and open-rectangle VC/DK; encoded references, constraints, observables and evolution circuits. | Experimental. Graph/component parity and square-lattice support restrictions apply. Pairing and arbitrary spin mixing are outside the interface. | [Local encodings](qiskit-encodings.md) |
 | Reference-aware Z₂ tapering | Common transformation of the Hamiltonian, actual reference, pools and observables, including reference-sector verification. | Experimental. Retains one selected symmetry sector; omitted sectors cannot contribute roots. General non-Clifford references need explicit generators. | [Tapering](qiskit-tapering.md) |
 | Variational dynamics | Measurement-based VarQITE/VarQRTE with the selected estimator, Euler/RK4 integration and metric diagnostics. | Experimental. Restricted circuit expressivity, metric regularization, step size and shot noise introduce distinct errors. | [Variational dynamics](qiskit-dynamics.md) |
 | Grouped Pauli measurement | Commuting groups, pilot/production shot allocation, physical counts, covariance and uncertainty in a validated artifact. | Standard experiment. Finite-shot uncertainty is distinct from preparation error and model accuracy. | [Pauli measurement](qiskit-experiment.md#grouped-pauli-measurement) |
+| Runtime Pauli estimation | Termwise expectations, TREX, gate-folding ZNE and optional verification of diagonal terms against a known Z symmetry. | Executor only. Verification checks an ideal state of at most 20 qubits. The aggregate standard error is unavailable. Small H₂ jobs have run on IBM Kingston. | [Pauli estimation](qiskit-experiment.md#estimate-pauli-terms-with-runtime), [H₂ example](qiskit-hardware.md#run-the-mitigated-estimator) |
 | Fermionic shadows and RDM fitting | Fixed-N orbital-Haar and Majorana-Clifford acquisitions; setting-level uncertainty; complex D/Q/G-constrained CVXPY/SCS reconstruction. | Experimental. Shadow errors are not guaranteed confidence intervals. Necessary RDM constraints do not prove full representability or a variational energy bound. | [Shadows](qiskit-shadows.md), [RDM reconstruction](qiskit-rdm-reconstruction.md) |
 | Double-factorized evolution | Actual JW evolution circuits, factor reconstruction, constant phases, compiled costs and bounded exact-reference comparisons. | Experimental. Supports complex shared one-body and real shared two-body integrals; factor truncation, evolution and gate synthesis have separate errors. | [Double factorization](qiskit-double-factorized.md) |
 | Resource estimates | Pauli QPE/query bounds, provider DF/THC costs, optional Qualtran cost graphs and explicit surface-code/factory assumptions. | Analytical estimates rather than executable workloads. DF/THC have real shared-integral and provider lookup-table restrictions; THC factors are supplied, not fitted. Physical runtime is a lower bound under supplied assumptions. | [Resource reports](qiskit-resources.md) |
 | Circuit cutting | Manual gate/wire cuts, partitions and automatic width planning, followed by physical sampling and signed reconstruction. | Working optional addon workflow. High sampling overhead can defeat narrow widths; automatic search need not prove optimality. No reconstruction standard error is inferred. | [Circuit cutting](qiskit-cutting.md) |
 | Endpoint spacetime postselection | Signed coherent Pauli checks around Clifford payloads in an explicitly nonideal Aer model; retained joint counts and conditional estimates. | Experimental local simulation. Implements endpoint checks; distributed check search, non-Markovian learning and hardware execution are unsupported. | [Spacetime checks](qiskit-spacetime.md) |
-| IBM Runtime and mitigation | Explicit executor/legacy APIs, layout-aware primitives, batching and mode ownership, typed mitigation, durable journals and known-ID retrieval. | Experimental. Released fake-backend paths and local recovery contracts are validated; physical hardware and remote calibration/billing remain unverified. | [Runtime](qiskit-runtime.md), [Recovery](qiskit-recovery.md) |
+| IBM Runtime and mitigation | Explicit executor/legacy APIs, layout-aware primitives, batching and mode ownership, typed mitigation, durable journals and known-ID retrieval. | Experimental. Physical checks cover small executor jobs on Kingston. Other targets, modes and device calibrations can differ. | [H₂ benchmark](qiskit-hardware.md), [Runtime](qiskit-runtime.md), [Recovery](qiskit-recovery.md) |
 | Artifacts, cache and GUI | Portable integrals, bound logical circuits, determinant states and experiment bundles; payload-integrity checks, cache invalidation, provenance and schema-driven GUI editing/errors. | Working local contracts and public CPU/CUDA pipeline paths. Preserve whole bundles; GUI validation is not visual browser acceptance or hardware certification. | [Handoffs](qiskit-handoffs.md), [Artifacts](qiskit-experiment.md#outputs-and-recovery) |
 
 ## Validation and performance tools
@@ -122,6 +123,34 @@ remaining failures.
 | Direct numerical dependency | SciPy is declared in the optional Qiskit core rather than relying on transitive installation. |
 | CUDA workflow runner paths | The manual workflow initializes temporary runner paths during execution. It requires the configured dedicated runner and reviewed `main`; successful local GPU checks do not establish a hosted workflow run. |
 
+## What the Kingston checks exercised
+
+The original December 2026 tests on IBM Kingston used Runtime 0.50 in job mode with
+mitigation and optional postselection disabled. They exercised one small
+example of each path below. These historical checks predate the port to this
+branch. Running the offline examples does not repeat those hardware measurements.
+
+| Path | Work performed on the QPU | Work performed locally |
+| --- | --- | --- |
+| VQE, ADAPT-VQE, TETRIS-ADAPT and CEO-ADAPT | Energy or gradient measurements on tapered H₂ | Ansatz construction, operator selection and bounded optimization |
+| qEOM and VQD | Reference and response observables for qEOM, overlap measurements for VQD | qEOM matrix solve, VQD energy objective and optimizer |
+| SQD, extended SQD, SKQD and SqDRIFT | Circuit sampling | Construction and diagonalization of determinant subspaces |
+| Pauli measurement, Pauli estimation and fermionic shadows | Bitstrings or expectation values | Grouping and moment reconstruction, followed by a separate RDM fit |
+| Variational dynamics and circuit cutting | One VarQITE step's observables, gradients and metric, and a separate GHZ partition experiment | Integration, partitioning and signed reconstruction |
+
+These checks used one optimizer iteration where applicable. A completed
+job can return an unconverged result. A symmetry-reduced excited root
+can belong to a different sector than the first excitation of the full
+system. The sampled approaches can recover a complete small subspace,
+so their final energies also reflect the classical solver.
+
+Exact diagonalization, ffsim optimization and the two local trajectory
+simulations have no Runtime primitive in their solver interfaces. Separate
+hardware measurements checked a prepared exact eigenstate, an optimized
+LUCJ circuit and one time point each for lattice and double-factorized
+evolution. Resource estimates remain classical. This check excluded
+spacetime postselection.
+
 ## Unverified and unsupported scope
 
 Physical IBM hardware submission, real remote calibration quality, provider
@@ -132,7 +161,7 @@ acceptance are also unverified. A successful local CUDA statevector job establis
 that specific simulator path, not every exposed Aer method or precision/workload
 combination.
 
-The molecular engine does not provide nuclear gradients, geometry optimization or
+The `sp` operation does not provide nuclear gradients, geometry optimization or
 frequency analysis. Standalone classical FCI/CASCI, CASSCF, coupled-cluster,
 selected-CI reference and DMRG workflows are deferred; the exact and projected
 diagonalizations inside quantum workflows remain available. Third-party automatic

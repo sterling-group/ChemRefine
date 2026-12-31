@@ -176,7 +176,7 @@ function builder() {
     serverHost: "",
     ready: false,
     fatal: "",
-    schema: null,
+    schema: {}, // Alpine evaluates getters before the schema request returns.
     cfg: { steps: [] },
     optionsEditor: null,
     execRows: [],
@@ -463,7 +463,49 @@ function builder() {
       // The step's engine as the config reads it — `engine:` in any case — so a step
       // naming an engine in capitals gets that engine's operations, fields and template, as
       // the loader and the run give it. Every lookup of a step's engine goes through here.
-      return this.schema.engines?.[foldEngineName(step.engine)];
+      const descriptor = this.schema.engines?.[foldEngineName(step.engine)];
+      const profiles = descriptor?.operation_profiles;
+      if (!profiles) return descriptor;
+      const operation = String(step.operation ?? "")
+        .toLowerCase()
+        .replaceAll("+", "_");
+      const profile = operation
+        ? profiles[operation]
+        : Object.values(profiles).find((item) => item.default);
+      if (!profile) return descriptor;
+      return {
+        ...descriptor,
+        ...profile,
+        template_suffix: profile.template_driven ? descriptor.template_suffix : null,
+      };
+    },
+    setMethodSource(index, source) {
+      const options = { ...this.cfg.steps[index].options };
+      if (source === "previous") options.source = source;
+      else if (source) options.source = { step: /^\d+$/.test(source) ? Number(source) : source };
+      else delete options.source;
+      this.setStep(index, "options", options);
+    },
+    setMethodRoot(index, raw) {
+      const options = { ...this.cfg.steps[index].options };
+      const source = { ...options.source };
+      if (raw === "") delete source.root;
+      else source.root = Number(raw);
+      this.setStep(index, "options", { ...options, source });
+    },
+    sourceChoices(step, index) {
+      const engine = foldEngineName(step.engine);
+      return this.cfg.steps.slice(0, index).filter((s) => foldEngineName(s.engine) === engine);
+    },
+    sourceSelector(step) {
+      // Config.find_step also treats a quoted decimal selector as a step number.
+      const source = step.options?.source?.step;
+      return typeof source === "string" && /^\d+$/.test(source) ? Number(source) : source;
+    },
+    sourceSelected(step, prior) {
+      // Alpine's :selected needs a boolean even for unnamed earlier steps.
+      const source = this.sourceSelector(step);
+      return source === Number(prior.step) || (Boolean(prior.name) && source === prior.name);
     },
     engineNamesFor(step) {
       // The registered names, plus the step's own when it names none of them (a typo, or
@@ -507,31 +549,46 @@ function builder() {
       if (!descriptor?.options_schema) return [];
       return fieldSpecs(descriptor.options_schema, [
         "backend_python",
-        ...this.componentCategories(step.engine),
+        ...this.componentCategories(step),
       ]);
     },
-    componentCatalog(engine) {
-      return this.descriptorFor({ engine })?.component_catalog || {};
+    componentCatalog(step) {
+      const descriptor = this.descriptorFor(typeof step === "string" ? { engine: step } : step);
+      const catalog = descriptor?.component_catalog || {};
+      if (!descriptor?.methods) return catalog;
+      // Report methods live in the experiment registry, but the worker reads
+      // options.algorithm for every operation. Show only this operation's fields.
+      const fields = descriptor.options_schema.properties;
+      const visible = Object.fromEntries(Object.entries(catalog).filter(([key]) => key in fields));
+      const registry = descriptor.default ? catalog.algorithm : catalog.experiment;
+      if (registry) {
+        visible.algorithm = {
+          default: descriptor.default ? registry.default : "",
+          components: Object.fromEntries(
+            descriptor.methods.map((name) => [name, registry.components[name]]),
+          ),
+        };
+      }
+      return visible;
     },
-    componentCategories(engine) {
-      return Object.keys(this.componentCatalog(engine));
+    componentCategories(step) {
+      return Object.keys(this.componentCatalog(step));
     },
     componentName(step, category) {
       const selection = step.options?.[category];
       const name = typeof selection === "string" ? selection : selection?.name;
       return typeof name === "string"
         ? name.trim().toLowerCase().replaceAll("-", "_")
-        : this.componentCatalog(step.engine)[category]?.default || "";
+        : this.componentCatalog(step)[category]?.default || "";
     },
     componentChoices(step, category) {
-      const known = Object.keys(this.componentCatalog(step.engine)[category]?.components || {});
+      const known = Object.keys(this.componentCatalog(step)[category]?.components || {});
       const selected = this.componentName(step, category);
       return selected && !known.includes(selected) ? [selected, ...known] : known;
     },
     componentFields(step, category) {
-      const spec = this.componentCatalog(step.engine)[category]?.components[
-        this.componentName(step, category)
-      ];
+      const spec =
+        this.componentCatalog(step)[category]?.components[this.componentName(step, category)];
       return fieldSpecs(spec?.options_schema);
     },
     componentValue(step, category, key) {
@@ -631,6 +688,7 @@ function builder() {
       this.optionsEditor = {
         step,
         engine: step.engine,
+        operation: step.operation,
         category,
         text: jsyaml.dump(category ? (selection?.options ?? {}) : (step.options ?? {}), {
           noRefs: true,
@@ -641,7 +699,11 @@ function builder() {
     applyOptionsEditor() {
       const editor = this.optionsEditor;
       if (!editor) return;
-      if (!this.cfg.steps.includes(editor.step) || editor.engine !== editor.step.engine) {
+      if (
+        !this.cfg.steps.includes(editor.step) ||
+        editor.engine !== editor.step.engine ||
+        editor.operation !== editor.step.operation
+      ) {
         editor.error = "The step changed. Close this editor and reopen its options.";
         return;
       }
@@ -759,6 +821,16 @@ function builder() {
       this.syncYaml();
     },
     removeStep(index) {
+      const producer = this.cfg.steps[index];
+      const consumer = this.cfg.steps.find((step, i) => {
+        if (i === index || !this.descriptorFor(step)?.linked_methods) return false;
+        if (step.options?.source === "previous") return i === index + 1;
+        return this.sourceSelected(step, producer);
+      });
+      if (consumer) {
+        this.flash = `Change step ${consumer.step}'s source before removing step ${producer.step}.`;
+        return;
+      }
       this.cfg.steps.splice(index, 1);
       this.stepKeys.splice(index, 1);
       this.renumber();
@@ -778,7 +850,14 @@ function builder() {
       this.stepKeys = this.cfg.steps.map(() => ++this._uid);
     },
     renumber() {
+      // Numeric links follow their producer card. Named and relative links stay as written.
+      const positions = new Map(this.cfg.steps.map((step, i) => [Number(step.step), i + 1]));
       this.cfg.steps.forEach((step, i) => {
+        const source = this.sourceSelector(step);
+        const target = positions.get(source);
+        if (target && target !== source && this.descriptorFor(step)?.linked_methods) {
+          step.options = { ...step.options, source: { ...step.options.source, step: target } };
+        }
         step.step = i + 1;
       });
       // Three panels name a step by number, and after renumbering that number means a
@@ -805,11 +884,20 @@ function builder() {
     // ---------------- the two panes ----------------
     syncYaml() {
       if (this.rawEdit) return; // text is the source of truth right now
+      this.report = null;
       clearTimeout(this._timer);
-      this._timer = setTimeout(async () => {
-        const data = await this.api("POST", "/api/yaml", { config: this.cfg });
-        if (data) this.yamlText = data.yaml_text;
-      }, 150);
+      this._timer = setTimeout(() => this.emitYaml(), 150);
+    },
+    async emitYaml() {
+      const timer = this._timer;
+      clearTimeout(timer);
+      const data = await this.api("POST", "/api/yaml", { config: this.cfg });
+      if (!data || this.rawEdit) return false;
+      // A newer edit may be waiting, or another caller already flushed this edit.
+      if (timer !== this._timer) return this._timer === null && this.yamlText === data.yaml_text;
+      this.yamlText = data.yaml_text;
+      this._timer = null;
+      return true;
     },
     downloadYaml() {
       const blob = new Blob([this.yamlText], { type: "text/yaml" });
@@ -871,11 +959,18 @@ function builder() {
     // ---------------- actions ----------------
     async validateNow() {
       if (this.playgroundRefuses("validation runs the real models, so it")) return;
+      if (this.optionsEditor) return;
+      // A control's change event can fire immediately before the Validate click.
+      if (!this.rawEdit && this._timer !== null && !(await this.emitYaml())) return;
       const base = this.savedPath ? parentDir(this.savedPath) : null;
-      this.report = await this.api("POST", "/api/validate", {
-        yaml_text: this.yamlText,
+      const text = this.yamlText;
+      const report = await this.api("POST", "/api/validate", {
+        yaml_text: text,
         base_dir: base,
       });
+      if (text === this.yamlText && (this.rawEdit || this._timer === null) && !this.optionsEditor) {
+        this.report = report;
+      }
     },
     async scaffold() {
       const data = await this.api("POST", "/api/scaffold", { config_path: this.savedPath });
@@ -1857,6 +1952,7 @@ function builder() {
       if (await this.loadConfigFrom(path, { reason: "open" })) this.browse.open = false;
     },
     async openSave() {
+      if (this.optionsEditor) return;
       await this.openBrowse({ mode: "save", title: "Save workflow as…" });
     },
     async navigate(path) {
@@ -1917,6 +2013,8 @@ function builder() {
       }
     },
     async saveTo() {
+      if (this.optionsEditor) return;
+      if (!this.rawEdit && this._timer !== null && !(await this.emitYaml())) return;
       const path = joinPath(this.browse.path, this.browse.filename || "input.yaml");
       const data = await this.api("POST", "/api/save", { path, yaml_text: this.yamlText });
       if (data) {

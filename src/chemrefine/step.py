@@ -46,8 +46,10 @@ from chemrefine.engines.api import (
     TemplateChecking,
     TemplateDriven,
     WhitespacePathIntolerant,
-    get_engine,
+    get_step_engine,
+    input_link,
     operation_notice,
+    require_hardware_access,
     require_whitespace_free,
     resolve_operation,
 )
@@ -67,6 +69,7 @@ from chemrefine.input_files import (
 from chemrefine.state import (
     JobTriple,
     PipelineState,
+    RowInput,
     StepContext,
     StepInputs,
     StepResults,
@@ -180,7 +183,7 @@ def preflight_batches(config: Config, steps: Iterable[StepConfig], *, local: boo
     """
     budget = slurm.resolve_gpu_budget(config.max_gpus, local=local)
     for step_cfg in steps:
-        engine = get_engine(step_cfg.engine)
+        engine = get_step_engine(step_cfg)
         ctx = build_context(config, step_cfg, PipelineState(), engine)
         check_step_dir(engine, ctx)
         if isinstance(engine, TemplateDriven):
@@ -454,7 +457,62 @@ def derive_step_key(
         resolution=resolution,
         aux_files=aux_files,
         input_files=declared_input_files(ctx.step_cfg, engine),
+        row_inputs=ctx.row_inputs,
     )
+
+
+def with_row_inputs(config: Config, ctx: StepContext) -> StepContext:
+    """Join survivors to the accepted source manifest before any cache lookup.
+
+    Ordering can change between steps. Neither a failed backfill nor a different
+    geometry sharing an ID may borrow a product from the source directory.
+    """
+    link = input_link(config, ctx.step_cfg)
+    if link is None:
+        return ctx
+    producer = link.producer
+    where = step_dir_for(config, producer)
+    stored = cache.load(where)
+    manifest, provenance = cache.load_manifest_snapshot(where)
+    label = f"step {ctx.step_cfg.step} source step {producer.step}"
+    if (
+        stored is None
+        or manifest is None
+        or stored.engine != producer.engine
+        or stored.step != producer.step
+        or stored.operation != producer.operation
+        or not provenance.fingerprint
+        or stored.fingerprint != provenance.fingerprint
+    ):
+        raise CacheError(f"{label}: no matching, verified result manifest")
+    outputs = {sid: path for _, path, sid in manifest.files}
+    if len(outputs) != len(manifest.files):
+        raise CacheError(f"{label}: ambiguous structure IDs in the source manifest")
+    failed = {r.structure_id for r in cache.load_failure_records(where)}
+    accepted = {s.id: s for s in stored.results.structures}
+    rows: dict[str, RowInput] = {}
+    for parent in ctx.prev_state.structures:
+        sid = parent.id
+        path = outputs.get(sid)
+        original = accepted.get(sid)
+        if (
+            sid in failed
+            or path is None
+            or original is None
+            or sid not in provenance.rows
+            or not provenance.rows[sid][0]
+            or not path.resolve().is_relative_to(where / sid)
+            or not lifecycle.succeeded(original)
+            or not lifecycle.succeeded(parent)
+            or parent.parent_id != original.parent_id
+            or cache.structure_digest(parent) != cache.structure_digest(original)
+        ):
+            raise CacheError(f"{label}: no successful matching source for structure {sid!r}")
+        try:
+            rows[sid] = link.bind(ctx.step_cfg, sid, path, provenance.rows[sid][0])
+        except (OSError, OutputParseError, ValueError) as exc:
+            raise CacheError(f"{label}, structure {sid!r}: {exc}") from exc
+    return replace(ctx, row_inputs=rows)
 
 
 def run_step(
@@ -484,8 +542,11 @@ def run_step(
     the failures; the pipeline then halts the run once via :func:`halt_if_pending`
     (this function never raises).
     """
-    engine = engine if engine is not None else get_engine(step_cfg.engine)
-    ctx = build_context(config, step_cfg, prev_state, engine)
+    may_submit = mode.may_submit()
+    if may_submit:
+        require_hardware_access([step_cfg])
+    engine = engine if engine is not None else get_step_engine(step_cfg)
+    ctx = with_row_inputs(config, build_context(config, step_cfg, prev_state, engine))
     # Derived once, here, and passed down as a value: every route below needs the same
     # answer to "would this configuration have written the cache on disk". See
     # `cache.StepKey`.
@@ -508,7 +569,6 @@ def run_step(
     # Every recovery route below either serves what is already on disk or sends work to
     # the engine, and which of those a step is allowed to do is the whole of what the mode
     # decides here. Derived once and passed down, so no route re-asks it in its own words.
-    may_submit = mode.may_submit()
     if may_submit and nms_engine is not None:
         # Asked by the walk before the run started, and again here, before any route below
         # can submit — the cached re-attempt included: the template is read again at the
@@ -697,6 +757,14 @@ def _validate_cached_outputs(
         inputs = cache.load_manifest(ctx.step_dir)
         if inputs is None or not inputs.files:
             raise OutputParseError("no job manifest identifies the required native products")
+        if not isinstance(engine, ArtifactEngine):
+            expected = {structure.id for structure in ctx.prev_state.structures} - failed_ids
+            missing = expected - {row[2] for row in inputs.files}
+            if missing:
+                raise OutputParseError(
+                    "job manifest is missing required native products for structures: "
+                    + ", ".join(sorted(missing))
+                )
         selected = StepInputs(files=tuple(row for row in inputs.files if row[2] not in failed_ids))
         engine.validate_outputs(selected, ctx)
 
@@ -840,6 +908,9 @@ def _incremental_step_outcome(
     if manifest is None or not manifest.files:
         return None
     provenance = cache.load_manifest_provenance(ctx.step_dir)
+    if ctx.row_inputs and not provenance.rows and provenance.fingerprint:
+        # A stamped, single-product predecessor has no reusable per-structure jobs.
+        return None
     if not (provenance.fingerprint if artifact_engine is not None else provenance.rows):
         raise CacheError(
             f"step {step_cfg.step}: its manifest carries no provenance — a tree from before "
@@ -1222,8 +1293,8 @@ def rebuild_cache_step(
     (:func:`chemrefine.nms.require_frequencies`): its outputs carry no table to resolve
     from, and re-parsing them would ledger every structure unresolved.
     """
-    engine = get_engine(step_cfg.engine)
-    ctx = build_context(config, step_cfg, prev_state, engine)
+    engine = get_step_engine(step_cfg)
+    ctx = with_row_inputs(config, build_context(config, step_cfg, prev_state, engine))
     if isinstance(engine, TemplateDriven):
         ids.require_template(ctx.template, label=engine.label)
     if step_cfg.nms and isinstance(engine, NmsCapableEngine):
@@ -1238,6 +1309,8 @@ def rebuild_cache_step(
             f"is no record of which output belongs to which structure"
         )
     provenance = cache.load_manifest_provenance(ctx.step_dir)
+    if ctx.row_inputs and not provenance.rows:
+        raise CacheError(f"step {step_cfg.step}: no per-structure provenance for linked outputs")
     if provenance.rows:
         current = key.manifest_rows()
         foreign = sorted(

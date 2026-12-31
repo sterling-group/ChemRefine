@@ -52,8 +52,13 @@ SCS solve from optimizer state.
 
 ## YAML workflow
 
+Set `operation: properties` and include the following fragment under `options`.
+For a [linked shadow calculation](qiskit-experiment.md#link-a-report-to-a-structure),
+set `source: previous` alongside `algorithm`. The linked report supplies
+`rdm_bundle_path` and must contain both orders of RDM (`max_order: 2`).
+
 ```yaml
-experiment:
+algorithm:
   name: rdm_reconstruction
   options:
     rdm_bundle_path: measured.json
@@ -92,7 +97,7 @@ entries; the input is not silently symmetrized before fitting.
 
 ## Controls and knob verdicts
 
-The adapter fields are required `rdm_bundle_path` and `reconstruction`, optional
+The worker takes `rdm_bundle_path` and `reconstruction`, optional
 `hamiltonian_bundle_path`, optional weight-array names, and `max_input_bytes`
 (default 268435456). All appear in the example. Nested options are:
 
@@ -108,7 +113,7 @@ The adapter fields are required `rdm_bundle_path` and `reconstruction`, optional
 | `max_memory_mb` | `512` | Estimated convex-model allocation guard, separate from scheduler memory. |
 | `accept_inaccurate` | `false` | Permit SCS's inaccurate-optimal status only if the primal feasibility checks also pass. |
 
-`max_output_bytes` remains the artifact engine's separate output allocation guard.
+`max_output_bytes` remains the report's separate output allocation guard.
 Worker CPU limits are established before importing numerical providers. The
 Python entry point is `reconstruct_rdms(raw, options, ...)`; it lazily imports
 CVXPY/SCS only when called. Vectorized CAR maps avoid scalar expression-tree

@@ -12,12 +12,11 @@ from ase import Atoms
 from pydantic import BaseModel, Field
 from qiskit import QuantumCircuit, qpy
 
-from chemrefine.config import load_config
-from chemrefine.engines.api import preflight_steps
+from chemrefine.config import StepConfig, load_config
+from chemrefine.engines.api import get_step_engine, preflight_steps
 from chemrefine.engines.qiskit.artifacts.bundles import read_bundle, write_bundle
 from chemrefine.engines.qiskit.experiment import (
     EXPERIMENTS,
-    QiskitExperimentEngine,
     QiskitExperimentOptions,
     run_experiment,
     validate_experiment,
@@ -89,10 +88,11 @@ def test_changed_qpy_input_invalidates_artifact_cache(tmp_path):
                 "steps": [
                     {
                         "step": 1,
-                        "engine": "qiskit-experiment",
+                        "engine": "qiskit",
+                        "operation": "properties",
                         "options": {
                             "backend_python": sys.executable,
-                            "experiment": {
+                            "algorithm": {
                                 "name": "pauli_measurement",
                                 "options": {
                                     "circuit_path": "state.qpy",
@@ -126,9 +126,8 @@ def test_changed_qpy_input_invalidates_artifact_cache(tmp_path):
 
 def test_sampler_profile_is_resolved_from_the_experiment_component(tmp_path):
     """A configured Aer sampler selects a worker that contains Aer, before execution."""
-    engine = QiskitExperimentEngine()
     options: dict[str, Any] = {
-        "experiment": {
+        "algorithm": {
             "name": "pauli_measurement",
             "options": {
                 "circuit_path": str(tmp_path / "state.qpy"),
@@ -137,8 +136,10 @@ def test_sampler_profile_is_resolved_from_the_experiment_component(tmp_path):
             },
         }
     }
+    step = StepConfig(step=1, engine="qiskit", operation="properties", options=options)
+    engine = get_step_engine(step)
     assert engine.backend_requirement(options).extra == "qiskit-aer"
-    options["experiment"]["options"]["sampler"] = {"name": "statevector"}
+    options["algorithm"]["options"]["sampler"] = {"name": "statevector"}
     assert engine.backend_requirement(options).extra == "qiskit"
 
 
@@ -153,7 +154,7 @@ def test_declared_bundle_payloads_are_transitive_inputs(tmp_path, monkeypatch):
             json_schema_extra={"input_file": True, "file_format": "quantum_bundle"}
         )
 
-    @EXPERIMENTS.register("consume", InputOptions)
+    @EXPERIMENTS.register("consume", InputOptions, operation="properties")
     def consume(**kwargs):
         """Registration is inspected without executing a builder."""
         pytest.fail("dependency discovery must not execute an experiment")
@@ -161,14 +162,17 @@ def test_declared_bundle_payloads_are_transitive_inputs(tmp_path, monkeypatch):
     path = write_bundle(
         tmp_path / "state.json", kind="state", arrays={"a": np.ones(1)}, metadata={}
     )
-    engine = QiskitExperimentEngine()
-    pointers = engine.input_file_options(
-        {"experiment": {"name": "consume", "options": {"state_path": str(path)}}}
+    step = StepConfig(
+        step=1,
+        engine="qiskit",
+        operation="properties",
+        options={"algorithm": {"name": "consume", "options": {"state_path": str(path)}}},
     )
-    assert pointers == (("experiment", "options", "state_path"),)
+    engine = get_step_engine(step)
+    assert engine.input_file_options(step.options) == (("algorithm", "options", "state_path"),)
     dependencies = engine.input_file_dependencies(
-        {"experiment": {"name": "consume", "options": {"state_path": str(path)}}},
-        {"/experiment/options/state_path": path},
+        step.options,
+        {"/algorithm/options/state_path": path},
     )
     assert len(dependencies) == 1
     assert next(iter(dependencies.values())).suffix == ".npz"

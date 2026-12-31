@@ -24,21 +24,26 @@ overhead and are not simulator throughput measurements.
 
 ## Matrix and Scientific Scope
 
-The initial execution matrix has 775 configurations per requested device:
+The `all` suite has 824 configurations per requested device.
 
 | Family | Cases | Dimensions |
 | --- | ---: | --- |
-| Estimation / sampling | 440 | 4/8/12/16/20 qubits; 1/8 Aer threads; single/double precision; local providers; every exposed Aer method; ideal/depolarizing noise |
-| Molecular | 316 | Every algorithm at 4/6 spin orbitals; all 4 mappers x 8 ansatze x 9 optimizers for VQE; all initial states/points |
-| Tutorials | 19 | Every YAML in experiment, cutting and resource-estimation tutorial groups |
+| Estimation / sampling | 440 | 4/8/12/16/20 qubits, 1/8 Aer threads, single/double precision, local providers, every exposed Aer method, ideal/depolarizing noise |
+| Molecular | 316 | Every algorithm at 4/6 spin orbitals, all 4 mappers x 8 ansatze x 9 optimizers for VQE, all initial states/points |
+| Tutorials | 20 | Every YAML in the experiment, cutting and resource-estimation groups, covering all 12 report methods |
+| IBM Runtime primitives | 48 | 2/4 logical qubits, estimator/sampler, executor/legacy implementations, job/session/batch modes and estimator resilience levels 0/1/2 |
 
-The current `all` suite additionally includes 48 credential-free IBM Runtime
-fake-backend configurations (823 total): 2/4 logical qubits, estimator/sampler,
-executor/legacy implementations, job/session/batch modes, and estimator resilience
-levels 0/1/2. Unsupported legacy mitigation and CUDA placement are explicit
-rejections. These are local simulations, not IBM hardware timings. Per-case job
-journals are retained in `journals/`. Remote noise learning and credentials are
-never enabled. The 2026-09-28 run keeps this addition in separate campaigns.
+Tutorials read `engine: qiskit`, `operation` and `options.algorithm` and use seeded
+Aer primitives where supported. The [Bell-state estimation tutorial](../../examples/tutorials/qiskit_experiment/estimation.yaml)
+uses the local `FakeManilaV2` Runtime estimator on CPU. It gets a fresh temporary
+journal for every warmup and measured repetition. A CUDA request for this
+tutorial produces an unsupported row.
+
+The Runtime primitive suite also runs on local simulators. It retains its
+per-case journals in `journals/`. Unsupported legacy mitigation and CUDA
+placement are recorded as rejections. The benchmark never uses IBM accounts
+or submits remote jobs. The initial campaigns included 775 cases before
+the dedicated Runtime suite and Bell-state estimation tutorial were added.
 
 The current molecular cases supply explicit UCC excitations and enable spin
 symmetrization for the equal-population SKQD examples. The `regressions` suite

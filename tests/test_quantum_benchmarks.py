@@ -39,16 +39,94 @@ def test_matrix_covers_registered_algorithms_ansatze_mappers_and_optimizers(benc
 
 
 def test_tutorial_matrix_covers_every_registered_experiment(benchmark):
+    import quantum_workloads
     import yaml
 
     from chemrefine.engines.qiskit.experiment import EXPERIMENTS
 
-    names = {
-        step["options"]["experiment"]["name"]
-        for case in benchmark.cases("tutorials")
-        for step in yaml.safe_load((benchmark.ROOT / case["path"]).read_text())["steps"]
-    }
+    names = set()
+    for case in benchmark.cases("tutorials"):
+        for step in yaml.safe_load((benchmark.ROOT / case["path"]).read_text())["steps"]:
+            name = step["options"]["algorithm"]["name"]
+            options, runtime = quantum_workloads._tutorial_options(step, "cpu")
+            assert options["experiment"]["name"] == name
+            assert runtime == (["estimator"] if name == "pauli_estimation" else [])
+            names.add(name)
     assert names == EXPERIMENTS.names()
+
+
+def test_tutorial_selection_preserves_aer_cuda_and_refuses_runtime_cuda(benchmark):
+    """A local Runtime tutorial cannot silently switch to Aer for GPU benchmarking."""
+    import quantum_workloads
+    import yaml
+
+    directory = benchmark.ROOT / "examples/tutorials/qiskit_experiment"
+    for stem, category, provider in (
+        ("measurement", "sampler", "aer"),
+        ("variational", "estimator", "aer_statevector"),
+    ):
+        step = yaml.safe_load((directory / f"{stem}.yaml").read_text())["steps"][0]
+        options, runtime = quantum_workloads._tutorial_options(step, "cuda")
+        assert not runtime and options["device"] == "cuda"
+        assert options["experiment"]["options"][category]["name"] == provider
+
+    step = yaml.safe_load((directory / "estimation.yaml").read_text())["steps"][0]
+    with pytest.raises(quantum_workloads.Unsupported, match="cpu"):
+        quantum_workloads._tutorial_options(step, "cuda")
+
+
+@pytest.mark.parametrize(
+    "controls",
+    [
+        {"backend_name": "example", "account_name": "example", "default_shots": 1024},
+        {"fake_backend": "FakeManilaV2", "account_name": "example", "default_shots": 1024},
+        {"fake_backend": "FakeManilaV2", "journal_dir": "/existing", "default_shots": 1024},
+    ],
+)
+def test_tutorial_rejects_remote_or_shared_runtime_settings(benchmark, controls):
+    import quantum_workloads
+    import yaml
+
+    path = benchmark.ROOT / "examples/tutorials/qiskit_experiment/estimation.yaml"
+    step = yaml.safe_load(path.read_text())["steps"][0]
+    step["options"]["algorithm"]["options"]["estimator"]["options"] = controls
+    with pytest.raises(quantum_workloads.Unsupported):
+        quantum_workloads._tutorial_options(step, "cpu")
+
+
+def test_estimation_tutorial_runs_fresh_fake_jobs(benchmark, monkeypatch, tmp_path):
+    """Fake provider work is repeated with its own journal, including on warmup."""
+    pytest.importorskip("qiskit_aer")
+    runtime = pytest.importorskip("qiskit_ibm_runtime")
+    from chemrefine.engines.qiskit import experiment
+    from chemrefine.hardware_access import allow_hardware
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(runtime, "QiskitRuntimeService", lambda **kw: pytest.fail("account access"))
+    run = experiment.run_experiment
+    journals = []
+
+    def record(options, output):
+        estimator = options["experiment"]["options"]["estimator"]
+        assert estimator["name"] == "ibm_runtime"
+        assert estimator["options"]["fake_backend"] == "FakeManilaV2"
+        journal = Path(estimator["options"]["journal_dir"])
+        assert not any(journal.iterdir())
+        journals.append(journal)
+        result = run(options, output)
+        assert any(journal.iterdir())
+        return result
+
+    monkeypatch.setattr(experiment, "run_experiment", record)
+    case = next(c for c in benchmark.cases("tutorials") if c["path"].endswith("/estimation.yaml"))
+    with allow_hardware(None):
+        rows = benchmark.worker({"case": case, "device": "cpu", "warmups": 1, "repeats": 1})["rows"]
+    assert [row["status"] for row in rows] == ["ok", "ok"], rows
+    assert all(
+        row["array_shapes"] == {"step1.moments": [3], "step1.term_stds": [3]} for row in rows
+    )
+    assert len(set(journals)) == 2
+    assert all(not journal.exists() for journal in journals)
 
 
 def test_local_provider_matrix_includes_only_credential_free_runtime_modes(benchmark):

@@ -2893,7 +2893,7 @@ def test_a_scheduled_engine_that_reads_no_template_is_not_asked_for_one(
         def extra_header_fields(self, ctx):
             return ()
 
-    monkeypatch.setattr(step_module, "get_engine", lambda _name: Templateless())
+    monkeypatch.setattr(step_module, "get_step_engine", lambda _step: Templateless())
     _templates(tmp_path, "cpu.slurm.header")
     step_module.preflight_batches(
         _config(tmp_path), [StepConfig(step=2, engine="fake")], local=True

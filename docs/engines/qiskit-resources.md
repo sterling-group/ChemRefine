@@ -1,28 +1,41 @@
 # Quantum resource estimates
 
-The `qiskit-experiment` engine exposes `pauli_resources`, `factorized_resources`, and
-`surface_code_resources`. They write a versioned `resource_estimate` bundle, pass the
-pipeline structures through unchanged, and do not populate molecular energies.
-The estimates are analytical reports. They do not generate executable circuits.
+Use `engine: qiskit` and `operation: resources`. Each method writes a
+`resource_estimate` bundle and preserves molecular energies. These analytical
+reports depend on the supplied model and budget. They do not execute phase
+estimation on hardware.
 
-Run the examples in `examples/tutorials/qiskit_resources/`.
-DF/THC and Qualtran require a separate Python 3.12 worker:
+For the number of Runtime jobs and shots in an existing configuration,
+see [workload estimates](qiskit-hardware.md#estimate-the-optional-measurement).
+
+The ordinary `qiskit` backend runs `pauli_resources` and `surface_code_resources`.
+From a checkout with that backend, try the supplied two-qubit Hamiltonian.
 
 ```bash
-chemrefine backends install qiskit-resources --python 3.12
 chemrefine run examples/tutorials/qiskit_resources/pauli.yaml --dry-run
 chemrefine run examples/tutorials/qiskit_resources/pauli.yaml
 ```
 
-The worker profile keeps the optional resource stack separate from ordinary Qiskit
-workers. Its minimum-Python marker does not select Python 3.12; the explicit
-`--python 3.12` argument above does. Record the versions in each report when
-comparing estimates.
+Its nonidentity coefficients give `normalization_hartree` of 1.4. The separate
+`identity_offset_hartree` is −0.5. The budget and squared overlap bound
+determine the number of controlled-walk queries.
 
-`pauli_resources` and `surface_code_resources` use the ordinary `qiskit` backend;
-they do not require OpenFermion, Qualtran or the Python 3.12 resource profile.
-Only `factorized_resources` selects that separate worker. The combined
-`qiskit-toolkit` profile does not include the resource stack.
+Only `factorized_resources` requires the separate Python 3.12 worker with
+OpenFermion and Qualtran. It is outside the combined `qiskit-toolkit` profile.
+The example input generator runs in the shell's Python environment.
+
+```bash
+chemrefine backends install qiskit-resources --python 3.12
+python examples/tutorials/qiskit_resources/make_inputs.py
+chemrefine run examples/tutorials/qiskit_resources/df.yaml
+```
+
+For [linked reports](qiskit-experiment.md#link-a-report-to-a-structure), set
+`options.source` to the molecular step. For `pauli_resources`, omit
+`hamiltonian` to use the active Pauli operator in a circuit checkpoint.
+For `factorized_resources`, omit `integral_bundle_path` to use exported real
+shared active-space integrals. Still supply any required THC factors. The
+surface-code calculation takes an explicit workload and machine assumptions.
 
 ## Pauli LCU and phase estimation
 
@@ -63,7 +76,7 @@ factories remain excluded. Without an oracle, the output contains no invented
 gate count. `max_terms`, `max_phase_bits`, and `max_repetitions` bound allocations.
 
 ```yaml
-experiment:
+algorithm:
   name: pauli_resources
   options:
     hamiltonian: {ZI: 0.8, IZ: -0.4, XX: 0.2, II: -0.5}
@@ -178,7 +191,7 @@ assumptions, not predicting hardware performance. The
 no hardware parameters are taken from the paper automatically.
 
 Python entry points live in `resources.py` and `factorized_resources.py`. The
-YAML adapters own only bundle loading and publication; ordinary artifact-engine
+YAML adapters own only bundle loading and publication; ordinary report
 validation, cache-only behavior, and resume/rebuild semantics apply.
 
 Resource bundles intentionally contain no numerical arrays. The factorized

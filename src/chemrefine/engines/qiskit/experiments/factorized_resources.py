@@ -457,6 +457,7 @@ def validate_factorized_output(bundle: QuantumBundle, options: Mapping[str, Any]
 @register_experiment(
     "factorized_resources",
     FactorizedResourceExperimentOptions,
+    operation="resources",
     kind="resource_estimate",
     validator=validate_factorized_output,
     status="experimental",

@@ -14,6 +14,22 @@ from chemrefine.engines.qiskit.registry import SAMPLERS
 from chemrefine.errors import ConfigError
 
 
+def check_sampler_budget(selection: ComponentSelection, *, jobs: int, shots: int) -> None:
+    """Check a known acquisition schedule against one adapter before any request."""
+    if selection.name != "ibm_runtime":
+        return
+    limits = SAMPLERS.options_for(selection).model_dump()
+    if jobs > limits["max_jobs"]:
+        raise ConfigError(
+            f"acquisition requires {jobs} Runtime jobs, exceeding max_jobs={limits['max_jobs']}"
+        )
+    if shots > limits["max_nominal_shots"]:
+        raise ConfigError(
+            f"acquisition requires {shots} Runtime shots, "
+            f"exceeding max_nominal_shots={limits['max_nominal_shots']}"
+        )
+
+
 @dataclass(frozen=True)
 class SampleBatch:
     """Physical counts in Qiskit display order, with logical qubit zero at right.
@@ -165,11 +181,28 @@ class SamplingSession:
             counts = result[0].data.meas.get_counts()
         except (AttributeError, IndexError, TypeError) as exc:
             raise ConfigError("qiskit sampler returned no terminal measurement counts") from exc
+        provider: dict[str, Any] = {}
+        if self.selection.name == "ibm_runtime":
+            # Each sample sends one PUB. Keep the public ID from that exact result,
+            # never infer the job from journal order or retain raw SDK metadata.
+            identifiers = result.metadata.get("provider_job_ids")
+            if (
+                not isinstance(identifiers, (tuple, list))
+                or len(identifiers) != 1
+                or not isinstance(identifiers[0], str)
+                or not identifiers[0]
+            ):
+                raise ConfigError("Runtime sampler must return one provider job ID per request")
+            provider = {
+                "provider_job_ids": list(identifiers),
+                "provider_backend": resource.sampler.backend.name,
+            }
         return SampleBatch(
             counts=counts,
             num_qubits=width,
             shots=shots,
             metadata={
+                **provider,
                 "sampler": self.selection.name,
                 "options": dict(self.options),
                 "bit_order": "qubit_0_right",

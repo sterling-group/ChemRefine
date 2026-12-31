@@ -1,9 +1,11 @@
 # Circuit cutting examples
 
-Generate the bound three-qubit GHZ circuit, then choose a decomposition:
+From the checkout root, install the cutting extra in the interpreter running
+the helper. The helper imports Qiskit directly. Installing only a managed
+worker leaves your shell's Python environment unchanged.
 
 ```bash
-chemrefine backends install qiskit-cutting
+python -m pip install -e '.[qiskit-cutting]'
 python examples/tutorials/qiskit_cutting/make_inputs.py
 chemrefine run examples/tutorials/qiskit_cutting/manual.yaml --dry-run
 chemrefine run examples/tutorials/qiskit_cutting/manual.yaml

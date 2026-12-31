@@ -269,7 +269,10 @@ def test_real_executor_known_noise_correction_preserves_signed_normalization(
     adapter = RuntimePrimitive(
         estimator, options, RequestJournal(tmp_path), kind="estimator", backend=backend
     )
-    job = adapter.run([pub])
+    from chemrefine.hardware_access import allow_hardware
+
+    with allow_hardware("synthetic_calibration"):
+        job = adapter.run([pub])
     result = job.result()[0]
     # The public PrimitiveJob base returns the same completed local execution's
     # physical data before LocalRuntimeJob applies its estimator result decoder.

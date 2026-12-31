@@ -7,7 +7,14 @@
         "step": 1,
         "fields": [
           "cores",
-          "experiment"
+          "algorithm"
+        ]
+      },
+      {
+        "path": "examples/tutorials/qiskit_linked/input.yaml",
+        "step": 2,
+        "fields": [
+          "source"
         ]
       },
       {
@@ -360,6 +367,33 @@
           ]
         }
       ],
+      "internal": []
+    },
+    "pauli_estimation": {
+      "examples": [
+        {
+          "path": "examples/tutorials/qiskit_hardware/mitigated.yaml",
+          "step": 4,
+          "fields": [
+            "observable",
+            "estimator",
+            "estimator.name",
+            "estimator.options",
+            "z_verification",
+            "z_verification.pauli",
+            "z_verification.sector"
+          ]
+        },
+        {
+          "path": "examples/tutorials/qiskit_experiment/estimation.yaml",
+          "step": 1,
+          "fields": [
+            "circuit_path",
+            "max_circuit_bytes"
+          ]
+        }
+      ],
+      "guards": [],
       "internal": []
     },
     "pauli_measurement": {

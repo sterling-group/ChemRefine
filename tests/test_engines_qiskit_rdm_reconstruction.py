@@ -143,8 +143,9 @@ def test_reconstruction_options_are_frozen_strict_and_finite():
 
 
 def test_reconstruction_artifact_preflight_is_sdk_free_and_never_solves_bad_inputs(tmp_path):
+    from chemrefine.config import StepConfig
+    from chemrefine.engines.api import get_step_engine
     from chemrefine.engines.qiskit.artifacts.bundles import write_bundle
-    from chemrefine.engines.qiskit.experiment import QiskitExperimentEngine
     from chemrefine.engines.qiskit.experiments.rdm_reconstruction import (
         RDMExperimentOptions,
         rdm_experiment,
@@ -176,14 +177,15 @@ def test_reconstruction_artifact_preflight_is_sdk_free_and_never_solves_bad_inpu
         RDMExperimentOptions(
             rdm_bundle_path=str(path), reconstruction={"num_particles": 1, "energy_weight": 0.1}
         )
-    engine = QiskitExperimentEngine()
     raw_options = {
-        "experiment": {
+        "algorithm": {
             "name": "rdm_reconstruction",
             "options": options.model_dump(exclude_defaults=True),
         }
     }
-    assert engine.input_file_options(raw_options) == (("experiment", "options", "rdm_bundle_path"),)
+    step = StepConfig(step=1, engine="qiskit", operation="properties", options=raw_options)
+    engine = get_step_engine(step)
+    assert engine.input_file_options(raw_options) == (("algorithm", "options", "rdm_bundle_path"),)
     assert engine.backend_requirement(raw_options).extra == "qiskit-rdm"
 
 
@@ -196,7 +198,7 @@ def test_reconstruction_example_filing_covers_every_public_nested_control():
 
     root = Path(__file__).resolve().parents[1] / "examples/tutorials/qiskit_experiment"
     options = yaml.safe_load((root / "rdm_reconstruction.yaml").read_text())["steps"][1]["options"][
-        "experiment"
+        "algorithm"
     ]["options"]
     RDMExperimentOptions.model_validate(options)
     assert set(options) == set(RDMExperimentOptions.model_fields)

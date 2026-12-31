@@ -99,8 +99,9 @@ validates with — so every knob, enum and default is current by construction:
 - **Engine options**: a subform from the engine's own declared options model. Engines
   configured through their template (ORCA) say so instead of showing an invented form.
 - **Quantum components**: `qiskit` exposes mapper, algorithm, ansatz, reference,
-  estimator, sampler, optimizer and initial-point selectors. `qiskit-experiment`
-  exposes its experiment selector. Each component has its own option fields,
+  estimator, sampler, optimizer and initial-point selectors for single points.
+  For reports, select the operation and a compatible algorithm. For a linked
+  report, select the source step and root. Each component has its own option fields,
   research-status label and declared supported domains. **Edit all component options
   as YAML** handles nested mappings, arrays and file inputs; **Edit all engine options
   as YAML** handles the whole option mapping. Changing a component preserves its

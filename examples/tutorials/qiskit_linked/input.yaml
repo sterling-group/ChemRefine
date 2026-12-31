@@ -1,0 +1,50 @@
+input: ./h2.xyz
+template_dir: ../qiskit_sp/templates
+output_dir: ./outputs
+charge: 0
+multiplicity: 1
+max_cores: 1
+dispatch: local
+
+steps:
+  # Solve each geometry. The linked steps request the circuit exports.
+  - step: 1
+    name: solve
+    engine: qiskit
+    operation: sp
+    sample: {method: min, count: 2}
+    options:
+      basis: sto-3g
+      algorithm: vqe
+      mapper: jordan_wigner
+      ansatz: uccsd
+      estimator: statevector
+      optimizer: slsqp
+
+  # Measure alpha-electron parity on each surviving structure's own circuit.
+  - step: 2
+    engine: qiskit
+    operation: properties
+    options:
+      source: previous
+      algorithm:
+        name: pauli_measurement
+        options:
+          observable: {IIZZ: 1.0}
+          sampler: {name: statevector, options: {seed: 7}}
+          measurement: {grouping: qwc, shots: 1024, pilot_shots: 32, seed: 7}
+
+  # Reuse the Hamiltonian from the solve, skipping the intermediate report.
+  - step: 3
+    engine: qiskit
+    operation: resources
+    options:
+      source: {step: solve}
+      algorithm:
+        name: pauli_resources
+        options:
+          budget:
+            energy_error_hartree: 0.001
+            synthesis_error_hartree: 0.0001
+            failure_probability: 0.01
+            target_overlap: 0.25

@@ -439,6 +439,7 @@ class RDMExperimentOptions(BaseModel):
 @register_experiment(
     "rdm_reconstruction",
     RDMExperimentOptions,
+    operation="properties",
     kind="reconstructed_rdms",
     validator=validate_output,
     status="experimental",

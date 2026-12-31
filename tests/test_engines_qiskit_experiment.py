@@ -6,6 +6,7 @@ import json
 import shutil
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -13,12 +14,17 @@ import pytest
 from ase import Atoms
 
 from chemrefine.config import Config, StepConfig
-from chemrefine.engines.api import ArtifactEngine, JobExecutable, TemplateDriven
+from chemrefine.engines.api import (
+    ArtifactEngine,
+    JobExecutable,
+    TemplateDriven,
+    get_engine,
+    get_step_engine,
+)
 from chemrefine.engines.qiskit.artifacts.bundles import bundle_dependencies, read_bundle
 from chemrefine.engines.qiskit.experiment import (
     EXPERIMENTS,
     ExperimentResult,
-    QiskitExperimentEngine,
     QiskitExperimentOptions,
     run_experiment,
     validate_experiment,
@@ -33,7 +39,7 @@ def _options():
     return {
         "backend_python": sys.executable,
         "cores": 8,
-        "experiment": {
+        "algorithm": {
             "name": "lattice_dynamics",
             "options": {
                 "model": {
@@ -54,11 +60,13 @@ def _ctx(tmp_path, **updates):
     templates.mkdir(exist_ok=True)
     (templates / "cpu.slurm.header").write_text("#!/bin/bash\n")
     return StepContext(
-        step_cfg=StepConfig(step=1, engine="qiskit-experiment", options={**_options(), **updates}),
+        step_cfg=StepConfig(
+            step=1, engine="qiskit", operation="dynamics", options={**_options(), **updates}
+        ),
         step_dir=tmp_path / "step1",
         template_dir=templates,
         template=None,
-        operation=None,
+        operation="dynamics",
         scratch_dir=tmp_path / "scratch",
         prev_state=PipelineState(structures=(Structure(id="0", atoms=Atoms("H")),)),
         charge=0,
@@ -71,13 +79,20 @@ def _ctx(tmp_path, **updates):
 
 def test_artifact_engine_schedules_real_worker_and_preserves_scratch_payloads(tmp_path):
     """The shared local job script copies a complete real numerical bundle back."""
-    engine = QiskitExperimentEngine()
-    assert engine.component_catalog()["experiment"].default == "lattice_dynamics"
-    ctx = _ctx(tmp_path)
+    pytest.importorskip("qiskit_fermions")
+    seeds = (
+        Structure(id="7", atoms=Atoms("H"), energy_hartree=-0.5),
+        Structure(id="2-1", parent_id="2", atoms=Atoms("He"), energy_hartree=-2.8),
+    )
+    ctx = replace(_ctx(tmp_path), prev_state=PipelineState(structures=seeds))
+    engine = get_step_engine(ctx.step_cfg)
+    assert get_engine("qiskit").component_catalog()["experiment"].default == "lattice_dynamics"
     assert isinstance(engine, ArtifactEngine)
     assert isinstance(engine, JobExecutable)
     assert not isinstance(engine, TemplateDriven)
     inputs = engine.prepare(ctx)
+    assert len(inputs.files) == 1
+    assert inputs.files[0][1] == ctx.step_dir / "experiment" / "artifact.json"
     assert engine.slurm_layout(ctx) == (1, 2)
     assert engine.gpus(ctx) == 0
     assert not engine.single_node(ctx)
@@ -98,8 +113,9 @@ def test_artifact_recovery_validates_payload_and_never_executes_during_rebuild(
     tmp_path, monkeypatch
 ):
     """A manifest alone cannot serve a cache after its NPZ payload disappears."""
-    engine = QiskitExperimentEngine()
+    pytest.importorskip("qiskit_fermions")
     ctx = _ctx(tmp_path)
+    engine = get_step_engine(ctx.step_cfg)
     config = Config(
         template_dir=ctx.template_dir,
         output_dir=tmp_path,
@@ -118,7 +134,7 @@ def test_artifact_recovery_validates_payload_and_never_executes_during_rebuild(
         pytest.fail("rebuild/cache-only must not submit")
 
     monkeypatch.setattr(engine, "submit", refuse_submit)
-    monkeypatch.setattr("chemrefine.step.get_engine", lambda name: engine)
+    monkeypatch.setattr("chemrefine.step.get_step_engine", lambda step: engine)
     rebuild_cache_step(config, ctx.step_cfg, ctx.prev_state)
     bundle_dependencies(engine.artifact(ctx))["payload"].unlink()
     with pytest.raises(NoUsableCacheError):
@@ -157,10 +173,10 @@ def test_invalid_experiments_fail_before_publication(tmp_path, options, match):
 
 def test_declared_provider_and_single_artifact_failure_policy(tmp_path):
     """Preflight, backend discovery and runtime share one options interpretation."""
-    engine = QiskitExperimentEngine()
-    assert engine.backend_requirement({}).extra == "qiskit-fermionic"
-    assert {"qiskit", "qiskit-aer", "qiskit-fermionic"} <= engine.backend_extras()
     ctx = _ctx(tmp_path)
+    engine = get_step_engine(ctx.step_cfg)
+    assert engine.backend_requirement(ctx.step_cfg.options).extra == "qiskit-fermionic"
+    assert {"qiskit", "qiskit-aer", "qiskit-fermionic"} <= engine.backend_extras()
     with pytest.raises(ConfigError, match="on_failure"):
         engine.check_step(
             ctx.step_cfg.model_copy(update={"on_failure": "skip"}),
@@ -171,7 +187,8 @@ def test_declared_provider_and_single_artifact_failure_policy(tmp_path):
     assert '"$INP_NAME"' in engine.run_block(ctx, Path("$INP_NAME"), Path("out")).body
 
 
-def test_registered_python_experiment_uses_same_bundle_contract(tmp_path, monkeypatch):
+@pytest.mark.parametrize("operation", [None, "properties"])
+def test_registered_python_experiment_uses_same_bundle_contract(tmp_path, monkeypatch, operation):
     """Independent builders can publish reports without fabricating a molecular energy."""
     from chemrefine.engines.qiskit import experiment_outputs
 
@@ -184,15 +201,26 @@ def test_registered_python_experiment_uses_same_bundle_contract(tmp_path, monkey
 
     experiment_outputs.register_experiment_output("report", "report", validate_report)
 
-    @EXPERIMENTS.register("report", capabilities=frozenset({"cuda"}))
+    @EXPERIMENTS.register("report", operation=operation, capabilities=frozenset({"cuda"}))
     def report(**context):
         """A provider-free report exercises registry extensibility."""
         return ExperimentResult(kind="report", arrays={}, metadata={"cores": context["cores"]})
 
     options = QiskitExperimentOptions.from_raw({"experiment": "report", "device": "cuda"})
     validate_experiment(options)
-    engine = QiskitExperimentEngine()
-    assert engine.backend_requirement(options.model_dump()).extra == "qiskit"
+    step = StepConfig(
+        step=1,
+        engine="qiskit",
+        operation="properties",
+        options={"algorithm": "report", "device": "cuda"},
+    )
+    adapter = get_step_engine(step)
+    if operation is None:
+        # A Python-only extension runs directly but declares no YAML calculation type.
+        with pytest.raises(ConfigError, match=r"no pipeline operation.*run_experiment"):
+            adapter.backend_requirement(step.options)
+    else:
+        assert adapter.backend_requirement(step.options).extra == "qiskit"
     path = run_experiment(options.model_dump(), tmp_path / "artifact.json")
     assert read_bundle(path).metadata["cores"] == 1
 
@@ -206,7 +234,7 @@ def test_spinful_trajectory_records_mode_order(tmp_path):
 
 def test_recorded_lattice_artifact_contract():
     """A recorded real lattice result remains readable without executing an SDK."""
-    root = Path(__file__).parent / "data" / "engines" / "qiskit-experiment"
+    root = Path(__file__).parent / "data" / "engines" / "qiskit"
     contract = json.loads((root / "artifact_contract.json").read_text())
     result = read_bundle(root / contract["fixtures"][0])
     assert result.description.kind == "lattice_trajectory"
@@ -248,9 +276,9 @@ def test_drop_in_experiment_runs_and_recovers_in_fresh_processes(tmp_path):
     controller = (
         "from pathlib import Path\n"
         "from chemrefine.engines.qiskit.artifacts.bundles import read_bundle\n"
-        "from chemrefine.engines.qiskit.experiment import QiskitExperimentEngine\n"
+        "from chemrefine.engines.qiskit import QiskitEngine\n"
         "from chemrefine.engines.qiskit.experiment_outputs import validate_experiment_output\n"
-        "schema = QiskitExperimentEngine().component_catalog()['experiment'].components['demo']\n"
+        "schema = QiskitEngine().component_catalog()['experiment'].components['demo']\n"
         "assert schema.options_schema['properties']['value']['default'] == 7\n"
         "bundle = read_bundle(Path('artifact.json'))\n"
         "validate_experiment_output('demo', bundle, {'value': 7})\n"

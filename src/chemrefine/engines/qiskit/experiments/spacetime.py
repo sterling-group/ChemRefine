@@ -425,6 +425,7 @@ class SpacetimeExperimentOptions(BaseModel):
 @register_experiment(
     "spacetime_postselection",
     SpacetimeExperimentOptions,
+    operation="circuit_analysis",
     kind="spacetime_postselection",
     validator=validate_output,
     requires=frozenset({"sampler"}),

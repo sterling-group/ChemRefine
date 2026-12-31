@@ -1,0 +1,29 @@
+# Local IBM Runtime simulation of the Bell state. No account or QPU is needed.
+input: molecule.xyz
+template_dir: templates
+output_dir: outputs_estimation
+charge: 0
+multiplicity: 1
+max_cores: 1
+dispatch: local
+steps:
+  - step: 1
+    engine: qiskit
+    operation: properties
+    options:
+      algorithm:
+        name: pauli_estimation
+        options:
+          circuit_path: bell.qpy
+          max_circuit_bytes: 33554432
+          observable: {XX: 1.0, YY: 1.0, ZZ: 1.0}
+          estimator:
+            name: ibm_runtime
+            options:
+              implementation: executor
+              fake_backend: FakeManilaV2
+              seed_simulator: 19
+              seed_transpiler: 19
+              default_shots: 1024
+              max_jobs: 1
+              max_nominal_shots: 3072

@@ -1,13 +1,13 @@
 """Measured complex response matrices and diagnostics shared by molecular spectra.
 
-All expectation values use the selected estimator. Non-Hermitian operators are
-split into Hermitian real and imaginary parts before submission to a V2 primitive.
-No statevector simulation is substituted for a configured provider.
+Nonconstant expectations use the selected estimator. Single-qubit Runtime
+sessions reuse real Pauli moments. Other providers and wider circuits split
+complex operators into their Hermitian parts before V2 submission.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -27,9 +27,14 @@ class ExpectationSession:
     max_measurements: int
     max_pauli_terms: int
     measurements: int = 0
+    _moments: dict[str, float] | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         """Compile the state for the selected estimator, retaining its observable layout."""
+        from chemrefine.engines.qiskit.components.runtime import RuntimePrimitive
+
+        if isinstance(self.components.estimator, RuntimePrimitive) and self.circuit.num_qubits == 1:
+            self._moments = {"I": 1.0}
         if self.components.transpiler is not None:
             self.circuit = self.components.transpiler.run(
                 self.circuit, **(self.components.transpiler_options or {})
@@ -42,16 +47,33 @@ class ExpectationSession:
         operator = operator.simplify(atol=1e-12)
         if len(operator) > self.max_pauli_terms:
             raise ConfigError("qiskit spectrum exceeds max_pauli_terms")
+        if self._moments is not None:
+            from chemrefine.engines.qiskit.components.runtime_moments import one_qubit_expectation
+
+            value, count = one_qubit_expectation(
+                self.components.estimator,
+                self.circuit,
+                operator,
+                self._moments,
+                self.max_measurements - self.measurements,
+            )
+            self.measurements += count
+            return value
         if self.circuit.layout is not None:
             operator = operator.apply_layout(self.circuit.layout)
         publications = []
         factors = []
         for factor, coefficients in ((1, operator.coeffs.real), (1j, operator.coeffs.imag)):
-            if np.any(np.abs(coefficients) > 1e-12):
-                publications.append(
-                    (self.circuit, SparsePauliOp(operator.paulis, coefficients).simplify())
-                )
-                factors.append(factor)
+            keep = np.abs(coefficients) > 1e-12
+            if np.any(keep):
+                # V2 PUB coercion simplifies again at 1e-8. Promote small components
+                # above that cutoff, including when an entire Hermitian part is
+                # tiny, then undo the scale in the reconstructed expectation.
+                values = coefficients[keep]
+                scale = 1e5 if np.min(np.abs(values)) <= 1e-8 else 1.0
+                part = SparsePauliOp(operator.paulis[keep], values * scale)
+                publications.append((self.circuit, part))
+                factors.append(factor / scale)
         if self.measurements + len(publications) > self.max_measurements:
             raise ConfigError("qiskit spectrum exceeds max_measurements")
         if not publications:

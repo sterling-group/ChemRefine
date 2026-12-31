@@ -1,13 +1,24 @@
 # Circuit cutting
 
-`qiskit-experiment` provides `circuit_cutting` for bound qubit circuits and Hermitian
+Use `operation: circuit_analysis` and `algorithm: circuit_cutting` for bound circuits and Hermitian
 Pauli observables. It uses Qiskit addon cutting's local-operation QPD method and
 V2 sampler reconstruction. The output is a `circuit_cutting` bundle; structures
 pass through unchanged and the result is not a molecular-energy record.
 
-Install the optional worker with `chemrefine backends install qiskit-cutting`.
-The examples in `examples/tutorials/qiskit_cutting/` generate a GHZ
-circuit and exercise manual gates, wires, explicit partitions, and automatic cuts.
+The examples generate a GHZ circuit and exercise manual gates, wires, explicit
+partitions and automatic cuts. Start at the checkout root. The helper imports
+Qiskit in the shell's Python interpreter, even if you have a managed worker.
+
+```bash
+python -m pip install -e '.[qiskit-cutting]'
+python examples/tutorials/qiskit_cutting/make_inputs.py
+chemrefine run examples/tutorials/qiskit_cutting/manual.yaml --dry-run
+chemrefine run examples/tutorials/qiskit_cutting/manual.yaml
+```
+
+The ideal uncut expectation is 2. The reconstructed value fluctuates with
+finite shots. To cut a [linked circuit](qiskit-experiment.md#link-a-report-to-a-structure),
+use `options.source` and omit `algorithm.options.circuit_path`.
 Both molecular and lattice preparation circuits can be supplied after mapping and
 parameter binding. The observable uses the same qubit mapping as the input QPY.
 
@@ -36,8 +47,13 @@ Measurements introduced by the addon are preserved throughout compilation and sa
   and `seed` control the search. An unfinished search can return a feasible greedy
   result; `minimum_reached` records whether optimality was proved.
 
-Automatic search requires gates on at most two qubits. Decompose wider gates
-before writing QPY if they must participate in automatic search. Barriers are
+Automatic search requires gates on at most two qubits. For a molecular
+`bound_circuit` checkpoint, the automatic and partition modes expand the
+preparation into logical `u` and `cx` gates before planning. The report
+records the basis and expanded instruction count. Width and instruction
+budgets apply before and after expansion. Manual mode keeps the original
+instruction indices. For raw QPY, decompose wider gates before writing the file
+if they must participate in automatic search. Barriers are
 removed after original-index manual placement because they do not change the
 quantum channel. Automatic cut indices in the report refer to the search circuit,
 with barriers removed. Idle input wires remain explicit `|0>` factors, including

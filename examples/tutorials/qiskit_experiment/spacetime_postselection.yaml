@@ -7,10 +7,11 @@ max_cores: 2
 dispatch: local
 steps:
   - step: 1
-    engine: qiskit-experiment
+    engine: qiskit
+    operation: circuit_analysis
     options:
       cores: 2
-      experiment:
+      algorithm:
         name: spacetime_postselection
         options:
           circuit_path: bell_clifford.qpy

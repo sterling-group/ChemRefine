@@ -10,7 +10,9 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from functools import reduce
 from numbers import Integral
+from operator import add
 from typing import Any, Literal, Self, cast
 
 import numpy as np
@@ -418,24 +420,26 @@ def _local_flow_blocks(model: FermionicLatticeModel, encoding: Any) -> list[tupl
             }
             if not selected:
                 continue
-            transfer = sum(
+            transfer = reduce(
+                add,
                 (
                     0.5j * value * encoding.vertices[first] @ encoding.edge_operator(first, second)
                     for (first, second), value in selected.items()
-                )
+                ),
             ).simplify()
             basis = vc_flow_diagonalizer(rows, columns, 2 if model.spinful else 1, direction)
             blocks.append((transfer, basis))
     else:
         for group in partition_flow_edges(tuple(weighted)):
-            transfer = sum(
+            transfer = reduce(
+                add,
                 (
                     0.5j
                     * weighted[first, second]
                     * encoding.vertices[first]
                     @ encoding.edge_operator(first, second)
                     for first, second in group
-                )
+                ),
             ).simplify()
             blocks.append((transfer, None))
     # Imaginary hopping is a separate Hermitian number-conserving current block.
@@ -766,6 +770,7 @@ class LatticeExperimentOptions(BaseModel):
 @register_experiment(
     "lattice_dynamics",
     LatticeExperimentOptions,
+    operation="dynamics",
     kind="lattice_trajectory",
     validator=validate_output,
     status="experimental",

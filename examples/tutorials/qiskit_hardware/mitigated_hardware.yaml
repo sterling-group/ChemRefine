@@ -1,0 +1,131 @@
+# H2 on IBM Kingston with TREX, ZNE and diagonal Z verification. Pair with unmitigated_hardware.yaml.
+input: ../qiskit_sp/h2.xyz
+template_dir: ../qiskit_sp/templates
+output_dir: ./outputs_mitigated
+charge: 0
+multiplicity: 1
+max_cores: 1
+dispatch: local
+
+steps:
+  # Same integral bundle, electron sector and two-qubit mapping for both solvers.
+  - step: 1
+    name: exact
+    engine: qiskit
+    operation: sp
+    options:
+      integral_source: {bundle_path: ../qiskit_sp/h2_mo.json}
+      mapper: {name: parity, options: {two_qubit_reduction: true}}
+      algorithm: exact
+
+  - step: 2
+    name: vqe
+    engine: qiskit
+    operation: sp
+    template: step1.py
+    options:
+      integral_source: {bundle_path: ../qiskit_sp/h2_mo.json}
+      mapper: {name: parity, options: {two_qubit_reduction: true}}
+      algorithm: vqe
+      ansatz: uccsd
+      estimator: {name: statevector, options: {default_precision: 0.0}}
+      optimizer: {name: slsqp, options: {maxiter: 100, ftol: 1.0e-12}}
+      circuit_export: {}
+
+  # Sample the optimized preparation, including the same scalar energy offsets.
+  - step: 3
+    name: ideal_shots
+    engine: qiskit
+    operation: properties
+    options:
+      source: {step: vqe}
+      algorithm:
+        name: pauli_measurement
+        options:
+          observable: hamiltonian
+          measurement: {grouping: qwc, shots: 8192, pilot_shots: 256, seed: 7}
+          sampler: {name: statevector, options: {seed: 7}}
+
+  # Common local simulation from mitigated.yaml. Only step 5 differs between the runs.
+  - step: 4
+    name: noisy
+    engine: qiskit
+    operation: properties
+    options:
+      source: {step: vqe}
+      algorithm:
+        name: pauli_estimation
+        options:
+          observable: hamiltonian
+          # Verify the Z-group sector only. Omit this key to skip verification.
+          z_verification: {pauli: ZZ, sector: -1}
+          estimator:
+            name: ibm_runtime
+            options:
+              implementation: executor
+              mode: job
+              fake_backend: FakeManilaV2
+              initial_layout: [3, 4]
+              seed_simulator: 1001
+              seed_transpiler: 7
+              # 32 twirls × 36 shots for each basis and noise factor.
+              default_shots: 1152
+              resilience_level: 0
+              trex: true
+              twirling: {enable_gates: false, num_randomizations: 32, shots_per_randomization: 36}
+              zne:
+                enable: true
+                amplifier: gate_folding
+                noise_factors: [1, 3, 5]
+                extrapolator: [linear]
+              max_jobs: 1
+              max_parameter_sets: 1
+              max_pubs_per_job: 1
+              # Four nonidentity moments × 1,152 nominal shots. Expanded workload is larger.
+              max_nominal_shots: 4608
+              max_execution_time: 300
+              resubmission_policy: refuse_unresolved
+
+  # One QPU job when explicitly authorized. Both variants use 8,064 expanded shots.
+  - step: 5
+    name: kingston_mitigated
+    engine: qiskit
+    operation: properties
+    options:
+      source: {step: vqe}
+      algorithm:
+        name: pauli_estimation
+        options:
+          observable: hamiltonian
+          z_verification: {pauli: ZZ, sector: -1}
+          estimator:
+            name: ibm_runtime
+            options:
+              implementation: executor
+              mode: job
+              backend_name: ibm_kingston
+              account_name: chemrefine
+              # Logical q0 maps to 68 and q1 to 67. Recheck calibration before use.
+              initial_layout: [68, 67]
+              seed_transpiler: 7
+              # (2 bases × 3 factors + 1 TREX calibration) × 1,152 = 8,064 shots.
+              default_shots: 1152
+              resilience_level: 0
+              trex: true
+              twirling:
+                enable_gates: false
+                enable_measure: true
+                num_randomizations: 32
+                shots_per_randomization: 36
+              zne:
+                enable: true
+                amplifier: gate_folding
+                noise_factors: [1, 3, 5]
+                extrapolator: [linear]
+              max_jobs: 1
+              max_parameter_sets: 1
+              max_pubs_per_job: 1
+              # Four nonidentity moments × 1,152 nominal shots. Expanded workload is larger.
+              max_nominal_shots: 4608
+              max_execution_time: 300
+              resubmission_policy: refuse_unresolved

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 
@@ -113,11 +113,16 @@ class CircuitExportOptions(BaseModel):
 class QiskitOptions(EngineOptions):
     """Validated component graph for a Qiskit Nature ground-state calculation."""
 
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     basis: str = Field("sto-3g", min_length=1)
     active_space: ActiveSpaceOptions | None = None
     freeze_core: bool = False
     integral_source: IntegralSourceOptions | None = None
     circuit_export: CircuitExportOptions | None = None
+    checkpoint_export: tuple[Literal["integrals", "parameterized_circuit"], ...] = Field(
+        (), exclude_if=lambda value: not value
+    )
 
     mapper: ComponentSelection = Field(
         default_factory=lambda: ComponentSelection.named("jordan_wigner")

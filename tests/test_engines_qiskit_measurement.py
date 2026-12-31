@@ -95,6 +95,37 @@ def test_adaptive_allocation_uses_independent_reproducible_production(sampler):
     assert first["pilot_policy"] == "independent_allocation_only"
 
 
+def test_constant_pilot_does_not_starve_a_rare_outcome(monkeypatch):
+    """A small all-zero pilot can miss an event that matters to the final energy."""
+    from chemrefine.engines.qiskit.components.sampling import SamplingSession
+
+    requests = []
+
+    def sample(self, circuit, *, shots):
+        requests.append(shots)
+        if len(requests) == 1:
+            return SampleBatch({"0": shots}, 1, shots)
+        if len(requests) == 3:
+            # One percent of production measurements give the opposite sign.
+            rare = max(1, shots // 100)
+            return SampleBatch({"0": shots - rare, "1": rare}, 1, shots)
+        return SampleBatch({"0": shots // 2, "1": shots - shots // 2}, 1, shots)
+
+    monkeypatch.setattr(SamplingSession, "sample", sample)
+    observable = SparsePauliOp.from_list([("Z", 1.0), ("X", 1.0)])
+    result = measure_observable(
+        QuantumCircuit(1),
+        observable,
+        options=MeasurementOptions(grouping="none", shots=6144, pilot_shots=32),
+    )
+    rare_group, other = result["groups"]
+    assert requests[:2] == [32, 32] and sum(requests) == result["shots"] == 6144
+    assert rare_group["pilot_variance"] == 0 and other["pilot_variance"] > 0
+    assert 800 < rare_group["shots"] < other["shots"]
+    assert rare_group["expectation"] == pytest.approx(0.98, abs=0.003)
+    assert sum(rare_group["counts"].values()) == rare_group["shots"]
+
+
 def test_diagonalizing_circuit_conjugates_each_general_commuting_term():
     """The synthesized rotation itself, not just ideal statistics, is correct."""
     operator = SparsePauliOp.from_list([("XZX", 0.4), ("YZY", 0.2), ("ZIZ", -0.7)])
@@ -148,3 +179,92 @@ def test_incorrect_provider_diagonalization_is_rejected(monkeypatch):
     )
     with pytest.raises(ConfigError, match="synthesis"):
         measurement_groups(SparsePauliOp("X"), MeasurementOptions(grouping="commuting"))
+
+
+@pytest.mark.parametrize("grouping", ["qwc", "commuting", "none"])
+def test_group_preview_counts_only_nonconstant_terms(grouping):
+    """Preview excludes zero and identity terms before assigning compatible measurements."""
+    from chemrefine.engines.qiskit.experiments.measurement import measurement_group_count
+
+    terms = {"XX": 0.7, "YY": 0.4, "ZZ": 1.0, "ZI": 0.2, "IZ": -0.3, "II": 0.5, "XZ": 0.0}
+    options = MeasurementOptions(grouping=grouping)
+    operator = SparsePauliOp.from_list(list(terms.items()))
+    assert measurement_group_count(terms, options) == len(measurement_groups(operator, options)[1])
+    assert measurement_group_count({"II": 1.0}, options) == 0
+
+
+def test_group_preview_checks_term_and_memory_limits():
+    from chemrefine.engines.qiskit.experiments.measurement import measurement_group_count
+
+    terms = {f"{index:08b}".translate(str.maketrans("01", "IX")): 1.0 for index in range(256)}
+    with pytest.raises(ConfigError, match="max_terms"):
+        measurement_group_count(terms, MeasurementOptions(max_terms=64))
+    with pytest.raises(ConfigError, match="max_memory_mb"):
+        measurement_group_count(terms, MeasurementOptions(max_memory_mb=1))
+
+
+@pytest.mark.parametrize(
+    ("max_jobs", "max_shots", "reason"),
+    [(3, 256, "max_jobs"), (4, 255, "max_nominal_shots")],
+)
+def test_runtime_budget_covers_all_groups_before_opening_provider(
+    monkeypatch, max_jobs, max_shots, reason
+):
+    """Two incompatible terms need four calls, with all pilots inside the shot budget."""
+    from chemrefine.engines.qiskit.experiments.measurement import check_measurement_budget
+    from chemrefine.engines.qiskit.registry import SAMPLERS
+
+    def fail(*args, **kwargs):
+        pytest.fail("acquisition must be refused before opening a Runtime resource")
+
+    monkeypatch.setattr(SAMPLERS, "build", fail)
+    circuit = QuantumCircuit(1)
+    sampler = ComponentSelection(
+        name="ibm_runtime",
+        options={
+            "fake_backend": "FakeManilaV2",
+            "max_jobs": max_jobs,
+            "max_nominal_shots": max_shots,
+        },
+    )
+    controls = MeasurementOptions(shots=256, pilot_shots=8)
+    check_measurement_budget(0, controls, sampler)
+    with pytest.raises(ConfigError, match=reason):
+        measure_observable(
+            circuit,
+            SparsePauliOp.from_list([("X", 0.1), ("Z", 0.2)]),
+            options=controls,
+            sampler=sampler,
+        )
+
+
+def test_runtime_exact_measurement_budget_completes_with_local_fake_provider(tmp_path):
+    """The preflight limit includes pilots and production, exactly once per group."""
+    pytest.importorskip("qiskit_ibm_runtime")
+    from chemrefine.engines.qiskit.components.journal import read_journal
+
+    circuit = QuantumCircuit(2)
+    circuit.h(0)
+    circuit.cx(0, 1)
+    sampler = ComponentSelection(
+        name="ibm_runtime",
+        options={
+            "fake_backend": "FakeManilaV2",
+            "seed_simulator": 7,
+            "seed_transpiler": 7,
+            "journal_dir": str(tmp_path),
+            "max_jobs": 4,
+            "max_nominal_shots": 256,
+        },
+    )
+    report = measure_observable(
+        circuit,
+        SparsePauliOp.from_list([("XX", 1.0), ("ZZ", 1.0)]),
+        sampler=sampler,
+        options=MeasurementOptions(grouping="qwc", shots=256, pilot_shots=16),
+    )
+    assert len(report["groups"]) == 2
+    assert np.isfinite(report["expectation"]) and np.isfinite(report["standard_error"])
+    records = read_journal(tmp_path)
+    assert len(records) == 4 and all(record.state == "completed" for record in records)
+    assert sum(record.summary.nominal_shots for record in records) == report["shots"] == 256

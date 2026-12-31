@@ -12,7 +12,8 @@ import pytest
 from ase import Atoms
 from qiskit.quantum_info import SparsePauliOp, Statevector
 
-from chemrefine.config import load_config
+from chemrefine.config import StepConfig, load_config
+from chemrefine.engines.api import get_step_engine
 from chemrefine.engines.qiskit.artifacts.bundles import read_bundle
 from chemrefine.engines.qiskit.artifacts.circuit_io import load_circuit
 from chemrefine.engines.qiskit.artifacts.state_io import validate_state_references
@@ -87,7 +88,9 @@ def test_unsupported_exports_fail_before_provider_construction():
 
 
 def test_generated_molecular_worker_feeds_measurement_bundle(tmp_path):
-    """Run both engines locally, preserving canonical molecular energy and artifact replay."""
+    """Run both operations locally, preserving canonical molecular energy and artifact replay."""
+    pytest.importorskip("qiskit_nature")
+    pytest.importorskip("qiskit_algorithms")
     templates = tmp_path / "templates"
     templates.mkdir()
     (templates / "cpu.slurm.header").write_text("#!/bin/bash\n")
@@ -116,10 +119,11 @@ def test_generated_molecular_worker_feeds_measurement_bundle(tmp_path):
                     },
                     {
                         "step": 2,
-                        "engine": "qiskit-experiment",
+                        "engine": "qiskit",
+                        "operation": "properties",
                         "options": {
                             "backend_python": sys.executable,
-                            "experiment": {
+                            "algorithm": {
                                 "name": "pauli_measurement",
                                 "options": {
                                     "circuit_path": str(target),
@@ -327,7 +331,9 @@ def test_engine_forwards_configured_circuit_budget_to_local_validation(
     monkeypatch.setattr(
         state_io,
         "validate_state_references",
-        lambda path, *, circuit_max_bytes: calls.append((path, circuit_max_bytes)),
+        lambda path, *, circuit_max_bytes, options: calls.append(
+            (path, circuit_max_bytes, options)
+        ),
     )
     options = {} if limit is None else {"circuit_export": {"max_bytes": limit}}
     context = SimpleNamespace(step_cfg=StepConfig(step=1, engine="qiskit", options=options))
@@ -335,7 +341,9 @@ def test_engine_forwards_configured_circuit_budget_to_local_validation(
     QiskitEngine().validate_outputs(
         StepInputs(files=((tmp_path / "input.py", output, "0"),)), context
     )
-    assert calls == [(output, limit if limit is not None else 33554432)]
+    assert calls == [
+        (output, limit if limit is not None else 33554432, QiskitOptions.from_raw(options))
+    ]
 
 
 def test_raw_qpy_decode_type_error_is_an_actionable_configuration_failure(tmp_path):
@@ -402,22 +410,22 @@ def test_shadow_handoff_requires_the_full_jordan_wigner_occupation_register(h2, 
 def test_experiment_dependencies_hash_bound_payload_and_ignore_unrelated_pointers(h2, tmp_path):
     """Only declared circuit fields contribute bundle payloads to generic dependency hashing."""
     from chemrefine.engines.qiskit.artifacts.circuit_io import save_circuit
-    from chemrefine.engines.qiskit.experiment import QiskitExperimentEngine
 
     result = run_problem(h2, options={"algorithm": "vqe", "circuit_export": {}})
     path = save_circuit(tmp_path / "preparation.json", result.circuits[0])
     payload = path.parent / read_bundle(path).description.payload
     options = {
-        "experiment": {
+        "algorithm": {
             "name": "pauli_measurement",
             "options": {"circuit_path": str(path), "observable": {"IIII": 1.0}},
         }
     }
-    dependencies = QiskitExperimentEngine().input_file_dependencies(
+    step = StepConfig(step=2, engine="qiskit", operation="properties", options=options)
+    dependencies = get_step_engine(step).input_file_dependencies(
         options,
         {
-            "/experiment/options/circuit_path": path,
-            "/experiment/options/undeclared_path": tmp_path / "unrelated-missing-file.json",
+            "/algorithm/options/circuit_path": path,
+            "/algorithm/options/undeclared_path": tmp_path / "unrelated-missing-file.json",
         },
     )
-    assert dependencies == {"experiment/options/circuit_path/payload": payload}
+    assert dependencies == {"algorithm/options/circuit_path/payload": payload}

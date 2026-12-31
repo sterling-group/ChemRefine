@@ -19,9 +19,43 @@ the bounded Euler/RK4 integration and the explicitly regularized metric solve.
 
 ## YAML and Python
 
-Use `engine: qiskit-experiment` and `experiment.name: variational_dynamics`.
-`circuit_path` names a single parameterized QPY circuit. The file is resolved from
-the configuration directory and its contents participate in the cache key.
+Use `engine: qiskit`, `operation: dynamics` and
+`options.algorithm.name: variational_dynamics`. To evolve a fixed VQE
+preparation, set `options.source` to its step. The link provides the
+parameterized circuit, optimized parameters and active Pauli Hamiltonian.
+Omit `circuit_path`, `initial_parameters` and `observable` in that case.
+You can still supply additional `observables` and integration controls.
+
+### Evolve each VQE solution
+
+Keep step 1 of the [three-geometry example](../tutorials/qiskit.md#follow-each-surviving-structure).
+Replace the remaining steps with this entry under `steps` and choose a fresh
+`output_dir` to keep the runs separate.
+
+```yaml
+- step: 2
+  engine: qiskit
+  operation: dynamics
+  options:
+    source: previous
+    algorithm:
+      name: variational_dynamics
+      options:
+        observables: [{IIZZ: 1.0}]
+        dynamics: {method: varqite, time: 0.1, steps: 2, integrator: rk4}
+```
+
+Each survivor gets a trajectory with times 0, 0.05 and 0.1 in units of
+ħ/hartree. For structure `2`, the first column of `expectations` begins near
+−1.857275 hartree. It contains the active Hamiltonian expectation, with nuclear
+repulsion recorded separately in the source checkpoint. The second column
+tracks the dimensionless `IIZZ` parity, which stays near −1.
+
+### Evolve an independent circuit
+
+For a standalone report, `circuit_path` names a parameterized QPY circuit or
+parameterized circuit checkpoint. The path resolves from the configuration
+directory and its contents participate in the cache key.
 `max_circuit_bytes` bounds loading (default 32 MiB). `observable` is the Hamiltonian
 mapping of Pauli labels to real coefficients; the optional `observables` sequence
 contains additional operators. Label widths must match the circuit.
@@ -30,9 +64,10 @@ The parameterized QPY input must have no classical bits and at least one free
 parameter. Portable molecular `bound_circuit` checkpoints contain a fully bound
 preparation and therefore cannot seed this variational manifold directly. Keep
 the original parameterized circuit and its parameter order for dynamics replay.
+The standalone example uses the following `options` fragment.
 
 ```yaml
-experiment:
+algorithm:
   name: variational_dynamics
   options:
     circuit_path: ry.qpy
@@ -77,6 +112,18 @@ original Hamiltonian, including any supplied identity coefficient exactly once.
 Additional observables follow in the supplied order. Energy coefficients determine
 time units with hbar set to one; no molecular nuclear energy is inferred or added.
 
+For IBM Runtime, allow room for gradient ancillas when choosing a layout.
+An evaluation of the metric tensor or gradient may submit several requests.
+For example, a single Euler step of VarQITE on a one-parameter RY circuit
+with Hamiltonian Z used five Runtime jobs for six estimator publications,
+including the initial and final observations. This count depends on the
+ansatz and observables. Test the chosen settings on a fake backend first.
+The executor's job-level precision metadata is forwarded to each publication
+that lacks it. An explicit shot count can leave the precision field null.
+When using the Python API, keep the complete dynamics call inside the
+hardware authorization scope. SDK callbacks share the revocable permission
+for that calculation, including when the SDK uses a background thread.
+
 The artifact contains `times`, `parameters`, `expectations` and one
 `metric_diagnostics` row per ODE evaluation. Diagnostic columns report retained
 rank, extreme eigenvalues, solve residual and velocity norm. Truncated directions
@@ -84,7 +131,7 @@ can leave a nonzero residual; inspect it and perform convergence checks. Strongl
 negative measured metric eigenvalues fail validation rather than silently becoming
 a different metric. Shot noise propagates nonlinearly through integration; these
 trajectories do not claim confidence intervals. Molecular `energy_hartree` records
-are unchanged by the artifact engine.
+are unchanged by this report.
 
 There are `steps + 1` trajectory points and `steps` Euler or `4 * steps` RK4
 diagnostic rows. The bundle does not copy the parameterized input QPY or retain

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 import pytest
 
@@ -356,3 +358,66 @@ def test_worker_command_line_requires_one_owned_directory(monkeypatch):
     monkeypatch.setattr("sys.argv", ["cutting_worker"])
     with pytest.raises(SystemExit, match="DIRECTORY"):
         cutting_worker.main()
+
+
+def test_partition_expands_composite_molecular_preparation_in_logical_order(tmp_path):
+    """The saved preparation can be a single instruction spanning several fragments."""
+    from chemrefine.engines.qiskit.artifacts.bundles import read_bundle
+    from chemrefine.engines.qiskit.artifacts.circuit_io import (
+        BoundCircuit,
+        CircuitDescription,
+        save_circuit,
+    )
+    from chemrefine.engines.qiskit.experiment import run_experiment
+
+    composite = QuantumCircuit(4)
+    composite.h(0)
+    for q in range(3):
+        composite.cx(q, q + 1)
+    preparation = QuantumCircuit(4)
+    preparation.append(composite.to_gate(), range(4))
+    description = CircuitDescription(
+        root=0,
+        num_qubits=4,
+        num_spin_orbitals=4,
+        num_particles=(1, 1),
+        mapping={"name": "jordan_wigner"},
+        active_space={},
+        parameter_order=(),
+        parameter_values=(),
+        energy_offsets={},
+        active_hamiltonian={"ZZII": 1.0},
+    )
+    circuit = save_circuit(tmp_path / "saved.json", BoundCircuit(preparation, description))
+    options: dict[str, Any] = {
+        "circuit_path": str(circuit),
+        "observable": {"XXXX": 1.0},
+        "cutting": {
+            "mode": "partition",
+            "partition_labels": ["A", "A", "B", "B"],
+            "max_subcircuit_qubits": 2,
+            "num_samples": "exact",
+            "shots": 4096,
+        },
+        "sampler": {
+            "name": "basic_backend",
+            "options": {"seed_simulator": 47, "seed_transpiler": 47},
+        },
+    }
+
+    def estimate(**limits):
+        settings = {**options, "cutting": {**options["cutting"], **limits}}
+        return run_experiment(
+            {"experiment": {"name": "circuit_cutting", "options": settings}},
+            tmp_path / "result.json",
+        )
+
+    with pytest.raises(ConfigError, match="budget"):
+        estimate(max_input_qubits=3)
+    with pytest.raises(ConfigError, match="budget"):
+        estimate(max_input_instructions=1)
+    metadata = read_bundle(estimate()).metadata
+    assert metadata["preparation_basis"] == ["u", "cx"]
+    assert metadata["preparation_instructions"] == 4
+    assert set(metadata["partition_widths"].values()) == {2}
+    assert metadata["expectation"] == pytest.approx(1.0, abs=0.1)

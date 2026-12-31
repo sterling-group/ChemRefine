@@ -4,8 +4,8 @@ The lattice API supports graph Bravyi–Kitaev superfast (BKSF), open rectangula
 Verstraete–Cirac (VC), and Derby–Klassen (DK) encodings. These are experimental
 scientific implementations. They construct actual encoded Hamiltonians,
 Clifford reference circuits, physical observables, and evolution circuits.
-The [quantum experiment engine](qiskit-experiment.md) exposes the same choices in
-YAML and records their trajectories as native artifacts.
+Use `operation: dynamics` with [`lattice_dynamics`](qiskit-experiment.md#lattice-trajectories)
+to select these encodings in YAML and retain trajectories as native artifacts.
 
 ## Supported domains
 
@@ -119,7 +119,7 @@ complete consistent set of constraints and never uses exponential stabilizer
 projection. A custom encoding still needs its own domain and resource analysis.
 
 `lattice_encoding_qubits(model, integrator_options)` computes the register size
-without loading a quantum SDK. The experiment engine uses this value for both
+without loading a quantum SDK. The lattice method uses this value for both
 per-state and aggregate trajectory budgets. Molecular single-point mapper
 registries remain separate from this lattice encoding API.
 

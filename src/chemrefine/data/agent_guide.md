@@ -77,17 +77,40 @@ until the count is verified, mechanically.
 pipeline step; its template is the backend's own config — start from the shipped
 fine-tune example, not from scratch.
 
+**Qiskit** uses the `qiskit` engine for every operation. Choose `operation` and the matching
+`options.algorithm` from the schema's operation profiles. Only `sp` needs a Python
+template and sets the per-structure energy in hartree. Choose solver components
+from the engine's `component_catalog`. There are no gradients, frequencies or NMS.
+`properties`, `dynamics`, `circuit_analysis` and `resources` generate workers and
+preserve incoming energies. Keep the scheduler header and `on_failure: stop`.
+With explicit inputs a report runs once. For a method supporting links, use
+`options.source: previous` or `options.source: {step: solve}` to consume that
+step's result for each survivor. Omit the input supplied by the link and keep
+other required settings under `options.algorithm.options`. Check planned exports,
+job counts and any remote budget before running.
+
+**IBM hardware** is disabled for new submissions by default. Start with
+`examples/tutorials/qiskit_hardware/input.yaml` for a local H₂ comparison.
+For the local Runtime estimator, use `mitigated.yaml` in the same directory.
+The `pauli_estimation` properties method accepts `z_verification` beside
+`estimator` and `trex` and `zne` under `estimator.options`. Check nominal
+and expanded shot counts separately. Verify the known logical Z symmetry
+before borrowing the H₂ example for another molecule.
+`chemrefine qiskit report CONFIG` reads benchmark results from disk.
+`chemrefine qiskit estimate CONFIG` estimates a fresh pass offline. Repeat
+it after the local solve to count linked Hamiltonian measurements.
+`chemrefine qiskit devices --fake-backend FakeManilaV2` stays offline.
+An explicit `--account-name` on `devices` or `estimate` queries IBM read-only.
+Never request tokens in chat or put them in YAML. Review the exact backend,
+allocation and estimated work with the user. Real execution requires a
+separate CLI grant of `--allow-hardware BACKEND` for that invocation.
+Inspect provider journals before any retry.
+
 **Spin-state ladders** (the shipped spin tutorial's shape): optimise once in the
 ground-state guess, then score the same survivors at each multiplicity with per-step
 `multiplicity:` overrides and `sample: {method: min, count: 0}` — `count: 0` keeps
 *everything*, because a ladder compares energies rather than filtering. Check electron
 parity on every rung.
-
-**Quantum computing.** Use `qiskit` for a molecular single point. The step returns
-an energy in hartree for each surviving geometry. Select a solver and its components
-from the engine's `component_catalog`. Use `qiskit-experiment` for a measurement,
-simulation, or resource estimate. It writes an artifact bundle and passes the
-incoming structures to the next step.
 
 **Redox ladders** (the redox tutorial's shape): per-step `charge:` overrides
 (−1 / 0 / +1 with multiplicities 2 / 1 / 2 for a closed-shell parent), `count: 0`

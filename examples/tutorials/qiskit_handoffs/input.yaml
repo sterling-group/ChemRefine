@@ -22,10 +22,11 @@ steps:
         max_bytes: 1048576
       cores: 1
   - step: 2
-    engine: qiskit-experiment
+    engine: qiskit
+    operation: properties
     options:
       cores: 1
-      experiment:
+      algorithm:
         name: pauli_measurement
         options:
           circuit_path: ./outputs/step1/0/step1_0_inp.root0.circuit.json

@@ -71,7 +71,8 @@ from chemrefine.engines.api import (
     TemplateChecking,
     TemplateDriven,
     check_operation,
-    get_engine,
+    get_step_engine,
+    input_link,
     operation_notice,
 )
 from chemrefine.errors import ChemRefineError, ConfigError
@@ -263,7 +264,7 @@ def undeclared_options(step: StepConfig) -> str | None:
     established it resolves: the report skips an unregistered engine before this point and the
     run's ``preflight_backends`` has refused it.
     """
-    engine = get_engine(step.engine)
+    engine = get_step_engine(step)
     declared: set[str] = set()
     readers: list[str] = []
     if isinstance(engine, OptionsDeclaring):
@@ -303,7 +304,7 @@ def shared_template_clash(config: Config) -> str | None:
     for step in config.steps:
         if step.engine not in ENGINES:
             continue
-        engine = get_engine(step.engine)
+        engine = get_step_engine(step)
         if not isinstance(engine, TemplateDriven):
             continue
         path = step_template_path(
@@ -339,7 +340,7 @@ def _inspect_steps(config: Config) -> tuple[list[ValidationIssue], list[Validati
                 )
             )
             continue
-        engine = get_engine(step.engine)
+        engine = get_step_engine(step)
         try:
             # The run's t=0 walk makes the same check (`preflight_steps`); it reads no
             # option, so it is asked whatever the options read below finds.
@@ -353,6 +354,15 @@ def _inspect_steps(config: Config) -> tuple[list[ValidationIssue], list[Validati
         except ConfigError as e:
             issues.append(
                 ValidationIssue(loc=("steps", index, "options"), kind="options", message=str(e))
+            )
+            continue
+        try:
+            input_link(config, step)
+        except ConfigError as e:
+            issues.append(
+                ValidationIssue(
+                    loc=("steps", index, "options", "source"), kind="preflight", message=str(e)
+                )
             )
             continue
         options_ok = True

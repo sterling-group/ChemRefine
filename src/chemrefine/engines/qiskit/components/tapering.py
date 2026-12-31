@@ -8,7 +8,7 @@ their eigenvalues are verified by a bounded statevector calculation.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Any, Literal, Self
+from typing import TYPE_CHECKING, Any, Literal, Self
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
@@ -387,7 +387,18 @@ def _reference_tapered_mapper(
     base: Any, context: Any, transform: TaperingTransform, reduced_reference: Any, selection: Any
 ) -> Any:
     """Restore a lazy Nature subclass without rediscovering its verified symmetry sector."""
-    from qiskit_nature.second_q.mappers import TaperedQubitMapper
+    if TYPE_CHECKING:
+
+        class TaperedQubitMapper:
+            """The small surface used here when the optional Nature SDK is absent."""
+
+            mapper: Any
+
+            def __init__(self, mapper: Any) -> None:
+                """Wrap an existing mapper."""
+                ...
+    else:
+        from qiskit_nature.second_q.mappers import TaperedQubitMapper
 
     class ReferenceTaperedMapper(TaperedQubitMapper):
         """Nature's pool/list contract with a reference-validated general Clifford transform."""

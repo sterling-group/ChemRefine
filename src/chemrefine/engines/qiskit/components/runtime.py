@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Literal, cast
 from uuid import NAMESPACE_URL, uuid5
 
+from chemrefine import ids, io
 from chemrefine.engines.api import BackendRequirement
 from chemrefine.engines.qiskit.components.journal import (
     JournaledJob,
@@ -29,8 +30,10 @@ from chemrefine.engines.qiskit.components.runtime_options import (
     RuntimeSamplerOptions,
 )
 from chemrefine.engines.qiskit.context import EstimatorResource, SamplerResource
+from chemrefine.engines.qiskit.ibm import runtime_service
 from chemrefine.engines.qiskit.registry import ESTIMATORS, SAMPLERS
 from chemrefine.errors import ConfigError
+from chemrefine.hardware_access import require_hardware
 
 PrimitiveOptions = RuntimeEstimatorOptions | RuntimeSamplerOptions
 
@@ -129,17 +132,13 @@ def sdk_options(options: PrimitiveOptions) -> dict[str, Any]:
     if options.seed_simulator is not None:
         result["simulator"] = {"seed_simulator": options.seed_simulator}
     if isinstance(options, RuntimeEstimatorOptions):
-        trex = options.trex if options.trex is not None else options.resilience_level >= 1
-        zne = (
-            options.zne.enable if options.zne.enable is not None else options.resilience_level == 2
-        )
         result.update(
             {
                 "default_precision": options.default_precision,
                 "resilience_level": options.resilience_level,
                 "resilience": {
-                    "measure_mitigation": trex,
-                    "zne_mitigation": zne,
+                    "measure_mitigation": options.trex_enabled,
+                    "zne_mitigation": options.zne_enabled,
                     "pec_mitigation": options.pec.enable,
                     "zne": options.zne.model_dump(exclude={"enable"}),
                     "pec": options.pec.model_dump(exclude={"enable"}),
@@ -177,8 +176,20 @@ class RuntimeBatchJob:
         values, metadata = [], []
         for job in self.jobs:
             result = job.result()
-            values.extend(result)
-            metadata.append(result.metadata)
+            # Runtime's executor reports target_precision per job, while the LCU
+            # gradient and QGT readers expect it on each PUB. Keep the provider's
+            # value (including None for shot-based requests) within this chunk.
+            job_metadata = getattr(result, "metadata", None)
+            for pub in result:
+                pub_metadata = getattr(pub, "metadata", None)
+                if (
+                    isinstance(job_metadata, dict)
+                    and "target_precision" in job_metadata
+                    and isinstance(pub_metadata, dict)
+                ):
+                    pub_metadata.setdefault("target_precision", job_metadata["target_precision"])
+                values.append(pub)
+            metadata.append(job_metadata)
         return PrimitiveResult(
             values, metadata={"provider_job_ids": self.job_ids, "jobs": metadata}
         )
@@ -224,6 +235,8 @@ class RuntimePrimitive:
             if self.service is None:
                 raise ConfigError("Runtime retrieval requires a remote service")
             return JournaledJob(self.service.job(identifier), self.journal, record)
+        if self.options.backend_name:
+            require_hardware(self.options.backend_name, worker=True)
         return self.journal.submit(
             digest, summary, operation, resubmission_policy=self.options.resubmission_policy
         )
@@ -396,6 +409,31 @@ class RuntimePrimitive:
         return RuntimeBatchJob(jobs)
 
 
+def _runtime_journal(options: PrimitiveOptions) -> RequestJournal:
+    """Open the current job's durable journal and its archived attempts locally."""
+    directory = options.journal_dir or os.environ.get("CHEMREFINE_PROVIDER_JOURNAL_DIR")
+    if directory is None:
+        raise ConfigError("Runtime requires journal_dir or durable CHEMREFINE_PROVIDER_JOURNAL_DIR")
+    history: list[str | Path] = list(options.journal_history_dirs)
+    if options.journal_dir is None:
+        job = Path(directory).parent
+        archives = ids.attempt_dirs_newest_first(job)
+        if job.name == "experiment":
+            # Linked retries archive the whole experiment directory inside the
+            # structure's attempt. Stay within this ID, never scan other survivors.
+            archives.extend(
+                attempt / job.name for attempt in ids.attempt_dirs_newest_first(job.parent)
+            )
+        history.extend(
+            path for archive in archives if not io.absent(path := archive / "provider_jobs")
+        )
+    return RequestJournal(
+        directory,
+        history_directories=tuple(history),
+        max_records=options.max_journal_records,
+    )
+
+
 def build_runtime_resource(
     options: PrimitiveOptions,
     *,
@@ -407,25 +445,9 @@ def build_runtime_resource(
         raise ConfigError("IBM Runtime is a remote/local provider; device must be cpu")
     if (kind == "estimator") != isinstance(options, RuntimeEstimatorOptions):
         raise ConfigError("Runtime primitive kind and typed options do not match")
-    directory = options.journal_dir or os.environ.get("CHEMREFINE_PROVIDER_JOURNAL_DIR")
-    if directory is None:
-        raise ConfigError("Runtime requires journal_dir or durable CHEMREFINE_PROVIDER_JOURNAL_DIR")
-    history: list[str | Path] = list(options.journal_history_dirs)
-    if options.journal_dir is None:
-        # ChemRefine archives prior attempts before starting a fresh worker.
-        # Search only the injected job's own archives, never an unrelated root.
-        from chemrefine import io
-
-        history.extend(
-            path / "provider_jobs"
-            for path, is_dir in io.tree_entries(Path(directory).parent)
-            if is_dir and path.name.startswith("attempt") and io.dir_there(path / "provider_jobs")
-        )
-    journal = RequestJournal(
-        directory,
-        history_directories=tuple(history),
-        max_records=options.max_journal_records,
-    )
+    if options.backend_name and not options.retrieve_job_ids:
+        require_hardware(options.backend_name, worker=True)
+    journal = _runtime_journal(options)
     if not version("qiskit-ibm-runtime").startswith("0.50."):
         raise ConfigError(
             "Runtime adapter requires the explicitly supported qiskit-ibm-runtime0.50"
@@ -443,7 +465,8 @@ def build_runtime_resource(
             raise ConfigError(f"unknown public Runtime fake backend {options.fake_backend!r}")
         backend = factory()
     else:
-        service = QiskitRuntimeService(
+        service = runtime_service(
+            QiskitRuntimeService,
             **{
                 key: value
                 for key, value in {
@@ -452,15 +475,23 @@ def build_runtime_resource(
                     "instance": options.instance,
                 }.items()
                 if value is not None
-            }
+            },
         )
         backend = service.backend(options.backend_name)
+        if backend.name != options.backend_name:
+            raise ConfigError("Runtime service returned a different hardware target")
+        if backend.configuration().simulator is not False:
+            raise ConfigError("Runtime hardware target must be a physical QPU")
     mode = None
     try:
         if options.mode != "job":
             mode_cls = Session if options.mode == "session" else Batch
             if options.mode_id:
                 mode = mode_cls.from_id(options.mode_id, service=service)
+                if mode.backend() != options.backend_name:
+                    raise ConfigError(
+                        "existing Runtime mode belongs to a different hardware target"
+                    )
             elif options.fake_backend:
                 mode = mode_cls(backend=backend, max_time=options.max_time)
             else:

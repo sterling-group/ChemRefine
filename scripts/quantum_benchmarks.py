@@ -19,7 +19,7 @@ import sys
 import tempfile
 import time
 import traceback
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from typing import cast
 
@@ -244,25 +244,26 @@ def worker(payload: dict) -> dict:
     }
     started = time.perf_counter()
     try:
-        operation, setup = prepare(case, payload["device"])
-        setup_seconds = time.perf_counter() - started
-        for iteration in range(payload["warmups"] + payload["repeats"]):
-            start = time.perf_counter()
-            metrics = operation()
-            elapsed = time.perf_counter() - start
-            rows.append(
-                {
-                    **base,
-                    **setup,
-                    **metrics,
-                    "status": "ok",
-                    "seconds": elapsed,
-                    "setup_seconds": setup_seconds,
-                    "iteration": iteration,
-                    "phase": "warmup" if iteration < payload["warmups"] else "measure",
-                    "peak_process_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
-                }
-            )
+        with ExitStack() as resources:
+            operation, setup = prepare(case, payload["device"], resources)
+            setup_seconds = time.perf_counter() - started
+            for iteration in range(payload["warmups"] + payload["repeats"]):
+                start = time.perf_counter()
+                metrics = operation()
+                elapsed = time.perf_counter() - start
+                rows.append(
+                    {
+                        **base,
+                        **setup,
+                        **metrics,
+                        "status": "ok",
+                        "seconds": elapsed,
+                        "setup_seconds": setup_seconds,
+                        "iteration": iteration,
+                        "phase": "warmup" if iteration < payload["warmups"] else "measure",
+                        "peak_process_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+                    }
+                )
     except Exception as exc:
         rows.append(
             {

@@ -45,6 +45,24 @@ contacting it. `RequestJournal.matching_job(job_id, request_digest)` requires an
 explicit ID and matching request. It refuses conflicting records. A provider
 adapter can then explicitly retrieve that job during execution.
 
+Before a migration or resume, inspect every journal under the output
+directory you intend to reuse. The following local check includes archived
+attempts. Adapt the path if your YAML uses a different `output_dir`.
+
+```python
+from pathlib import Path
+from chemrefine.engines.qiskit.components.journal import read_journal
+
+for directory in Path("outputs").rglob("provider_jobs"):
+    for record in read_journal(directory):
+        print(directory, record.state, record.job_id, record.summary.backend)
+```
+
+If a record shows `submission_unknown`, investigate the original request
+before authorizing a new one. If an ID is known, use [Runtime retrieval](qiskit-runtime.md)
+with matching settings. A local cache rebuild cannot recover missing
+measurement payloads from the provider.
+
 The shared pipeline archives previous products under `attemptK` before a fresh
 run. `RequestJournal` accepts bounded, read-only `history_directories`; a Runtime
 adapter using the injected worker path can search that job's archived journals.

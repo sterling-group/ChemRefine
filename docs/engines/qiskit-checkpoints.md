@@ -17,9 +17,11 @@ The APIs below belong to `chemrefine.engines.qiskit.api`; see also
 `save_integrals(path, data)` accepts `ElectronicStructureData`, not
 `PreparedProblem`. Save the producer's original orthonormal MO tensors before
 calling `prepare_problem`, applying frozen-core/active-space transformations, or
-optimizing orbitals. `run_job` and `prepare_pyscf_problem` do not automatically
-export their integrals. A caller using the XYZ driver must explicitly obtain and
-package the producer's MO tensors, or start from an existing integral bundle.
+optimizing orbitals. A single point can export **active** integrals through
+`checkpoint_export: [integrals]` or automatically for a [linked calculation](qiskit-experiment.md#link-a-report-to-a-structure).
+That checkpoint reflects the prepared active space. To keep the original
+unreduced tensors, package the producer's MO data explicitly or start from
+an existing integral bundle.
 
 The following small molecular example uses the optional PySCF installation to
 create the initial checkpoint. Run its Python blocks in order from one directory;

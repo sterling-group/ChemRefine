@@ -64,8 +64,8 @@ class ScientificInput:
                 if _file_version(os.fstat(stream.fileno())) != self.versions[self.path]:
                     raise ConfigError(f"scientific input changed during calculation: {self.path}")
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
-            for path, version in self.versions.items():
-                if _file_version(path.stat()) != version:
+            for path, captured in self.versions.items():
+                if _file_version(path.stat()) != captured:
                     raise ConfigError(f"scientific input changed during calculation: {path}")
         except OSError as exc:
             raise ConfigError(f"cannot verify scientific input {self.path}: {exc}") from exc

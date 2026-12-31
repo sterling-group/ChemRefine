@@ -111,7 +111,10 @@ measurement of another supplied observable does not automatically include them.
 
 ## Export and consume in a pipeline
 
-Set `options.circuit_export: {max_bytes: 1048576}` to retain supported preparations.
+A [linked consumer](qiskit-experiment.md#link-a-report-to-a-structure) requests
+the necessary export on the producing step automatically. To save the circuit
+for later use or specify a size limit, set
+`options.circuit_export: {max_bytes: 1048576}`.
 `max_bytes` limits the sum of uncompressed numeric arrays for each root, including
 QPY, Hamiltonian and parameter storage. ZIP/NPY framing is accounted for separately
 by the bundle reader. The JSON descriptor has an independent 1 MiB limit, including
@@ -124,7 +127,7 @@ memory reservation.
 VQE, ADAPT-VQE, TETRIS-ADAPT, CEO-ADAPT and VQD advertise the `bound_circuit`
 capability in their component catalog. VQD exports every computed physical root
 after energy ordering. ADAPT exports the retained circuit after any rollback.
-Exact, sampled-subspace and qEOM response solvers do not currently provide this
+Exact, ffsim, sampled-subspace and qEOM response solvers do not provide this
 export and reject the option during validation.
 
 The normal molecular worker saves `stepN_ID_inp.rootR.circuit.json` and its NPZ
@@ -137,7 +140,8 @@ returns transient `result.circuits`; call `save_circuit` to persist them.
 
 The [two-step example](https://github.com/sterling-group/ChemRefine/tree/main/examples/tutorials/qiskit_handoffs)
 solves H₂ from stored integrals, exports its VQE preparation, then measures `IIZZ`
-(alpha-particle parity) through `qiskit-experiment`. Run it from its directory with
+(alpha-particle parity) with `operation: properties` and `pauli_measurement`.
+It supplies the path to a single circuit explicitly. Run it from its directory with
 `chemrefine run input.yaml`. The configured environment must include the selected
 providers, or set `backend_python` to a compatible interpreter on both steps.
 The artifact step passes molecular structures and their canonical energy through

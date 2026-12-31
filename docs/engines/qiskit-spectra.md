@@ -1,6 +1,6 @@
 # Molecular spectra and quantum natural SPSA
 
-The `qiskit` molecular engine provides experimental `vqd` and `qeom` algorithms
+The `qiskit` engine provides experimental `vqd` and `qeom` algorithms for `operation: sp`
 through the same prepared problem, mapper, estimator, optimizer, and result
 contracts as VQE. Both accept real or complex molecular Hamiltonians, including
 explicit alpha/beta integral blocks supported by the preparation layer. No
@@ -70,7 +70,8 @@ energy or certify a particular excited-root index.
 | `max_residual_product_terms` | `1000000` | Bounds H² product terms before multiplication and after normal ordering; both examples declare it and guard tests reject insufficient budgets before provider execution. |
 | `residual_variance_tolerance` | `1e-8` | Hartree squared threshold classifying negative variance estimates; both examples declare it and tests cover both negative statuses. |
 
-Second-moment publications consume `max_measurements` and `max_pauli_terms`.
+New second-moment publications consume `max_measurements`. Every observable
+is subject to `max_pauli_terms`, including those reconstructed from shared data.
 qEOM reconstructed-state products also consume its existing `max_product_terms`
 guard. H² is formed in the full fermionic algebra before mapping or projection.
 
@@ -206,6 +207,29 @@ ffsim optimization has no qubit circuit for this metric and rejects the combinat
 The owned [TETRIS and CEO drivers](qiskit-adaptive.md) rebuild the metric for each
 grown circuit and support QNSPSA with the selected sampler.
 
+## Shared Pauli measurements on one qubit
+
+With the `ibm_runtime` estimator and **one logical qubit** before routing,
+ChemRefine reuses measured Pauli expectations within each bound state.
+This applies to post-optimization VQD and qEOM measurements and to the
+measurement stages of the [owned adaptive solvers](qiskit-adaptive.md).
+The optimizer still issues its own requests. Wider logical circuits and
+other estimators retain the usual Hermitian-observable measurements.
+
+For example, a request for `2I + X − 3Z` uses the known identity value and
+one vector publication (PUB) containing X and Z. A subsequent request for
+`−Z` negates the same measured Z value. Only a new axis such as Y requires
+another PUB. A new measurement session, including one for a different root
+or a changed circuit, starts without any measured values.
+
+The shared values preserve algebraic relations such as opposite signs in
+the qEOM metric. The resulting observables are statistically correlated.
+Do not count them as independent samples or infer independent uncertainties
+from them. A reused identity or known axis costs zero new publications,
+and `max_measurements` counts each new PUB once. Runtime's
+`max_nominal_shots` accounts for every axis in the vector. A previous job
+with a different PUB layout cannot be retrieved as the new request.
+
 ## Budgets and examples
 
 Both spectral algorithms expose `max_evaluations`, `max_measurements`, and
@@ -221,10 +245,30 @@ Runnable geometry examples share the existing template and H₂ input:
 ```bash
 cd examples/tutorials/qiskit_sp
 chemrefine run vqd.yaml --dry-run
+chemrefine run vqd_h2_accuracy.yaml --dry-run
 chemrefine run qeom.yaml --dry-run
 chemrefine run qnspsa.yaml --dry-run
 # Remove --dry-run to execute a selected calculation.
 ```
+
+### Check that VQD found the intended state
+
+For the supplied neutral H₂ geometry at 0.735 Å, full CI in STO-3G gives
+approximately −1.13730604 Ha for the ground state and −0.52461556 Ha for
+the first excited state in the one-alpha, one-beta sector. Include nuclear
+repulsion in both totals. The excited state has spin squared 2. Tapering
+to the ground state's symmetry sector can remove this root.
+
+The one-layer `vqd.yaml` example can return an orthogonal state with a
+large energy error even when the optimizer reports success. Compare it
+with `vqd_h2_accuracy.yaml`, which uses two UCCSD layers and separate
+starting vectors for the two roots. Its second vector mixes a double
+excitation with a single excitation in the next layer. The parameter
+ordering and starting vectors are specific to this H₂ example.
+
+Check the energy, spin, root overlap and Hamiltonian residual together.
+Repeat at several sampler seeds. A low overlap between two approximate
+roots alone cannot establish that either is an eigenstate.
 
 Real-stack tests compare all four H₂ roots in the fixed `N=2, Ms=0` sector with
 exact diagonalization, exercise nonzero imaginary qEOM matrix elements using a

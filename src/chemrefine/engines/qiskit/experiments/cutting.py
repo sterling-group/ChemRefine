@@ -517,6 +517,7 @@ class CuttingExperimentOptions(PauliCircuitInput):
 @register_experiment(
     "circuit_cutting",
     CuttingExperimentOptions,
+    operation="circuit_analysis",
     kind="circuit_cutting",
     validator=validate_output,
     requires=frozenset({"sampler"}),
@@ -533,6 +534,22 @@ class CuttingExperimentOptions(PauliCircuitInput):
 def cutting_experiment(*, options: CuttingExperimentOptions, **context: Any) -> ExperimentResult:
     """Plan before execution, enforcing output capacity before any quantum submission."""
     circuit = read_circuit(Path(options.circuit_path), max_bytes=options.max_circuit_bytes)
+    # A logical preparation may be one opaque, many-qubit instruction (e.g. UCCSD).
+    # Expand in the original logical order before graph partitioning. Manual cuts
+    # refer to the saved instruction sequence and must keep those indices.
+    expanded = options.cutting.mode != "manual" and "chemrefine_preparation" in (
+        circuit.metadata or {}
+    )
+    if expanded:
+        from qiskit import transpile
+
+        if (
+            circuit.num_qubits > options.cutting.max_input_qubits
+            or len(circuit.data) > options.cutting.max_input_instructions
+        ):
+            raise ConfigError("cutting input exceeds qubit or instruction budget")
+        circuit = transpile(circuit, basis_gates=["u", "cx"], optimization_level=0)
+        circuit.metadata = {}
     plan = plan_cutting(circuit, options.observable, options.cutting)
     if (
         plan.metadata["shot_record_bytes_bound"]
@@ -544,4 +561,8 @@ def cutting_experiment(*, options: CuttingExperimentOptions, **context: Any) -> 
     result = execute_cutting(
         plan, options.sampler, device=context["device"], cores=context["cores"]
     )
-    return ExperimentResult(kind="circuit_cutting", arrays=result.arrays, metadata=result.metadata)
+    metadata = dict(result.metadata)
+    if expanded:
+        metadata["preparation_basis"] = ["u", "cx"]
+        metadata["preparation_instructions"] = len(circuit.data)
+    return ExperimentResult(kind="circuit_cutting", arrays=result.arrays, metadata=metadata)

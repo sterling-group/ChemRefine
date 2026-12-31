@@ -108,7 +108,7 @@ either way.
 
 ## Qiskit workers
 
-Both `qiskit` molecular jobs and the single worker of a `qiskit-experiment` step use
+Molecular jobs and report workers for `qiskit` use
 the same local/SLURM dispatch and total CPU/GPU budgets. `options.cores` requests
 threaded CPUs; the worker receives the scheduler's granted budget, which can be less
 than requested when `max_cores` is smaller.
@@ -125,7 +125,9 @@ the requested GPU are required; provider device discovery alone is not an execut
 test. See [Aer CUDA support and known failures](../engines/installing.md#aer-cuda-working-paths-and-known-failures).
 IBM Runtime is a separate remote execution path, not a CUDA job; provide credentials
 through the worker's environment or account store as described in the
-[Runtime guide](../engines/qiskit-runtime.md).
+[Runtime guide](../engines/qiskit-runtime.md). New hardware submissions require
+[`--allow-hardware BACKEND`](../engines/qiskit-hardware.md#authorize-a-specific-qpu)
+for the specific device on each invocation.
 
 The [checkpoint guide](../engines/qiskit-checkpoints.md) explains which integrals,
 preparations and metadata to archive. Multi-node and distributed multi-GPU quantum

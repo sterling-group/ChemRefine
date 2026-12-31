@@ -7,10 +7,11 @@ dispatch: local
 max_cores: 1
 steps:
   - step: 1
-    engine: qiskit-experiment
+    engine: qiskit
+    operation: resources
     options:
       cores: 1
-      experiment:
+      algorithm:
         name: factorized_resources
         options:
           integral_bundle_path: inputs/integrals.json

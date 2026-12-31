@@ -7,10 +7,11 @@ max_cores: 2
 dispatch: local
 steps:
   - step: 1
-    engine: qiskit-experiment
+    engine: qiskit
+    operation: properties
     options:
       cores: 2
-      experiment:
+      algorithm:
         name: fermionic_shadows
         options:
           circuit_path: one_particle.qpy
@@ -23,10 +24,11 @@ steps:
             max_order: 2
             seed: 13
   - step: 2
-    engine: qiskit-experiment
+    engine: qiskit
+    operation: properties
     options:
       cores: 2
-      experiment:
+      algorithm:
         name: rdm_reconstruction
         options:
           rdm_bundle_path: outputs_rdm_reconstruction/step1/experiment/artifact.json

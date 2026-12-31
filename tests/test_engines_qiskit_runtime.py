@@ -367,14 +367,20 @@ def mocked_runtime_sdk(monkeypatch):
     from types import ModuleType
 
     from chemrefine.engines.qiskit.components import runtime
+    from chemrefine.hardware_access import allow_hardware
 
     events = []
     backend = BasicSimulator()
+    backend.name = "ibm_a"
+    backend.configuration = lambda: SimpleNamespace(simulator=False)
 
     class Mode:
         def __init__(self, backend, max_time):
             self.session_id = "mode_id"
             events.append(("mode", backend, max_time))
+
+        def backend(self):
+            return "ibm_a"
 
         def close(self):
             events.append("close")
@@ -418,7 +424,8 @@ def mocked_runtime_sdk(monkeypatch):
         setattr(module, attribute, cls)
         monkeypatch.setitem(sys.modules, f"qiskit_ibm_runtime.{suffix}", module)
     monkeypatch.setattr(runtime, "version", lambda _: "0.50.0")
-    return events, root
+    with allow_hardware("ibm_a"):
+        yield events, root
 
 
 @pytest.mark.parametrize(
@@ -600,7 +607,10 @@ def calibration_boundary(tmp_path, monkeypatch):
     adapter = RuntimePrimitive(
         primitive, settings, RequestJournal(tmp_path), kind="estimator", backend=BasicSimulator()
     )
-    return adapter, state
+    from chemrefine.hardware_access import allow_hardware
+
+    with allow_hardware("ibm_test"):
+        yield adapter, state
 
 
 def test_calibration_journal_precedes_energy_and_models_match_actual_layers(
@@ -737,3 +747,34 @@ def test_runtime_registry_builders_return_typed_resources(tmp_path, mocked_runti
     ):
         resource = builder(options=model(fake_backend="FakeManilaV2", journal_dir=str(tmp_path)))
         assert isinstance(resource, resource_type)
+
+
+def test_runtime_rejects_different_backend_and_mode_before_primitive_creation(
+    tmp_path, mocked_runtime_sdk, monkeypatch
+):
+    """Only mocked targets are reachable, even in the explicitly authorized test scope."""
+    from chemrefine.engines.qiskit.components.runtime import build_runtime_resource
+
+    events, sdk = mocked_runtime_sdk
+    settings = RuntimeEstimatorOptions(backend_name="ibm_a", journal_dir=str(tmp_path))
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            sdk.QiskitRuntimeService, "backend", lambda self, name: SimpleNamespace(name="other")
+        )
+        with pytest.raises(ConfigError, match="different hardware target"):
+            build_runtime_resource(settings, kind="estimator", device="cpu")
+    with monkeypatch.context() as patch:
+        simulated = SimpleNamespace(
+            name="ibm_a", configuration=lambda: SimpleNamespace(simulator=True)
+        )
+        patch.setattr(sdk.QiskitRuntimeService, "backend", lambda self, name: simulated)
+        with pytest.raises(ConfigError, match="physical QPU"):
+            build_runtime_resource(settings, kind="estimator", device="cpu")
+    monkeypatch.setattr(sdk.Session, "backend", lambda self: "other")
+    existing = settings.model_copy(
+        update={"mode": "session", "mode_id": "owned", "close_mode": False}
+    )
+    with pytest.raises(ConfigError, match="different hardware target"):
+        build_runtime_resource(existing, kind="estimator", device="cpu")
+    assert not any(isinstance(e, tuple) and e[0] == "estimator" for e in events)
+    assert not read_journal(tmp_path)

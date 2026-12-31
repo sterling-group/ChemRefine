@@ -79,8 +79,8 @@ The user-facing pipeline and its worker entry points have separate process lifet
 | `chemrefine` (`cli:main`) | the user | the pipeline; the only one that reads `sys.argv` for a *run* or sets its exit code |
 | `python -m chemrefine.engines._backend_server.server` | an ExtOpt step's job script | the gradient server ORCA's wrapper posts to |
 | `chemrefine.engines.orca.extopt.bridge` | ORCA, via `%method ProgExt` | relays one `.extinp.tmp` to that server and writes back `.engrad` |
-| rendered Qiskit molecular script | a `qiskit` step's job script | calls `workflow.run_job` in the selected backend interpreter |
-| rendered quantum experiment script | a `qiskit-experiment` step's job script | calls `experiment.run_experiment` and publishes one native artifact |
+| rendered Qiskit molecular script | a `qiskit` single-point job script | calls `workflow.run_job` in the selected backend interpreter |
+| rendered quantum experiment script | a `qiskit` report worker | calls `experiment.run_report_worker` and publishes one native artifact |
 | `python -m chemrefine.engines.qiskit.cutting_worker` | the circuit-cutting planner | constructs cutting experiments in an isolated, bounded subprocess |
 
 The ExtOpt server runs once per step job; ORCA invokes its bridge for each gradient
@@ -176,12 +176,12 @@ See the [API Reference](../api/index.md) for the full contracts.
 
 ## Qiskit computation and artifacts
 
-The Qiskit package registers two engines behind the same orchestration contracts.
-`qiskit` is a `ScriptEngine` for per-structure single-point energies.
-`qiskit-experiment` implements `ArtifactEngine` and schedules one experiment whose
-scientific output is a bundle; the input structures pass through unchanged.
-Neither provides gradients, geometry optimization, frequencies, or normal-mode
-sampling.
+The package registers one `qiskit` engine. `operation: sp` selects a
+`ScriptEngine` for per-structure single-point energies. The other operations
+generate report workers. A standalone report publishes one bundle per step.
+Linked reports consume earlier outputs and publish a bundle per surviving
+structure. Both preserve molecular energies. Qiskit does not provide gradients,
+geometry optimization, frequencies or normal-mode sampling.
 
 Molecular preparation is independent of solving. A PySCF driver or a validated
 `ElectronicStructureData` integral input supplies the electronic problem;
@@ -225,7 +225,7 @@ and returned identifiers. Ordinary cache recovery validates local outputs withou
 retrieving or submitting remote jobs. These records do not serialize optimizer
 state or make interrupted variational calculations automatically resumable.
 
-See [Qiskit Engines](../api/engines_qiskit.md),
+See [Qiskit engine](../api/engines_qiskit.md),
 [Quantum data handoffs](../engines/qiskit-handoffs.md), and
 [Quantum provider recovery](../engines/qiskit-recovery.md) for the public interfaces
 and recovery boundaries.

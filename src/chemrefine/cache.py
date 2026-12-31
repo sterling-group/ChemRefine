@@ -80,6 +80,7 @@ from chemrefine.errors import CacheError
 from chemrefine.io import remove_tree_file, write_tree_file
 from chemrefine.state import (
     FailureRecord,
+    RowInput,
     StepInputs,
     StepResults,
     Structure,
@@ -928,6 +929,7 @@ class StepKey:
         resolution: ResolutionSpec | None = None,
         aux_files: Mapping[str, Path] | None = None,
         input_files: Mapping[str, Path] | None = None,
+        row_inputs: Mapping[str, RowInput] | None = None,
     ) -> StepKey:
         """Derive the key for ``step_cfg`` run over ``parents`` with ``template``.
 
@@ -946,7 +948,8 @@ class StepKey:
         (:class:`chemrefine.engines.api.AuxFileConsuming` — empty for an engine whose
         templates name none), digested here beside the option files. ``input_files``
         contains declared nested option files and manifest payload dependencies, with
-        relocation-independent logical names supplied by the caller.
+        relocation-independent logical names supplied by the caller. ``row_inputs``
+        adds the linked source and payload hashes for each individual structure.
         """
         template_dig = template_digest(template)
         option_digs = option_file_digests(step_cfg.options)
@@ -955,6 +958,21 @@ class StepKey:
         parent_ids = tuple(s.id for s in parents)
         parent_digs = tuple(structure_digest(s) for s in parents)
         keyed = operation if operation is not None else step_cfg.operation
+
+        def dependencies(sid: str) -> dict[str, str]:
+            """Scope linked input changes to one job, leaving unlinked keys unchanged."""
+            if not row_inputs:
+                return aux_digs
+            row = row_inputs[sid]
+            local = aux_file_digests(row.files)
+            if len(local) != len(row.files):
+                raise CacheError(f"unreadable source for step {step_cfg.step}, structure {sid!r}")
+            return {
+                **aux_digs,
+                "source": _hash_payload(dict(row.identity)),
+                **{f"source:{key}": value for key, value in local.items()},
+            }
+
         rows = tuple(
             row_key(
                 engine=step_cfg.engine,
@@ -964,11 +982,11 @@ class StepKey:
                 multiplicity=multiplicity,
                 engine_options=dict(engine_options or {}),
                 option_digests=option_digs,
-                aux_digests=aux_digs,
+                aux_digests=dependencies(sid),
                 parent_digest=digest,
                 input_digests=input_digs,
             )
-            for digest in parent_digs
+            for sid, digest in zip(parent_ids, parent_digs, strict=True)
         )
         res_key, _criterion_key, search_key = resolution_keys(resolution)
         step_fingerprint = _hash_payload(
@@ -1255,7 +1273,11 @@ def load_manifest_provenance(step_dir: Path) -> ManifestProvenance:
     manifest of the wrong shape is :func:`_read_manifest`'s :class:`CacheError` — the same
     one :func:`load_manifest` raises over the same file.
     """
-    manifest = _read_manifest(step_dir)
+    return _manifest_provenance(_read_manifest(step_dir))
+
+
+def _manifest_provenance(manifest: _Manifest | None) -> ManifestProvenance:
+    """Read the job keys from an already parsed manifest."""
     if manifest is None:
         return ManifestProvenance(fingerprint="", search_key="", rows={})
     return ManifestProvenance(
@@ -1277,10 +1299,20 @@ def load_manifest(step_dir: Path) -> StepInputs | None:
     or a record missing a field is what makes a corrupt manifest fatal rather than
     silently re-parsed as an empty batch.
     """
-    manifest = _read_manifest(step_dir)
+    return _manifest_inputs(_read_manifest(step_dir))
+
+
+def _manifest_inputs(manifest: _Manifest | None) -> StepInputs | None:
+    """Read the job paths from an already parsed manifest."""
     if manifest is None:
         return None
     return StepInputs(files=tuple((rec.input, rec.output, rec.id) for rec in manifest.records))
+
+
+def load_manifest_snapshot(step_dir: Path) -> tuple[StepInputs | None, ManifestProvenance]:
+    """Bind linked products and their provenance to the same manifest version."""
+    manifest = _read_manifest(step_dir)
+    return _manifest_inputs(manifest), _manifest_provenance(manifest)
 
 
 def _anchor(text: str, step_dir: Path) -> Path:

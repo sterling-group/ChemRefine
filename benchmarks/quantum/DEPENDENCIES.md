@@ -18,7 +18,7 @@ for a library already supplied transitively; it adds no new provider SDK.
 | `qiskit-core` | `qiskit`, `qiskit-nature`, `qiskit-algorithms`, `scipy` |
 | `qiskit-aer` | `qiskit-aer` |
 | `qiskit-fermionic` | `ffsim`, `qiskit-fermions`, `qiskit-addon-sqd` |
-| `qiskit-runtime` | `qiskit-ibm-runtime`, `qiskit-mitigation`, `samplomatic` |
+| `qiskit-runtime` | `qiskit-ibm-runtime`, `qiskit-mitigation`, `samplomatic`, `keyring` |
 | `qiskit-cutting` | `qiskit-addon-cutting` |
 | `qiskit-resources` | `openfermion[resources]`, `qualtran` |
 | `qiskit-rdm` | `cvxpy`, `scs` |

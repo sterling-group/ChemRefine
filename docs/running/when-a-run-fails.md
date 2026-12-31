@@ -336,8 +336,9 @@ chemrefine backends list
 
 ## Quantum provider and artifact failures
 
-For `qiskit` jobs, inspect the native `.json`, `.err` and `.runlog`; for a
-`qiskit-experiment` step, inspect `experiment/` and its artifact descriptor.
+For Qiskit single points, inspect the native `.json`, `.err` and `.runlog`.
+For a report, inspect `experiment/artifact.json` in the step directory
+or under the corresponding structure ID for a linked report.
 Use [Qiskit support status](../engines/qiskit-status.md) to distinguish a known
 unsupported configuration or provider bug from a solver that finished without
 converging. Single-point quantum jobs do not produce nuclear gradients or frequencies.

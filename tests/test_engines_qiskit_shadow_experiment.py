@@ -6,11 +6,10 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
+from chemrefine.config import StepConfig
+from chemrefine.engines.api import get_step_engine
 from chemrefine.engines.qiskit.artifacts.bundles import read_bundle
-from chemrefine.engines.qiskit.experiment import (
-    QiskitExperimentEngine,
-    run_experiment,
-)
+from chemrefine.engines.qiskit.experiment import run_experiment
 from chemrefine.engines.qiskit.experiments.shadows import ShadowExperimentOptions
 from chemrefine.errors import ConfigError
 
@@ -128,20 +127,21 @@ def test_shadow_worker_validates_output_budget_before_sampling(preparation, monk
 
 def test_shadow_catalog_declares_nested_controls_domains_and_file_dependencies():
     options: dict[str, Any] = {
-        "experiment": {
+        "algorithm": {
             "name": "fermionic_shadows",
             "options": {"circuit_path": "state.qpy", "shadows": {"ensemble": "majorana_clifford"}},
         }
     }
-    engine = QiskitExperimentEngine()
-    assert engine.input_file_options(options) == (("experiment", "options", "circuit_path"),)
+    step = StepConfig(step=1, engine="qiskit", operation="properties", options=options)
+    engine = get_step_engine(step)
+    assert engine.input_file_options(options) == (("algorithm", "options", "circuit_path"),)
     assert engine.backend_requirement(options).extra == "qiskit-fermionic"
     parsed = ShadowExperimentOptions.model_validate(
-        {**options["experiment"]["options"], "sampler": "statevector"}
+        {**options["algorithm"]["options"], "sampler": "statevector"}
     )
     assert parsed.sampler.name == "statevector"
     with pytest.raises(ValidationError):
-        ShadowExperimentOptions.model_validate({**options["experiment"]["options"], "unknown": 1})
+        ShadowExperimentOptions.model_validate({**options["algorithm"]["options"], "unknown": 1})
 
 
 def test_shadow_nested_knobs_have_examples_or_explicit_test_verdicts():
@@ -156,7 +156,7 @@ def test_shadow_nested_knobs_have_examples_or_explicit_test_verdicts():
     outer = set()
     for name in ("orbital_shadows", "majorana_shadows"):
         options = yaml.safe_load((root / f"{name}.yaml").read_text())["steps"][0]["options"]
-        controls = options["experiment"]["options"]
+        controls = options["algorithm"]["options"]
         parsed = ShadowExperimentOptions.model_validate(controls)
         assert (root / parsed.circuit_path).is_file()
         illustrated.update(controls["shadows"])

@@ -124,7 +124,10 @@ def _solve_context(
         else:
             logical = assembled.ansatz.circuit
             parameters = raw.optimal_parameters
-        summary = replace(summary, circuits=(bound_circuit(context, logical, parameters),))
+        retained = bound_circuit(context, logical, parameters)
+        if "parameterized_circuit" in resolved.checkpoint_export:
+            retained = replace(retained, parameterized=logical)
+        summary = replace(summary, circuits=(retained,))
     logger.info(
         "Qiskit %s finished: %.12f hartree", resolved.algorithm.name, summary.energy_hartree
     )
@@ -226,9 +229,20 @@ def run_job(
         prepared = prepare_integral_job(
             Path(xyz_path), charge=charge, multiplicity=multiplicity, options=resolved
         )
+    integrals = None
+    if artifact_dir is not None and "integrals" in resolved.checkpoint_export:
+        from chemrefine.engines.qiskit.artifacts.checkpoints import active_integrals
+
+        integrals = active_integrals(prepared, Path(xyz_path), charge)
     result = run_problem(prepared, options=resolved)
     # Pipeline runtime includes its classical electronic-structure preparation.
     artifacts = []
+    if integrals is not None and artifact_dir is not None:
+        from chemrefine.engines.qiskit.integrals import save_integrals
+
+        path = Path(artifact_dir) / f"{Path(xyz_path).stem}.integrals.json"
+        save_integrals(path, integrals)
+        artifacts.append(path.name)
     if artifact_dir is not None and result.states:
         from chemrefine.engines.qiskit.artifacts.state_io import save_states
 
@@ -246,6 +260,14 @@ def run_job(
             limit = resolved.circuit_export.max_bytes if resolved.circuit_export else 33554432
             save_circuit(path, circuit, max_bytes=limit)
             artifacts.append(path.name)
+            if circuit.parameterized is not None:
+                from chemrefine.engines.qiskit.artifacts.circuit_io import save_logical_circuit
+
+                param_path = path.with_suffix(".parameterized.json")
+                save_logical_circuit(
+                    param_path, circuit.parameterized, circuit.description, max_bytes=limit
+                )
+                artifacts.append(param_path.name)
     if artifacts:
         result = replace(result, metadata={**result.metadata, "quantum_artifacts": artifacts})
     return replace(result, runtime_seconds=perf_counter() - started)

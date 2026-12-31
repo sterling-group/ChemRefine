@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
+import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import numpy as np
 from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
 from chemrefine.engines.qiskit.artifacts.circuit_io import read_circuit
-from chemrefine.engines.qiskit.components.sampling import SampleBatch, SamplingSession
+from chemrefine.engines.qiskit.components.sampling import (
+    SampleBatch,
+    SamplingSession,
+    check_sampler_budget,
+)
 from chemrefine.engines.qiskit.experiment_outputs import EXPERIMENTS as EXPERIMENTS
 from chemrefine.engines.qiskit.experiment_outputs import (
     ExperimentResult,
@@ -50,6 +56,62 @@ class MeasurementGroup:
     z_masks: tuple[int, ...]
     signs: tuple[int, ...]
     tableau: NDArray[np.uint8]
+
+
+def measurement_group_count(observable: Mapping[str, float], options: MeasurementOptions) -> int:
+    """Estimate the worker's group count for a validated Pauli map without importing Qiskit.
+
+    Color the incompatibility graph in decreasing degree order, breaking ties in
+    input order. Each column contributes conflicts between distinct nonidentity
+    axes. QWC forbids any conflict, while full commutation allows even parity.
+    The worker checks its actual SDK grouping before opening a provider.
+    """
+    terms = [label for label, value in observable.items() if value]
+    if len(terms) > options.max_terms:
+        raise ConfigError("observable exceeds measurement max_terms")
+    labels = [label for label in terms if set(label) != {"I"}]
+    if options.grouping == "none" or not labels:
+        return len(labels)
+    if 24 * len(labels) ** 2 > options.max_memory_mb * 1024**2:
+        raise ConfigError("measurement storage estimate exceeds max_memory_mb")
+
+    # Bit sets avoid a (terms x terms x qubits) temporary array during preview.
+    conflicts = [0] * len(labels)
+    for column in zip(*labels, strict=True):
+        masks = dict.fromkeys("IXYZ", 0)
+        for index, axis in enumerate(column):
+            masks[axis] |= 1 << index
+        active = masks["X"] | masks["Y"] | masks["Z"]
+        for index, axis in enumerate(column):
+            if axis == "I":
+                continue
+            different = active ^ masks[axis]
+            if options.grouping == "qwc":
+                conflicts[index] |= different
+            else:
+                conflicts[index] ^= different
+    groups: list[int] = []
+    for term in sorted(range(len(labels)), key=lambda i: -conflicts[i].bit_count()):
+        for index, members in enumerate(groups):
+            if not members & conflicts[term]:
+                groups[index] |= 1 << term
+                break
+        else:
+            groups.append(1 << term)
+    return len(groups)
+
+
+def check_measurement_budget(
+    groups: int, options: MeasurementOptions, sampler: ComponentSelection
+) -> None:
+    """Reserve the full pilot and production budget before the first acquisition."""
+    if not groups:
+        return
+    if options.shots < groups * (options.pilot_shots + 2):
+        raise ConfigError(
+            "measurement shot budget requires pilots plus two production shots per group"
+        )
+    check_sampler_budget(sampler, jobs=2 * groups, shots=options.shots)
 
 
 def _independent(paulis: Any) -> list[str]:
@@ -209,11 +271,8 @@ def measure_observable(
             "pilot_policy": "independent_allocation_only",
             "groups": [],
         }
+    check_measurement_budget(len(groups), options, sampler)
     remaining = options.shots - len(groups) * options.pilot_shots
-    if remaining < 2 * len(groups):
-        raise ConfigError(
-            "measurement shot budget requires pilots plus two production shots per group"
-        )
     pilots, pilot_metadata = [], []
     records = []
     expectation, variance_of_mean = constant, 0.0
@@ -225,6 +284,15 @@ def measure_observable(
         scale = np.sqrt(pilots)
         if not np.any(scale):
             scale = np.ones(len(groups))
+        else:
+            # A pilot can miss rare outcomes. Floor its allocation weight at
+            # the group's half-range bound times 1/sqrt(n), the fluctuation
+            # scale of an outcome with probability of order 1/n. Leave both
+            # the recorded pilot variance and production covariance untouched.
+            floors = np.array([np.sum(np.abs(g.coefficients)) for g in groups]) / np.sqrt(
+                options.pilot_shots
+            )
+            scale = np.maximum(scale, floors)
         fractional = (remaining - 2 * len(groups)) * scale / scale.sum()
         allocation = np.floor(fractional).astype(int) + 2
         for index in np.argsort(-(fractional - np.floor(fractional)), kind="stable")[
@@ -266,7 +334,38 @@ def measure_observable(
     }
 
 
-class MeasurementExperimentOptions(PauliCircuitInput):
+class MolecularPauliInput(PauliCircuitInput):
+    """A Pauli observable that can also be supplied by a molecular checkpoint."""
+
+    @field_validator(
+        "observable",
+        mode="before",
+        json_schema_input_type=Annotated[dict[str, float], Field(min_length=1)]
+        | Literal["hamiltonian"],
+    )
+    @classmethod
+    def _resolved_observable(cls, value: Any) -> Any:
+        """Only the pipeline can resolve a molecular Hamiltonian from a linked source."""
+        if value == "hamiltonian":
+            raise ValueError("observable: hamiltonian requires options.source in a linked step")
+        return value
+
+    def preparation(self, source: dict[str, Any] | None) -> Any:
+        """Read the selected preparation and verify any linked Hamiltonian and offsets."""
+        circuit = read_circuit(Path(self.circuit_path), max_bytes=self.max_circuit_bytes)
+        if source is not None:
+            preparation = (circuit.metadata or {}).get("chemrefine_preparation")
+            if (
+                not isinstance(preparation, dict)
+                or preparation.get("root") != source["root"]
+                or preparation.get("active_hamiltonian") != self.observable
+                or preparation.get("energy_offsets") != source["energy_offsets"]
+            ):
+                raise ConfigError("molecular preparation no longer matches the linked Hamiltonian")
+        return circuit
+
+
+class MeasurementExperimentOptions(MolecularPauliInput):
     """A QPY state-preparation circuit, Hermitian Pauli observable and shot controls."""
 
     measurement: MeasurementOptions = Field(default_factory=MeasurementOptions)
@@ -284,6 +383,7 @@ class MeasurementExperimentOptions(PauliCircuitInput):
 @register_experiment(
     "pauli_measurement",
     MeasurementExperimentOptions,
+    operation="properties",
     kind="pauli_measurement",
     validator=validate_measurement,
     requires=frozenset({"sampler"}),
@@ -295,7 +395,8 @@ def measurement_experiment(
     """Measure using the configured sampler, returning counts separately from estimates."""
     from qiskit.quantum_info import SparsePauliOp
 
-    circuit = read_circuit(Path(options.circuit_path), max_bytes=options.max_circuit_bytes)
+    source = context.get("molecular_source")
+    circuit = options.preparation(source)
     observable = SparsePauliOp.from_list(list(options.observable.items()))
     result = measure_observable(
         circuit,
@@ -329,4 +430,15 @@ def measurement_experiment(
         units="observable_coefficient_units",
         clifford_tableau_convention=TABLEAU_CONVENTION,
     )
+    if source is not None:
+        # The identity Pauli coefficient is already in the measured active expectation.
+        # Only the separately stored nuclear and inactive terms remain to be restored.
+        offsets = source["energy_offsets"]
+        active = result["expectation"]
+        result.update(
+            units="hartree",
+            active_energy_hartree=active,
+            energy_offsets=offsets,
+            total_energy_hartree=math.fsum([active, *offsets.values()]),
+        )
     return ExperimentResult(kind="pauli_measurement", arrays=arrays, metadata=result)

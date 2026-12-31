@@ -229,7 +229,15 @@ def test_validate_returns_the_structured_report(client: Any, tmp_path: Path):
     assert report["issues"][0]["kind"] == "engine"
 
 
-@pytest.mark.parametrize("example", ["qiskit_sp/input.yaml", "qiskit_experiment/measurement.yaml"])
+@pytest.mark.parametrize(
+    "example",
+    [
+        "qiskit_sp/input.yaml",
+        "qiskit_experiment/measurement.yaml",
+        "qiskit_linked/input.yaml",
+        "qiskit_hardware/mitigated.yaml",
+    ],
+)
 def test_quantum_examples_round_trip_and_validate_through_gui(client: Any, example: str):
     """The GUI accepts the same real molecular and artifact configs as the CLI."""
     path = Path(__file__).resolve().parents[1] / "examples/tutorials" / example

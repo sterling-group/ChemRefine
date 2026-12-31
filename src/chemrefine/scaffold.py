@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Literal, cast
 
 from chemrefine.config import Config
-from chemrefine.engines.api import JobExecutable, TemplateDriven, get_engine
+from chemrefine.engines.api import JobExecutable, TemplateDriven, get_engine, get_step_engine
 from chemrefine.errors import ConfigError
 from chemrefine.ids import step_template_path
 from chemrefine.io import file_there, user_write, write_user_file
@@ -84,7 +84,7 @@ def plan_templates(config: Config) -> tuple[TemplatePlan, ...]:
     plans: list[TemplatePlan] = []
     headers: dict[str, None] = {}
     for step in config.steps:
-        engine = get_engine(step.engine)
+        engine = get_step_engine(step)
         if isinstance(engine, TemplateDriven):
             path = step_template_path(
                 config.template_dir,

@@ -1,4 +1,4 @@
-"""Select the worker environment and track scientific inputs for both Qiskit engines."""
+"""Select the worker environment and track scientific inputs for Qiskit operations."""
 
 from __future__ import annotations
 
@@ -34,6 +34,21 @@ class BackendProfileRegistry:
         if requirement.extra in self._profiles:
             raise ValueError(f"quantum backend profile {requirement.extra!r} is already registered")
         self._profiles[requirement.extra] = BackendProfile(requirement, includes)
+
+    def probes(self) -> dict[str, tuple[str, ...]]:
+        """Check each included component when verifying a combined desktop environment."""
+        return {
+            name: tuple(
+                sorted(
+                    {
+                        self._profiles[p].requirement.import_name
+                        for p in self.provided_extras(name)
+                        if p in self._profiles
+                    }
+                )
+            )
+            for name in self.names()
+        }
 
     def names(self) -> frozenset[str]:
         """Return the installable profile extras, including combined environments."""
@@ -128,7 +143,7 @@ def input_payloads(path: Path, file_format: str | None) -> dict[str, Path]:
 
 
 class QiskitInputs(ABC):
-    """Apply ChemRefine's file capabilities to either engine's selected input model."""
+    """Apply ChemRefine's file capabilities to the selected Qiskit input model."""
 
     @abstractmethod
     def input_references(self, options: Mapping[str, Any]) -> tuple[TypedInputReference, ...]:
@@ -154,7 +169,7 @@ class QiskitInputs(ABC):
 
 
 class QiskitBackend:
-    """Mixin declaring the managed environment required by Qiskit engines."""
+    """Expose all installable providers and resolve molecular worker requirements."""
 
     def backend_requirement(self, options: Mapping[str, Any] | None) -> BackendRequirement:
         """Select one worker environment containing every consumed optional component."""
@@ -178,14 +193,20 @@ class QiskitBackend:
         ]
         return BACKEND_PROFILES.resolve(requirements)
 
+    @staticmethod
+    def backend_probes() -> dict[str, tuple[str, ...]]:
+        """Provide the desktop with provider-owned import checks."""
+        return BACKEND_PROFILES.probes()
+
     def backend_extras(self) -> frozenset[str]:
         """Return core Qiskit plus provider extras declared by all component registries."""
+        from chemrefine.engines.qiskit.experiment import EXPERIMENTS
         from chemrefine.engines.qiskit.registry import REGISTRIES
 
         extras = set(BACKEND_PROFILES.names())
         extras.update(
             requirement.extra
-            for registry in REGISTRIES.values()
+            for registry in (*REGISTRIES.values(), EXPERIMENTS)
             for name in registry.names()
             if (requirement := registry.spec(name).backend_requirement) is not None
         )

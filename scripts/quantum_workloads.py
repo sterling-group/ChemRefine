@@ -8,6 +8,7 @@ import os
 import runpy
 import shutil
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -64,7 +65,7 @@ def _check_backend(case: dict, device: str) -> None:
             raise Unsupported("noisy trajectory benchmarks are bounded to 12 qubits")
 
 
-def primitive(case: dict, device: str):
+def primitive(case: dict, device: str, resources: ExitStack):
     """Benchmark ChemRefine's actual estimator and sampler resource adapters."""
     _check_backend(case, device)
 
@@ -87,14 +88,14 @@ def primitive(case: dict, device: str):
             circuit.cx(qubit, qubit + 1)
     observable = SparsePauliOp("I" * (n - 1) + "Z")
     exact = float(Statevector(circuit).expectation_value(observable).real)
-    temporary = None
     if case["provider"].startswith("aer"):
         options = _aer_options(case)
     elif case["provider"] == "ibm_runtime":
         journal_dir = os.environ.get("CHEMREFINE_BENCHMARK_JOURNAL_DIR")
         if journal_dir is None:
-            temporary = tempfile.TemporaryDirectory(prefix="chemrefine-runtime-bench-")
-            journal_dir = temporary.name
+            journal_dir = resources.enter_context(
+                tempfile.TemporaryDirectory(prefix="chemrefine-runtime-bench-")
+            )
         options = {
             "journal_dir": journal_dir,
             "fake_backend": case["fake_backend"],
@@ -131,7 +132,6 @@ def primitive(case: dict, device: str):
 
     def run():
         """Complete the provider job and check a physical expectation against its reference."""
-        _ = temporary
         if case["family"] == "estimator":
             resource = ESTIMATORS.build(selection, device=device, cores=case["cores"])
             with resource:
@@ -295,21 +295,60 @@ def molecular(case: dict, device: str):
     return run, setup
 
 
-def tutorial(case: dict, device: str):
+def _tutorial_options(step: dict, device: str) -> tuple[dict, list[str]]:
+    """Prepare one standalone report, retaining only local or simulated providers."""
+    from chemrefine.engines.qiskit.experiment import EXPERIMENTS, ReportOptions, validate_experiment
+    from chemrefine.errors import ConfigError
+
+    try:
+        report = ReportOptions.from_raw({**step["options"], "device": device, "cores": 1})
+        parsed = report.worker_options()
+        method = parsed.experiment
+        spec = EXPERIMENTS.spec(method.name)
+        if step["engine"] != "qiskit" or step["operation"] != spec.operation:
+            raise Unsupported(
+                f"{method.name} requires engine qiskit and operation {spec.operation}"
+            )
+        component = EXPERIMENTS.options_for(method)
+        runtime = []
+        for category in spec.requires & {"estimator", "sampler"}:
+            selected = getattr(component, category)
+            if selected.name == "ibm_runtime":
+                # A benchmark never opens an account, retrieves a job, or reuses a journal.
+                if not selected.options.get("fake_backend") or selected.options.keys() & {
+                    "backend_name",
+                    "account_name",
+                    "channel",
+                    "instance",
+                    "mode_id",
+                    "retrieve_job_ids",
+                    "journal_dir",
+                    "journal_history_dirs",
+                }:
+                    raise Unsupported("Runtime tutorials require an isolated fake backend")
+                runtime.append(category)
+                continue
+            controls = selected.options if selected.name == "aer" else {}
+            method.options[category] = {
+                "name": "aer_statevector" if category == "estimator" else "aer",
+                "options": {**controls, "seed_simulator": 19, "seed_transpiler": 19},
+            }
+        validate_experiment(parsed)
+    except ConfigError as exc:
+        raise Unsupported(str(exc)) from exc
+    return parsed.model_dump(mode="json"), runtime
+
+
+def tutorial(case: dict, device: str, resources: ExitStack):
     """Time public artifact workflows, preserving all generated input/output bundles."""
     import yaml
 
     from chemrefine.engines.qiskit.artifacts.bundles import read_bundle
-    from chemrefine.engines.qiskit.experiment import (
-        EXPERIMENTS,
-        QiskitExperimentOptions,
-        run_experiment,
-        validate_experiment,
-    )
-    from chemrefine.errors import ConfigError
+    from chemrefine.engines.qiskit.experiment import run_experiment
 
-    temporary = tempfile.TemporaryDirectory(prefix="chemrefine-tutorial-bench-")
-    root = Path(temporary.name)
+    root = Path(
+        resources.enter_context(tempfile.TemporaryDirectory(prefix="chemrefine-tutorial-bench-"))
+    )
     shutil.copytree(
         ROOT / "examples/tutorials",
         root / "examples/tutorials",
@@ -324,60 +363,32 @@ def tutorial(case: dict, device: str):
         except ImportError as exc:
             raise Unsupported(str(exc)) from exc
     raw = yaml.safe_load(path.read_text())
-    configured = []
-    for step in raw["steps"]:
-        options = copy.deepcopy(step["options"])
-        options["device"] = device
-        options["cores"] = 1
-        experiment = options["experiment"]
-        spec = EXPERIMENTS.spec(experiment["name"])
-        nested = experiment["options"]
-        for category in spec.requires & {"estimator", "sampler"}:
-            selected = nested.get(category, "statevector")
-            name = selected if isinstance(selected, str) else selected["name"]
-            controls = {} if isinstance(selected, str) else selected.get("options", {})
-            if category == "estimator":
-                nested[category] = {
-                    "name": "aer_statevector",
-                    "options": {"seed_simulator": 19, "seed_transpiler": 19},
-                }
-            elif name != "aer":
-                nested[category] = {
-                    "name": "aer",
-                    "options": {"seed_simulator": 19, "seed_transpiler": 19},
-                }
-            else:
-                nested[category] = {
-                    "name": "aer",
-                    "options": {**controls, "seed_simulator": 19, "seed_transpiler": 19},
-                }
-        try:
-            parsed = QiskitExperimentOptions.from_raw(options)
-            validate_experiment(parsed)
-        except ConfigError as exc:
-            raise Unsupported(str(exc)) from exc
-        configured.append((step["step"], options))
+    configured = [(step["step"], *_tutorial_options(step, device)) for step in raw["steps"]]
     setup = {
         "input_bytes": sum(p.stat().st_size for p in directory.iterdir() if p.is_file()),
-        "resolved_options": [options for _, options in configured],
+        "resolved_options": [options for _, options, _ in configured],
         "steps": len(configured),
     }
 
     def run():
         """Execute steps through the native bundle contract and validate retained arrays."""
-        # Retain ownership until this closure is released by the worker.
-        _ = temporary
         previous = Path.cwd()
         sizes = {}
         output_bytes = 0
         try:
             os.chdir(directory)
-            for number, options in configured:
+            for number, options, runtime in configured:
                 output = (
                     directory / raw["output_dir"] / f"step{number}" / "experiment/artifact.json"
                 )
                 output.parent.mkdir(parents=True, exist_ok=True)
                 try:
+                    if runtime:
+                        # Each repeat must execute a fresh fake job, including after a warmup.
+                        options = copy.deepcopy(options)
+                        for category in runtime:
+                            controls = options["experiment"]["options"][category]["options"]
+                            controls["journal_dir"] = tempfile.mkdtemp(dir=root)
                     run_experiment(options, output)
                 except ImportError as exc:
                     raise Unsupported(str(exc)) from exc
@@ -398,12 +409,12 @@ def tutorial(case: dict, device: str):
     return run, setup
 
 
-def prepare(case: dict, device: str):
+def prepare(case: dict, device: str, resources: ExitStack):
     """Dispatch only known workload families with no implicit remote execution."""
     if case["family"] in {"estimator", "sampler"}:
-        return primitive(case, device)
+        return primitive(case, device, resources)
     if case["family"] == "molecular":
         return molecular(case, device)
     if case["family"] == "tutorial":
-        return tutorial(case, device)
+        return tutorial(case, device, resources)
     raise ValueError(f"unknown benchmark family {case['family']!r}")

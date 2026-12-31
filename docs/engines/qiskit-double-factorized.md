@@ -30,8 +30,15 @@ Copy the whole bundle when relocating an input.
 
 ## YAML trajectory
 
+Use `operation: dynamics` and the following standalone `options` fragment.
+For [linked evolution](qiskit-experiment.md#link-a-report-to-a-structure),
+use `source` alongside `algorithm` and omit `integral_bundle_path`. The
+producer exports real shared active-space integrals and occupations.
+The reference is the declared occupation determinant, even if the source
+solver optimized a variational state.
+
 ```yaml
-experiment:
+algorithm:
   name: double_factorized_evolution
   options:
     integral_bundle_path: double_factorized_integrals.json
@@ -97,7 +104,7 @@ in `energy_shift_hartree`; that option represents an additional scalar shift.
 
 ## Controls and knob verdicts
 
-The experiment requires `integral_bundle_path`. `max_input_bytes` defaults to
+The worker reads `integral_bundle_path`. `max_input_bytes` defaults to
 268435456. `times` defaults to `[0, 1]` and accepts 1–512 finite values. The nested
 `evolution` controls are strict and frozen:
 

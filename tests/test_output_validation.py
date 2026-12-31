@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import json
 from unittest.mock import patch
 
 import pytest
@@ -170,16 +171,50 @@ def test_cached_payload_read_errors_do_not_resubmit(tmp_path, filesystem_refusal
     assert engine.submitted == ["0", "1"]
 
 
-def test_cached_known_failures_do_not_promise_missing_products(tmp_path):
+@pytest.mark.parametrize("omit_failed", [False, True])
+def test_cached_known_failures_do_not_promise_missing_products(tmp_path, omit_failed):
     """CACHE_ONLY preserves the existing failed-row policy instead of failing on that row."""
     config = _config(tmp_path)
     engine = _BundleEngine(broken=("0",))
     run_step(config, config.steps[0], _seeds(), engine=engine)
+    if omit_failed:
+        manifest_path = cache.manifest_path(config.step_dir(config.steps[0]))
+        manifest = json.loads(manifest_path.read_text())
+        manifest["files"] = [row for row in manifest["files"] if row["id"] != "0"]
+        manifest_path.write_text(json.dumps(manifest))
     engine.validated.clear()
     outcome = run_step(config, config.steps[0], _seeds(), engine=engine, mode=StepMode.CACHE_ONLY)
     assert outcome.cache_hit
     assert engine.validated == ["1"]
     assert engine.submitted == ["0", "1"]
+
+
+@pytest.mark.parametrize("mode", [StepMode.CACHE_ONLY, StepMode.RESUME])
+def test_missing_manifest_row_cannot_hide_a_corrupt_required_payload(tmp_path, mode):
+    """Every successful input must be validated even if a manifest silently loses its row."""
+    config = _config(tmp_path)
+    engine = _BundleEngine()
+    run_step(config, config.steps[0], _seeds(), engine=engine)
+    omitted = _inputs(config).files[0]
+    omitted[1].with_suffix(".bin").write_bytes(b"corrupt")
+    directory = config.step_dir(config.steps[0])
+    manifest_path = cache.manifest_path(directory)
+    manifest = json.loads(manifest_path.read_text())
+    manifest["files"] = [row for row in manifest["files"] if row["id"] != omitted[2]]
+    manifest_path.write_text(json.dumps(manifest))
+    original_cache = (directory / "_cache" / "step.json").read_bytes()
+
+    if mode is StepMode.CACHE_ONLY:
+        with pytest.raises(NoUsableCacheError, match=r"missing required native products.*0"):
+            run_step(config, config.steps[0], _seeds(), engine=engine, mode=mode)
+        assert engine.submitted == ["0", "1"]
+        assert original_cache == (directory / "_cache" / "step.json").read_bytes()
+    else:
+        outcome = run_step(config, config.steps[0], _seeds(), engine=engine, mode=mode)
+        assert not outcome.cache_hit
+        assert engine.submitted == ["0", "1", "0"]
+        assert omitted[1].with_suffix(".bin").read_bytes() == b"valid"
+        assert run_step(config, config.steps[0], _seeds(), engine=engine).cache_hit
 
 
 def test_rebuild_classifies_invalid_per_structure_payloads_without_submission(tmp_path):
@@ -188,7 +223,7 @@ def test_rebuild_classifies_invalid_per_structure_payloads_without_submission(tm
     engine = _BundleEngine()
     run_step(config, config.steps[0], _seeds(), engine=engine)
     _inputs(config).files[0][1].with_suffix(".bin").unlink()
-    with patch("chemrefine.step.get_engine", return_value=engine):
+    with patch("chemrefine.step.get_step_engine", return_value=engine):
         rebuilt = rebuild_cache_step(config, config.steps[0], _seeds())
     assert [s.id for s in rebuilt.state.structures] == ["1"]
     assert engine.submitted == ["0", "1"]
@@ -229,7 +264,7 @@ def test_rebuild_refuses_corrupt_artifact_and_accepts_repaired_local_product(tmp
     payload = _inputs(config).files[0][1].with_suffix(".bin")
     payload.write_bytes(b"corrupt")
     cache.invalidate(config.step_dir(config.steps[0]))
-    with patch("chemrefine.step.get_engine", return_value=engine):
+    with patch("chemrefine.step.get_step_engine", return_value=engine):
         with pytest.raises(OutputParseError, match="payload mismatch"):
             rebuild_cache_step(config, config.steps[0], _seeds())
         assert cache.load(config.step_dir(config.steps[0])) is None

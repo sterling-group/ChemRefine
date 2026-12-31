@@ -7,11 +7,12 @@ max_cores: 2
 dispatch: local
 steps:
   - step: 1
-    engine: qiskit-experiment
+    engine: qiskit
+    operation: dynamics
     options:
       cores: 2
       max_output_bytes: 268435456
-      experiment:
+      algorithm:
         name: double_factorized_evolution
         options:
           integral_bundle_path: double_factorized_integrals.json

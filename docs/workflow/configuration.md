@@ -44,7 +44,7 @@ steps:
     absolute paths are used as-is.
 
     Declared quantum file inputs follow the same rule, including
-    `options.problem.path` and nested experiment `circuit_path` or integral-bundle
+    `options.integral_source.bundle_path` and nested experiment `circuit_path` or integral-bundle
     references. They resolve when the config loads, but are required only when their
     consuming step prepares, so an upstream step can produce them first. Bundle payload
     names resolve against their descriptor's directory. See
@@ -94,7 +94,7 @@ steps:
 | `name` | str | `None` | Optional filesystem-safe label (letters/digits/`_`/`-`, not all-digits). Directory becomes `stepN_name/`; usable as a CLI target. |
 | `engine` | str | — | **Required.** Any name in the [engine table](../engines/index.md), read in any case: `ORCA`, `Orca` and `orca` are one engine, stored as `orca`. |
 | `operation` | str | `None` | Engine-defined — the [engine table](../engines/index.md) lists each engine's vocabulary, and an engine with none treats this as a free label. Read in any case, with `+` for `_`: `OPT+SP`, `Opt_SP` and `opt_sp` are one operation, stored as `opt_sp`. An engine that declares a vocabulary refuses any other value before the run starts and names the ones it reads. (`mlff_train`, or `mlip_train` on another engine, is the v1 way to ask for the trainer; it is translated to `engine: mlip-train`, with a deprecation warning.) **Optional** — when omitted, an engine that can read the run type from its template infers it (what each engine reads is in its section of the [engines page](../engines/index.md)), defaulting to a single point when the template names no run type. An explicit value always wins — give it when inspection can't decide; one that reads the outputs unlike what the template runs draws a warning when the run starts and from `chemrefine validate`. |
-| `template` | str |  `stepN.<suffix>` | Engine input template basename (relative to `template_dir` if not absolute); each engine's suffix is in the [engine table](../engines/index.md). Engines without a template, such as `qiskit-experiment`, generate their worker instead. |
+| `template` | str |  `stepN.<suffix>` | Engine input template basename (relative to `template_dir` if not absolute); each engine's suffix is in the [engine table](../engines/index.md). Qiskit report operations generate their worker and need no step template. |
 | `slurm_template` | str | global | Per-step SLURM header override. |
 | `charge` / `multiplicity` | int / int ≥ 1 | global | Per-step overrides of the global values, held to the same bounds. |
 | `options` | map | `{}` | Engine-specific knobs from the [engine guides](../engines/index.md). Molecular Qiskit choices and experiment selections are nested named components; their options are validated against their own schemas. |
@@ -102,10 +102,10 @@ steps:
 | `nms` | bool | `False` | Opt-in normal-mode sampling (honoured only for an NMS-capable engine — the `NMS` column of the [engine table](../engines/index.md) says which). Requires a frequency calc: an NMS step whose template computes no frequencies is refused when the run starts, and reported by `chemrefine validate` on the step's `nms` field — and an explicit `operation` does not bypass the check, since `operation` never changes the generated input (it only picks the parser). The `target` (`minimum`/`ts`) is inferred from the template — a run that optimises a transition state (`OptTS`, `ScanTS`, `NEB-TS`) → `ts`, else `minimum` — unless `options.target` is set. |
 | `on_failure` | `stop`/`skip`/`best` | `stop` | What to do when some structures fail (after the convergence auto-retry below): `stop` (default) caches the successes then halts so failures are never silently dropped; `skip` drops them and continues; `best` keeps all, backfilling a failed structure with the best geometry obtained for it or, failing that, the input it was submitted with — as a geometry alone, carrying no energy from the step that produced it, so it is never ranked or reported on a number this step did not compute (a step-1 seed arrives the same way). A structure that *did not converge* is first retried once from its best geometry — the failed attempt is archived under `stepN/<id>/attemptK/` — before this policy applies. An `mlip-train` step refuses `skip`/`best` outright: a training step has no per-structure failures for either to act on. |
 
-Single-artifact engines (`mlip-train`, `qiskit-experiment`) require `on_failure: stop`;
-they have no per-structure failures for `skip` or `best` to act on. A quantum experiment
-passes the incoming structures through unchanged and records its numerical product in
-an artifact, rather than replacing their molecular energies.
+`mlip-train` and Qiskit report operations require `on_failure: stop`. A Qiskit
+report passes incoming structures through unchanged and records its numerical
+product in a separate artifact. Set `options.source` to
+[link reports to surviving structures](../engines/qiskit-experiment.md#link-a-report-to-a-structure).
 
 ## Sample (survivor filter)
 

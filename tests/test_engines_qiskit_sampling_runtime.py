@@ -28,6 +28,15 @@ pytestmark = pytest.mark.filterwarnings(
 )
 
 
+@pytest.fixture(autouse=True)
+def enable_mock_transport():
+    """Authorize only the in-memory sampler used by the offline adapter."""
+    from chemrefine.hardware_access import allow_hardware
+
+    with allow_hardware("offline"):
+        yield
+
+
 def _acquire(kind, selection):
     """Run real multi-request acquisition through the selected adapter."""
     preparation = QuantumCircuit(2)
@@ -161,3 +170,34 @@ def test_real_runtime_fake_sampler_uses_reproducible_independent_request_seeds(
     assert len({tuple(sorted(batch.counts.items())) for batch in batches[0]}) > 1
     records = read_journal(tmp_path / "0")
     assert len(records) == 3 and len({record.request_digest for record in records}) == 3
+
+
+def test_runtime_exact_measurement_budget_completes_with_local_fake_provider(tmp_path):
+    """The preflight limit includes pilots and production, exactly once per group."""
+    pytest.importorskip("qiskit_ibm_runtime")
+
+    circuit = QuantumCircuit(2)
+    circuit.h(0)
+    circuit.cx(0, 1)
+    sampler = ComponentSelection(
+        name="ibm_runtime",
+        options={
+            "fake_backend": "FakeManilaV2",
+            "seed_simulator": 7,
+            "seed_transpiler": 7,
+            "journal_dir": str(tmp_path),
+            "max_jobs": 4,
+            "max_nominal_shots": 256,
+        },
+    )
+    report = measure_observable(
+        circuit,
+        SparsePauliOp.from_list([("XX", 1.0), ("ZZ", 1.0)]),
+        sampler=sampler,
+        options=MeasurementOptions(grouping="qwc", shots=256, pilot_shots=16),
+    )
+    assert len(report["groups"]) == 2
+    assert np.isfinite(report["expectation"]) and np.isfinite(report["standard_error"])
+    records = read_journal(tmp_path)
+    assert len(records) == 4 and all(record.state == "completed" for record in records)
+    assert sum(record.summary.nominal_shots for record in records) == report["shots"] == 256

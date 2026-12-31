@@ -1,27 +1,24 @@
-# Qiskit Engines
+# Qiskit engine
 
-The `qiskit` molecular engine, the `qiskit-experiment` artifact engine, and their
-reusable Python interfaces. The orchestration package discovers both engines
-without importing optional quantum SDKs; workers import the selected providers
-when constructing components.
+One registered engine handles [molecular calculations](../engines/qiskit-sp.md)
+and [reports](../engines/qiskit-experiment.md). The orchestrator can enumerate
+methods and validate configurations without importing optional SDKs.
+See the [operation reference](../engines/qiskit.md) for YAML and
+[support status](../engines/qiskit-status.md) for numerical limitations.
 
-For runnable configurations, see [Qiskit molecular calculations](../engines/qiskit.md)
-and [Quantum experiments](../engines/qiskit-experiment.md). The
-[support status](../engines/qiskit-status.md) distinguishes supported calculations,
-experimental research tools, known bugs, and deferred work. An API appearing here
-does not establish hardware validation or chemical accuracy.
+## Pipeline engine
 
-## Pipeline engines
+Use `get_engine("qiskit")` from `chemrefine.engines.api` for discovery and
+`get_step_engine(step)` with a `StepConfig` for the selected operation's
+execution contract. The pipeline plans linked exports across the complete
+configuration. Run it through `chemrefine.pipeline.run` for scheduling,
+filtering, cache validation and recovery.
 
-The molecular engine renders one Python job per structure. The experiment engine
-schedules one artifact-producing job and returns the incoming structures unchanged;
-its manifest lives under `<output_dir>/stepN[_name]/experiment/artifact.json`.
-Both use the common local/SLURM scheduler and validate required local output
-payloads during recovery.
+- `sp` renders one Python job per structure.
+- Reports generate a worker. Standalone reports run once per step and
+  linked reports run once per surviving structure.
 
 ::: chemrefine.engines.qiskit.engine.QiskitEngine
-
-::: chemrefine.engines.qiskit.experiment.QiskitExperimentEngine
 
 ## Preparing molecular problems
 
@@ -79,6 +76,14 @@ come from the registries; inspect the current catalog with `chemrefine schema`.
     options:
       members: [ComponentSelection, ActiveSpaceOptions, IntegralSourceOptions, CircuitExportOptions, QiskitOptions]
 
+For other operations, `ReportOptions` models the public YAML with
+`algorithm` and optional `source`. The local Python worker accepts the
+resolved inputs described [below](#quantum-experiment-execution).
+
+::: chemrefine.engines.qiskit.experiment
+    options:
+      members: [ReportOptions, Source]
+
 ## Where to find an implementation
 
 | Change | Source inside `chemrefine.engines.qiskit` |
@@ -97,7 +102,7 @@ The eight molecular registries share `ComponentRegistry`. Builders import
 optional SDKs lazily; registrations must run in both the orchestrator and worker.
 Names, capabilities, transitive resource requirements, provider environments,
 execution mode, and research domains are declared together. See
-[Extending the registries](../engines/qiskit.md#extending-the-registries) for an
+[Extending the registries](../developer/qiskit-components.md#extending-the-registries) for an
 extension recipe.
 
 | Registry | Builder product |
@@ -201,7 +206,9 @@ repeat the first stream when the component seed is fixed. Providers without loca
 seed controls manage their own randomness. The session is synchronous and must
 not be shared across concurrent threads.
 
-See [IBM Runtime execution](../engines/qiskit-runtime.md) and
+Real submissions require an explicit backend grant. See
+[hardware authorization](../engines/qiskit-hardware.md#authorize-a-specific-qpu),
+[IBM Runtime execution](../engines/qiskit-runtime.md) and
 [Quantum provider recovery](../engines/qiskit-recovery.md) before submitting or
 retrieving a remote job.
 
@@ -223,6 +230,19 @@ retrieving a remote job.
     options:
       members: [RequestSummary, JournalRecord, read_journal, RequestJournal]
 
+## Inspecting a workflow
+
+Use `estimate_work` to review planned jobs, circuits and shots. Once the
+[H₂ benchmark](../engines/qiskit-hardware.md) has run, `benchmark_report`
+reads the saved results. Neither function submits work. For device discovery,
+choose a local fake backend or explicitly request an IBM account lookup.
+
+::: chemrefine.engines.qiskit.estimates.estimate_work
+
+::: chemrefine.engines.qiskit.benchmark.benchmark_report
+
+::: chemrefine.engines.qiskit.hardware.list_devices
+
 ## Quantum experiment execution
 
 `EXPERIMENTS` is the experiment component registry. `run_experiment` validates
@@ -230,8 +250,35 @@ the selected workflow, executes its builder, and publishes an artifact bundle.
 An experiment extension also registers an output contract so local parsing and
 recovery validate its scientific product without executing SDK code.
 
-See [Quantum experiments](../engines/qiskit-experiment.md) for available names,
-configuration, output kinds, and examples.
+The standalone Python API keeps the `experiment` key of
+`QiskitExperimentOptions`. The pipeline translates `options.algorithm`
+to that key after resolving each linked input. To run a local calculation
+without the former `QiskitExperimentEngine` class, supply all inputs directly.
+
+```python
+from pathlib import Path
+
+from chemrefine.engines.qiskit.artifacts.bundles import read_bundle
+from chemrefine.engines.qiskit.experiment import run_experiment
+
+path = Path("pauli-report.json")
+run_experiment(
+    {
+        "experiment": {
+            "name": "pauli_resources",
+            "options": {
+                "hamiltonian": {"ZI": 0.8, "IZ": -0.4, "XX": 0.2},
+                "budget": {"energy_error_hartree": 0.001},
+            },
+        }
+    },
+    path,
+)
+print(read_bundle(path).metadata["normalization_hartree"])  # 1.4
+```
+
+See [report inputs and outputs](../engines/qiskit-experiment.md) for
+method names, configuration and examples.
 
 ::: chemrefine.engines.qiskit.experiment
     options:
@@ -239,11 +286,11 @@ configuration, output kinds, and examples.
 
 ::: chemrefine.engines.qiskit.experiment_outputs
     options:
-      members: [register_experiment_output, require_experiment_output, validate_experiment_output]
+      members: [register_experiment, register_experiment_output, require_experiment_output, validate_experiment_output]
 
 ### Experiment option models
 
-Each selection validates `experiment.options` through its registered model.
+Each selection validates `experiment.options` (YAML `algorithm.options`) through its registered model.
 These adapters declare file inputs and connect the reusable scientific options
 below to scheduled experiment execution. Pauli and surface-code resource
 experiments use `PauliResourceOptions` and `SurfaceCodeOptions` directly.
@@ -251,6 +298,10 @@ experiments use `PauliResourceOptions` and `SurfaceCodeOptions` directly.
 ::: chemrefine.engines.qiskit.experiment_outputs.PauliCircuitInput
 
 ::: chemrefine.engines.qiskit.experiments.measurement.MeasurementExperimentOptions
+
+::: chemrefine.engines.qiskit.experiments.estimation.EstimationExperimentOptions
+
+::: chemrefine.engines.qiskit.experiments.estimation.ZVerification
 
 ::: chemrefine.engines.qiskit.experiments.dynamics.VariationalExperimentOptions
 

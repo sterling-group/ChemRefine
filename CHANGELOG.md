@@ -31,6 +31,37 @@ for those and the full map.
 
 ### Added
 
+- **One Qiskit engine.** Select `sp`, `properties`, `dynamics`, `circuit_analysis`
+  or `resources` with `operation` and the method with `options.algorithm`.
+  Link reports to each surviving structure with `options.source: previous` or
+  an earlier named step. Independent reports run once. If you tried the
+  development-only `qiskit-experiment` engine, follow the
+  [migration guide](https://sterling-group.github.io/ChemRefine/engines/qiskit/#migrate-a-development-configuration)
+  before resuming, especially for remote jobs.
+- **Qiskit measurement and hardware planning.** Compare H₂ energies with
+  `chemrefine qiskit report`, count planned circuits, jobs and shots with
+  `qiskit estimate`, and inspect a device snapshot with `qiskit devices`.
+  A linked measurement can select `observable: hamiltonian` to restore the
+  source's energy offsets. The [benchmark guide](https://sterling-group.github.io/ChemRefine/engines/qiskit-hardware/)
+  covers offline simulation, explicit IBM usage queries and the new
+  `--allow-hardware BACKEND` requirement for real submissions.
+- **Qiskit account and reference checks.** Use `chemrefine qiskit instances`
+  and `connect` to select an IBM instance and store its key in the OS credential
+  manager. Use `journal` to read saved provider requests offline and `qualify`
+  to check three exact H₂ mappings against a fixed FCI energy.
+- **Qiskit error mitigation.** The `pauli_estimation` properties calculation
+  reuses a saved preparation with independently selectable TREX, gate-folding
+  ZNE and Z symmetry verification. The H₂ examples show how to compare
+  energies before and after verification and account for calibration shots.
+- **Qiskit Runtime compatibility.** Variational dynamics passes the current
+  execution grant into SDK estimator callbacks and preserves per-job precision
+  metadata. Single-qubit spectrum and adaptive calculations reuse Pauli
+  expectations within a bound state. Complex response measurements retain
+  small Hermitian components across SDK conversion.
+- **Pauli sampler accuracy.** Adaptive allocation now reserves a share of the
+  existing shot budget for groups whose pilots miss rare outcomes. The
+  production counts still determine the reported covariance and standard error.
+
 - **Qiskit support and checkpoint guides.** A consolidated feature-status table
   distinguishes validated execution, known bugs, experimental domains and
   unverified hardware paths. Reproducibility instructions show how to preserve
@@ -176,7 +207,7 @@ for those and the full map.
   corrupt products cannot masquerade as a successful artifact. Cache-only and
   rebuild operations remain read-only with respect to job submission.
 
-- **Quantum experiment artifacts.** `qiskit-experiment` runs registry-selected
+- **Quantum experiment artifacts.** The Qiskit engine runs registry-selected
   workflows through the shared scheduler and preserves molecular structures. Lattice
   trajectories write versioned JSON/NPZ bundles with allocation limits, integrity
   checks, relative paths and scratch copy-back support.
@@ -355,7 +386,7 @@ for those and the full map.
   MLIP backends are **auto-discovered** — a new engine package or backend
   module is dropped in and registers itself, with no central import list to
   edit. Bundled engines: `orca`, `mlip`, `mlip-extopt`, `mlip-train`,
-  `pyscf`, `pyscf-extopt`, `qchem`, `qiskit`, `qiskit-experiment`. A template-driven engine declares the starter
+  `pyscf`, `pyscf-extopt`, `qchem`, `qiskit`. A template-driven engine declares the starter
   `chemrefine scaffold` writes for it, and registration refuses an engine that
   declares part of a capability: a template engine without its starter, a
   preflight hook without its sentence.

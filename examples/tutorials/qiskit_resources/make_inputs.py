@@ -4,9 +4,8 @@ from pathlib import Path
 
 import numpy as np
 
-from chemrefine.engines.qiskit.data import ElectronicStructureData
-from chemrefine.engines.qiskit.factorized_resources import THCFactors, save_thc_factors
-from chemrefine.engines.qiskit.integral_io import save_integrals
+from chemrefine.engines.qiskit.experiments.factorized_resources import THCFactors, save_thc_factors
+from chemrefine.engines.qiskit.integrals import ElectronicStructureData, save_integrals
 
 directory = Path(__file__).resolve().parent / "inputs"
 directory.mkdir(exist_ok=True)

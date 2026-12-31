@@ -280,6 +280,7 @@ qiskit-resources = [
     "chemrefine[qiskit]; python_version >= '3.12'",
 ]
 qiskit-runtime = [
+    "keyring>=25.6,<27",
     "qiskit-ibm-runtime>=0.50,<0.51",
     "qiskit-mitigation>=0.1.1,<0.2",
     "samplomatic>=0.21,<0.22",
@@ -321,6 +322,7 @@ packages = ["src/chemrefine"]
 core-metadata-version = "2.4"
 
 [tool.hatch.build.targets.sdist]
+exclude = ["/examples/tutorials/qiskit*/outputs*/"]
 core-metadata-version = "2.4"  # as the wheel states it, and for its reason
 # `tests` ships so a distro packager can actually run the suite from the sdist —
 # the fixtures are a megabyte or so, most of it trimmed real ORCA output and the

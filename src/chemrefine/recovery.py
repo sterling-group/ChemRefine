@@ -35,6 +35,7 @@ from enum import StrEnum
 
 from chemrefine import cache, pipeline
 from chemrefine.config import Config, StepConfig
+from chemrefine.engines.api import plan_inputs, require_hardware_access
 from chemrefine.errors import ChemRefineError, ConfigError
 from chemrefine.step import RunPlan, StepMode
 
@@ -341,5 +342,9 @@ def execute(
         # manifest; the lease ledgers survive it, so the inner fence re-reads the same
         # evidence and finds it already swept.)
         pipeline.require_no_live_jobs(config)
+        # Check destructive actions before they discard any cache. Other actions
+        # use the pipeline's exact submittable subset, including read-only recovery.
+        if action in (Action.RUN, Action.RERUN):
+            require_hardware_access(plan_inputs(config).steps)
         handler(config, target)
     return 0

@@ -35,13 +35,24 @@ class ComponentSpec:
     status: Literal["standard", "experimental"] = "standard"
     supported_domains: tuple[str, ...] = ()
     check_selection: SelectionCheck | None = None
+    operation: str | None = None
 
 
 class ComponentRegistry:
     """Registry mapping stable YAML names to lazy component builders."""
 
-    def __init__(self, category: str) -> None:
+    def __init__(
+        self,
+        category: str,
+        *,
+        operations: tuple[str, ...] = (),
+        disjoint: ComponentRegistry | None = None,
+    ) -> None:
         self.category = category
+        self._operations = operations
+        self._disjoint = disjoint
+        if disjoint is not None:
+            disjoint._disjoint = self
         self._specs: dict[str, ComponentSpec] = {}
 
     def register(
@@ -56,11 +67,16 @@ class ComponentRegistry:
         status: Literal["standard", "experimental"] = "standard",
         supported_domains: tuple[str, ...] = (),
         check_selection: SelectionCheck | None = None,
+        operation: str | None = None,
     ) -> Callable[[ComponentBuilder], ComponentBuilder]:
         """Decorate a builder and register its complete declaration exactly once."""
         key = name.strip().lower().replace("-", "_")
 
         def decorate(builder: ComponentBuilder) -> ComponentBuilder:
+            if operation is not None and operation not in self._operations:
+                raise ValueError(f"unsupported operation {operation!r} for {self.category} {key!r}")
+            if self._disjoint is not None and key in self._disjoint.names():
+                raise ValueError(f"{key!r} is already registered as a {self._disjoint.category}")
             if key in self._specs:
                 raise ValueError(f"{self.category} component {key!r} is already registered")
             self._specs[key] = ComponentSpec(
@@ -73,6 +89,7 @@ class ComponentRegistry:
                 status=status,
                 supported_domains=supported_domains,
                 check_selection=check_selection,
+                operation=operation,
             )
             return builder
 
@@ -94,9 +111,14 @@ class ComponentRegistry:
         try:
             return spec.options_cls(**selection.options)
         except ValidationError as exc:
+            # A misplaced credential must not be echoed into validation reports.
+            details = "\n".join(
+                f"{'.'.join(map(str, error['loc']))}: {error['msg']}"
+                for error in exc.errors(include_input=False, include_url=False)
+            )
             raise ConfigError(
-                f"invalid qiskit {self.category} options for {selection.name!r}:\n{exc}"
-            ) from exc
+                f"invalid qiskit {self.category} options for {selection.name!r}:\n{details}"
+            ) from None
 
     def build(self, selection: ComponentSelection, **context: Any) -> Any:
         """Validate ``selection`` and invoke its lazy builder."""
@@ -195,6 +217,10 @@ def validate_component_graph(
 
     algorithm = ALGORITHMS.spec(options.algorithm.name)
     ansatz = ANSATZE.spec(options.ansatz.name)
+    if "parameterized_circuit" in options.checkpoint_export and (
+        options.algorithm.name != "vqe" or options.circuit_export is None
+    ):
+        raise ConfigError("parameterized_circuit requires vqe and circuit_export")
     if options.circuit_export is not None and "bound_circuit" not in algorithm.capabilities:
         raise ConfigError(
             f"qiskit algorithm {options.algorithm.name!r} cannot export bound circuits"

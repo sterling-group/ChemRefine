@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from functools import reduce
 from math import comb
+from operator import add
 from typing import Any, Self
 
 import numpy as np
@@ -435,11 +437,12 @@ def build_qeom(*, options: QEOMOptions, request: NativeSolveRequest) -> NativeOu
         rayleigh_energies = [energy]
         root_norms = []
         for vector in vectors.T:
-            excitation = sum(
+            excitation = reduce(
+                add,
                 (
                     coefficient * operator
                     for coefficient, operator in zip(vector, basis, strict=True)
-                )
+                ),
             )
             overlap = session.fermionic(excitation)
             # Remove its ground-state component: response eigenvectors describe transitions.

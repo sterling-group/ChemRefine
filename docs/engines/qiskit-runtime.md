@@ -1,5 +1,11 @@
 # IBM Runtime execution and mitigation
 
+Start with the [offline H₂ benchmark](qiskit-hardware.md) to compare ideal
+sampling and simulated noise on the same VQE preparation. Use
+`chemrefine qiskit estimate CONFIG` to review the planned workload.
+Real submissions require an [explicit grant for one backend](qiskit-hardware.md#authorize-a-specific-qpu)
+on each invocation, including a resume that could submit work.
+
 The experimental `ibm_runtime` estimator and sampler use the explicitly selected
 Qiskit IBM Runtime **0.50** API. Install the `qiskit-runtime` backend profile and use
 `implementation: executor` for the new client-side primitives. The optional
@@ -115,6 +121,35 @@ The estimator exposes typed `trex`, `zne`, `pec`, `twirling`,
 TREX and TREX plus ZNE defaults respectively; explicit toggles override these defaults.
 The sampler supports twirling and dynamical decoupling. Estimator-only mitigation is
 not accepted by the sampler schema.
+
+### Compare estimator corrections
+
+For a fixed preparation, use the [`pauli_estimation` report](qiskit-experiment.md#estimate-pauli-terms-with-runtime).
+The [local H₂ example](qiskit-hardware.md#run-the-mitigated-estimator) sets
+`resilience_level: 0` and selects corrections explicitly in
+`algorithm.options.estimator.options`. It leaves gate twirling disabled.
+
+| Control | Effect | How to isolate it |
+| --- | --- | --- |
+| `trex: true` | Twirls measurements and uses a readout calibration to correct expectation values. | Set `trex: false`. Keep `twirling.enable_measure: true` in both runs to separate calibration from measurement twirling. |
+| `zne.enable: true` | Folds gates to increase noise and extrapolates to zero noise. | Set `zne.enable: false` and retain the same TREX setting. |
+| `z_verification` | Conditions diagonal terms on a specified Z symmetry. | Omit this key under `algorithm.options` or set it to `null`. It sits beside `estimator`. |
+
+For this report use the executor with an explicit `default_shots`. When
+twirling, choose a randomization count and shots per randomization whose
+product equals that value. If both settings are `auto`, ChemRefine
+selects the largest divisor of `default_shots` up to 32 as the number
+of randomizations. TREX requires at least two randomizations.
+The example uses 32 × 36 = 1,152. ZNE for
+`pauli_estimation` requires a linear extrapolation at zero from at least
+three distinct noise factors. Use gate folding, for example at 1, 3 and 5.
+The compiled circuit needs a supported two-qubit gate for folding.
+If a fit returns a nonfinite expectation or uncertainty, the calculation
+fails and retains the job journal. Inspect the journal before retrying.
+The report excludes PEC and probabilistic error amplification (PEA).
+Other estimator workflows support the wider controls described below.
+
+### Additional estimator controls
 
 ZNE supports the released gate-folding variants and probabilistic error amplification
 (PEA), distinct noise factors and explicitly selected extrapolators. Configuration

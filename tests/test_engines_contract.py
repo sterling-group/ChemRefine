@@ -30,6 +30,7 @@ from chemrefine.engines.api import (
     OperationInferring,
     OperationsDeclaring,
     get_engine,
+    get_step_engine,
 )
 from chemrefine.errors import ChemRefineError
 from chemrefine.io import read_xyz_frames
@@ -133,7 +134,15 @@ def test_operations_said_to_read_alike_read_a_real_output_alike(case_dir: Path) 
 def test_every_registered_engine_ships_a_contract_case(shipped_engines: dict[str, type]) -> None:
     """Registering an engine without its shortened real output fails here."""
     for name in sorted(shipped_engines):
-        if isinstance(get_engine(name), ArtifactEngine):
+        # One registration can have both per-structure and standalone artifact operations.
+        artifacts = [
+            isinstance(
+                get_step_engine(StepConfig(step=1, engine=name, operation=operation)),
+                ArtifactEngine,
+            )
+            for operation in (None, *getattr(get_engine(name), "operations", ()))
+        ]
+        if any(artifacts):
             contract_path = DATA / name / "artifact_contract.json"
             assert contract_path.is_file(), f"artifact engine {name!r} needs an artifact contract"
             contract = json.loads(contract_path.read_text())
@@ -142,6 +151,7 @@ def test_every_registered_engine_ships_a_contract_case(shipped_engines: dict[str
                 assert (DATA.parents[2] / test).is_file(), f"missing artifact contract test {test}"
             for fixture in contract["fixtures"]:
                 assert (DATA / name / fixture).is_file(), f"missing artifact fixture {fixture}"
+        if all(artifacts):
             continue
         cases = list((DATA / name).glob("*/expected.json"))
         assert cases, (
