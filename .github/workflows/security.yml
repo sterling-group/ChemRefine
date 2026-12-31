@@ -47,6 +47,7 @@ jobs:
           cache: pip
 
       - name: Install the resolved environment
+        id: install
         # pip upgrades itself first — the audit covers the whole environment,
         # and a stale runner pip would otherwise fail the job on its own CVE.
         run: |
@@ -77,6 +78,9 @@ jobs:
       # closure holds any more fails the job, the way a cap that has outlived its reason
       # fails ci.yml.
       - name: Audit every extra's resolved closure
+        # Keep optional providers visible even if the base audit reports a finding.
+        # Either audit still fails the job.
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           python - <<'PY'
           import json, subprocess, sys, tempfile, tomllib

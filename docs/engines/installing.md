@@ -195,7 +195,7 @@ supplies CPU Aer `>=0.17,<0.18`. The managed backend names remain `qiskit` and
 `qiskit-aer`.
 
 The optional `[qiskit-fermionic]` environment includes the Aer stack, Qiskit
-`>=2.5,<2.6`, ffsim `>=0.0.84,<0.0.85`, Qiskit Fermions `>=0.1,<0.2`, and
+`>=2.5,<2.6`, ffsim with its Qiskit extra `>=0.0.87,<0.0.88`, Qiskit Fermions `>=0.1,<0.2`, and
 Qiskit Addon SQD `>=0.13.1,<0.14`. Install with
 `pip install "chemrefine[qiskit-fermionic]"`, or
 `chemrefine backends install qiskit-fermionic`. Native algorithms select that
@@ -207,11 +207,16 @@ Optional provider profiles declare their complete dependency sets:
 
 | Managed backend / install extra | Additional provider requirements | Included base profile |
 | --- | --- | --- |
-| `qiskit-runtime` | IBM Runtime `>=0.50,<0.51`, Qiskit Mitigation `>=0.1.1,<0.2`, Samplomatic `>=0.21,<0.22` | `qiskit-aer` |
+| `qiskit-runtime` | IBM Runtime `>=0.50,<0.51`, Qiskit Mitigation `>=0.1.1,<0.2`, Samplomatic `>=0.22,<0.23` | `qiskit-aer` |
 | `qiskit-cutting` | Qiskit Addon Cutting `>=0.10,<0.11` | `qiskit-aer` |
 | `qiskit-rdm` | CVXPY `>=1.6.5,<2`, SCS `>=3.2.7.post2,<4` | `qiskit` |
 | `qiskit-toolkit` | Fermionic, Runtime, cutting and RDM profiles together | Their complete dependency sets |
 | `qiskit-resources` | OpenFermion resources `>=1.8.1,<2`, Qualtran `>=0.7.0,<0.8`; Python `>=3.12` | `qiskit`, in a separate resource worker |
+
+When updating an existing worker, reinstall its profile so the worker and
+controller agree on provider versions. The fermionic and Runtime profiles
+now use releases that no longer require `orjson`. The `qiskit-toolkit`
+profile includes both updates.
 
 The component graph selects one profile containing all consumed providers.
 The catalog exposes these inclusion relationships without importing SDKs.

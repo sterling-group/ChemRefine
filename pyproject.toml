@@ -267,7 +267,7 @@ qiskit-aer = [
 # Fermions 0.1 requires Qiskit 2.5; keep this research stack bounded together.
 qiskit-fermionic = [
     "qiskit>=2.5,<2.6",
-    "ffsim>=0.0.84,<0.0.85",
+    "ffsim[qiskit]>=0.0.87,<0.0.88",
     "qiskit-fermions>=0.1.0,<0.2",
     "qiskit-addon-sqd>=0.13.1,<0.14",
     "chemrefine[qiskit-aer]",
@@ -283,7 +283,7 @@ qiskit-runtime = [
     "keyring>=25.6,<27",
     "qiskit-ibm-runtime>=0.50,<0.51",
     "qiskit-mitigation>=0.1.1,<0.2",
-    "samplomatic>=0.21,<0.22",
+    "samplomatic>=0.22,<0.23",
     "chemrefine[qiskit-aer]",
 ]
 qiskit-cutting = [

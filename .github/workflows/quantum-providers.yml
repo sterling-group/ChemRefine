@@ -28,12 +28,12 @@ jobs:
           - profile: fermionic
             extra: qiskit-fermionic
             imports: ffsim,qiskit_fermions,qiskit_addon_sqd
-            pins: qiskit==2.5.0 ffsim==0.0.84 qiskit-fermions==0.1.0 qiskit-addon-sqd==0.13.1
+            pins: qiskit==2.5.0 ffsim==0.0.87 qiskit-fermions==0.1.0 qiskit-addon-sqd==0.13.1
             tests: tests/test_engines_qiskit_native.py tests/test_engines_qiskit_energy_offsets.py tests/test_engines_qiskit_subspace.py tests/test_engines_qiskit_krylov.py tests/test_engines_qiskit_orbitals.py tests/test_engines_qiskit_double_factorized.py tests/test_engines_qiskit_double_factorized_experiment.py tests/test_engines_qiskit_encodings.py tests/test_engines_qiskit_shadows.py tests/test_engines_qiskit_shadow_experiment.py
           - profile: runtime
             extra: qiskit-runtime
             imports: qiskit_ibm_runtime,qiskit_mitigation,samplomatic
-            pins: qiskit-ibm-runtime==0.50.0 qiskit-mitigation==0.1.1 samplomatic==0.21.0
+            pins: qiskit-ibm-runtime==0.50.0 qiskit-mitigation==0.1.1 samplomatic==0.22.0
             tests: >-
               tests/test_engines_qiskit_runtime_providers.py
               tests/test_engines_qiskit_sampling_runtime.py

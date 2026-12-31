@@ -46,11 +46,6 @@ def test_double_factorized_real_circuits_converge_to_original_complex_hamiltonia
     assert not refined.statevector.flags.writeable
 
 
-# ffsim's compressed fit calls scipy.linalg.logm. SciPy 1.18.1 checks the
-# array layout with NumPy's deprecated isfortran. Remove once SciPy uses flags.fnc.
-@pytest.mark.filterwarnings(
-    r"ignore:^numpy\.isfortran is deprecated\.:DeprecationWarning:^scipy\.linalg\._misc$"
-)
 @pytest.mark.parametrize("factorization", ["eigh", "cholesky", "compressed"])
 @pytest.mark.parametrize("z_representation", [False, True])
 def test_factorization_choices_and_z_representation_preserve_the_original_generator(
@@ -142,6 +137,23 @@ def test_open_shell_reordered_reference_and_physicist_integrals():
     )
     np.testing.assert_allclose(result.metadata["mode_occupations"], [0, 1, 0, 0], atol=1e-12)
     assert result.metadata["reference_state_error"] < 1e-12
+
+
+def test_compression_respects_factor_and_optimizer_limits():
+    """The explicit Cholesky guess and its refinement share the requested budget."""
+    options = DoubleFactorizedOptions(
+        time=0.2,
+        factorization="compressed",
+        max_factors=1,
+        factorization_tolerance=1e-12,
+        max_optimizer_iterations=1,
+    )
+    result = build_double_factorized_evolution(_data(), options)
+    assert result.metadata["factor_count"] == 1
+    optimizer = result.metadata["compression_optimizer"]
+    assert optimizer["iterations"] <= 1
+    assert np.isfinite(optimizer["objective"])
+    assert not result.metadata["requested_tensor_tolerance_met"]
 
 
 def test_factor_truncation_reports_both_tensor_errors_and_certified_norm_bound():

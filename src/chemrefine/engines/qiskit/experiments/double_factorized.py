@@ -137,12 +137,17 @@ def build_double_factorized_evolution(
                 )
         optimizer = None
         if options.factorization == "compressed" and np.any(two):
-            matrices, rotations, optimized = ffsim.linalg.double_factorized(
+            # Initialize explicitly so compression honors the requested Cholesky
+            # tolerance and factor limit as well as the optimization budget.
+            guess = ffsim.linalg.double_factorized(
                 two,
                 tol=options.factorization_tolerance,
                 max_vecs=options.max_factors,
-                optimize=True,
-                return_optimize_result=True,
+                cholesky=True,
+            )
+            matrices, rotations, optimized = ffsim.linalg.double_factorized_compressed(
+                two,
+                initial_guess=guess,
                 options={"maxiter": options.max_optimizer_iterations},
             )
             factorized = ffsim.DoubleFactorizedHamiltonian(
