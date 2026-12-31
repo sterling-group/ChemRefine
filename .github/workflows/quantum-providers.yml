@@ -34,7 +34,16 @@ jobs:
             extra: qiskit-runtime
             imports: qiskit_ibm_runtime,qiskit_mitigation,samplomatic
             pins: qiskit-ibm-runtime==0.50.0 qiskit-mitigation==0.1.1 samplomatic==0.21.0
-            tests: tests/test_engines_qiskit_runtime_providers.py tests/test_engines_qiskit_sampling_runtime.py
+            tests: >-
+              tests/test_engines_qiskit_runtime_providers.py
+              tests/test_engines_qiskit_sampling_runtime.py
+              tests/test_engines_qiskit_benchmark.py
+              tests/test_engines_qiskit_dynamics_runtime_compat.py
+              tests/test_engines_qiskit_estimation.py
+              tests/test_engines_qiskit_estimation_benchmark.py
+              tests/test_engines_qiskit_estimator_execution.py
+              tests/test_engines_qiskit_hardware.py
+              tests/test_engines_qiskit_runtime_moments.py
           - profile: cutting
             extra: qiskit-cutting
             imports: qiskit_addon_cutting
