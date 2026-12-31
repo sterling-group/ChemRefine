@@ -2,6 +2,7 @@
 
 from copy import copy
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -310,3 +311,34 @@ def test_xyz_adapter_and_parser_failures(nature_boundary, monkeypatch, tmp_path)
         xyz.write_text(content)
         with pytest.raises(ConfigError, match=match):
             _atom_spec(xyz)
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_xyz_adapter_closes_temporary_scf_checkpoint(nature_boundary, monkeypatch, tmp_path, fail):
+    """PySCF may create the checkpoint during run, even when the calculation fails."""
+    from tempfile import NamedTemporaryFile
+
+    native = prepare_problem(input_data()).problem
+
+    def run():
+        driver._calc = SimpleNamespace(_chkfile=checkpoint)
+        if fail:
+            raise RuntimeError("SCF failed")
+        return native
+
+    driver = SimpleNamespace(run=run)
+    _install_module(monkeypatch, "qiskit_nature.second_q.drivers", PySCFDriver=lambda **kw: driver)
+    _install_module(
+        monkeypatch, "qiskit_nature.units", DistanceUnit=SimpleNamespace(ANGSTROM="angstrom")
+    )
+    xyz = tmp_path / "input.xyz"
+    xyz.write_text("2\n\nH 0 0 0\nH 0 0 0.735\n")
+    options = QiskitOptions()
+    with NamedTemporaryFile(dir=tmp_path) as checkpoint:
+        if fail:
+            with pytest.raises(RuntimeError, match="SCF failed"):
+                prepare_pyscf_problem(xyz, charge=0, multiplicity=1, options=options)
+        else:
+            prepare_pyscf_problem(xyz, charge=0, multiplicity=1, options=options)
+        assert checkpoint.closed
+        assert not Path(checkpoint.name).exists()

@@ -61,7 +61,9 @@ REPO = Path(__file__).resolve().parent.parent
 #: budget on a slow runner as a hang. Reported as caught, it would be a false green from the
 #: one gate whose job is to refuse them; it is reported as *inconclusive* instead, and
 #: fails the gate (see :class:`Verdict`).
-TIMEOUT_SECONDS = 300
+# Provider tests make a full baseline much longer than a single mutation check.
+TIMEOUT_SECONDS = 1200
+FILE_TIMEOUT_SECONDS = 300
 
 
 @dataclass(frozen=True)
@@ -1187,7 +1189,7 @@ def _run_suite(work: Path, env: dict[str, str], target: str | None = None) -> Ve
     whole suite would give, reached in seconds instead of after ``-x`` has walked every
     alphabetically-earlier file first.
     """
-    argv = [sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider"]
+    argv = [sys.executable, "-m", "pytest", "-x", "-q", "--color=no", "-p", "no:cacheprovider"]
     if target is not None:
         argv.append(target)
     try:
@@ -1199,11 +1201,13 @@ def _run_suite(work: Path, env: dict[str, str], target: str | None = None) -> Ve
             text=True,
             cwd=work,
             env=env,
-            timeout=TIMEOUT_SECONDS,
+            timeout=FILE_TIMEOUT_SECONDS if target is not None else TIMEOUT_SECONDS,
         )
     except subprocess.TimeoutExpired:
         if target is not None:
-            return Verdict(True, f"{target} hung (>{TIMEOUT_SECONDS}s) — a red build either way")
+            return Verdict(
+                True, f"{target} hung (>{FILE_TIMEOUT_SECONDS}s) — a red build either way"
+            )
         return Verdict(
             False,
             f"the whole suite did not finish within {TIMEOUT_SECONDS}s — a hang or a slow "

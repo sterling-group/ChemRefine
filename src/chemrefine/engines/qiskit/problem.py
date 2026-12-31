@@ -302,13 +302,22 @@ def prepare_pyscf_problem(
 
     if multiplicity < 1:
         raise ConfigError("multiplicity must be at least 1")
-    problem = PySCFDriver(
+    driver = PySCFDriver(
         atom=_atom_spec(Path(xyz_path)),
         unit=DistanceUnit.ANGSTROM,
         charge=charge,
         spin=multiplicity - 1,
         basis=options.basis,
-    ).run()
+    )
+    try:
+        problem = driver.run()
+    finally:
+        # Nature 0.8 retains the SCF object after extracting the integrals.
+        # Close PySCF's temporary handle, leaving user checkpoint paths alone.
+        calculation = getattr(driver, "_calc", None)
+        close = getattr(getattr(calculation, "_chkfile", None), "close", None)
+        if callable(close):
+            close()
     return _finish_preparation(
         problem,
         multiplicity=multiplicity,

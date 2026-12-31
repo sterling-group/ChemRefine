@@ -406,8 +406,9 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip
+      # The RDM feasibility mutation must execute the CVXPY/SCS solver test.
       - name: Install package
-        run: pip install -e ".[test]"
+        run: pip install -e ".[test,qiskit-rdm]"
       - name: Break each critical predicate and require a red test
         run: python scripts/mutation_gate.py
 

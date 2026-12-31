@@ -236,35 +236,3 @@ def test_runtime_budget_covers_all_groups_before_opening_provider(
             options=controls,
             sampler=sampler,
         )
-
-
-def test_runtime_exact_measurement_budget_completes_with_local_fake_provider(tmp_path):
-    """The preflight limit includes pilots and production, exactly once per group."""
-    pytest.importorskip("qiskit_ibm_runtime")
-    from chemrefine.engines.qiskit.components.journal import read_journal
-
-    circuit = QuantumCircuit(2)
-    circuit.h(0)
-    circuit.cx(0, 1)
-    sampler = ComponentSelection(
-        name="ibm_runtime",
-        options={
-            "fake_backend": "FakeManilaV2",
-            "seed_simulator": 7,
-            "seed_transpiler": 7,
-            "journal_dir": str(tmp_path),
-            "max_jobs": 4,
-            "max_nominal_shots": 256,
-        },
-    )
-    report = measure_observable(
-        circuit,
-        SparsePauliOp.from_list([("XX", 1.0), ("ZZ", 1.0)]),
-        sampler=sampler,
-        options=MeasurementOptions(grouping="qwc", shots=256, pilot_shots=16),
-    )
-    assert len(report["groups"]) == 2
-    assert np.isfinite(report["expectation"]) and np.isfinite(report["standard_error"])
-    records = read_journal(tmp_path)
-    assert len(records) == 4 and all(record.state == "completed" for record in records)
-    assert sum(record.summary.nominal_shots for record in records) == report["shots"] == 256

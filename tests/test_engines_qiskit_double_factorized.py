@@ -46,6 +46,11 @@ def test_double_factorized_real_circuits_converge_to_original_complex_hamiltonia
     assert not refined.statevector.flags.writeable
 
 
+# ffsim's compressed fit calls scipy.linalg.logm. SciPy 1.18.1 checks the
+# array layout with NumPy's deprecated isfortran. Remove once SciPy uses flags.fnc.
+@pytest.mark.filterwarnings(
+    r"ignore:^numpy\.isfortran is deprecated\.:DeprecationWarning:^scipy\.linalg\._misc$"
+)
 @pytest.mark.parametrize("factorization", ["eigh", "cholesky", "compressed"])
 @pytest.mark.parametrize("z_representation", [False, True])
 def test_factorization_choices_and_z_representation_preserve_the_original_generator(
@@ -99,6 +104,7 @@ def test_imported_electronic_offsets_shift_df_phase_and_energy_once():
     second = simulate_double_factorized_evolution(
         replace(data, energy_offsets={"core": -2.0, "environment": 0.25}), options
     )
+    assert first.statevector is not None and second.statevector is not None
     np.testing.assert_allclose(
         second.statevector, np.exp(0.3j * 1.75) * first.statevector, atol=1e-12
     )

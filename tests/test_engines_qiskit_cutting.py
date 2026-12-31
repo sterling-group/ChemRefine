@@ -382,9 +382,7 @@ def test_malformed_physical_bitarrays_are_rejected_and_resource_closed(monkeypat
     width = 2 if fault == "width" else 1
     if fault == "shots":
         data = data[:1]
-    if fault == "shape":
-        data = data[None, ...]
-    bits = BitArray(data, width)
+    bits = BitArray(data[None, ...] if fault == "shape" else data, width)
     registers = (
         {} if fault == "missing" else {"observable_measurements": bits, "qpd_measurements": bits}
     )

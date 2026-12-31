@@ -258,7 +258,7 @@ def test_shadow_options_enforce_distinct_domains_and_work_budget(options):
         ("orbital_haar", [[np.nan]]),
         ("orbital_haar", [[0.5]]),
         ("majorana_clifford", np.eye(3)),
-        ("majorana_clifford", [[1, 1], [1, -1]] / np.sqrt(2)),
+        ("majorana_clifford", np.array([[1, 1], [1, -1]]) / np.sqrt(2)),
         ("majorana_clifford", np.diag([-1, 1])),
     ],
 )

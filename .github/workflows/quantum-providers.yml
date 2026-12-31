@@ -156,14 +156,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Set up the resource worker interpreter
+        id: worker
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
           cache: pip
       - name: Provision a separate resource worker through the public CLI
+        env:
+          WORKER_PYTHON: ${{ steps.worker.outputs.python-path }}
         run: |
-          pip install -e . uv
-          chemrefine backends install qiskit-resources --python 3.12
+          python -m pip install -e . uv
+          chemrefine backends install qiskit-resources --python "$WORKER_PYTHON"
           uv pip install --python "$CHEMREFINE_HOME/backends/qiskit-resources/bin/python" 'pytest>=8' 'pytest-cov>=7' 'coverage>=7.10'
       - name: Pin provider floors when selected
         if: matrix.versions == 'floor'

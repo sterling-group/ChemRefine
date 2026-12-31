@@ -165,8 +165,11 @@ def test_a_timeout_is_a_catch_for_the_named_file_and_inconclusive_for_the_whole_
     """
     gate = _load_gate()
 
-    def hang(argv: list[str], **_: object) -> None:
-        raise gate.subprocess.TimeoutExpired(argv, gate.TIMEOUT_SECONDS)
+    timeouts = []
+
+    def hang(argv: list[str], *, timeout: int, **_: object) -> None:
+        timeouts.append(timeout)
+        raise gate.subprocess.TimeoutExpired(argv, timeout)
 
     monkeypatch.setattr(gate.subprocess, "run", hang)
     named = gate._run_suite(REPO, {}, "tests/test_throttle.py")
@@ -174,6 +177,8 @@ def test_a_timeout_is_a_catch_for_the_named_file_and_inconclusive_for_the_whole_
     whole = gate._run_suite(REPO, {})
     assert whole.inconclusive and not whole.caught
     assert str(gate.TIMEOUT_SECONDS) in whole.why
+    assert timeouts == [gate.FILE_TIMEOUT_SECONDS, gate.TIMEOUT_SECONDS]
+    assert gate.FILE_TIMEOUT_SECONDS == 300 < gate.TIMEOUT_SECONDS
 
 
 def test_a_run_that_collects_no_tests_is_never_a_catch(monkeypatch: pytest.MonkeyPatch):

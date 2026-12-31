@@ -20,7 +20,7 @@ output printed with them converts back to the same digits.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Final, TypeVar, cast
+from typing import Final, TypeVar
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -188,4 +188,5 @@ def boltzmann_weights(
     total = weights.sum()
     if total == 0.0:
         return weights
-    return cast(NDArray[np.float64], weights / total)
+    normalized: NDArray[np.float64] = weights / total
+    return normalized
