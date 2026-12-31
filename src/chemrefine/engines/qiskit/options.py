@@ -127,7 +127,10 @@ class QiskitOptions(EngineOptions):
     mapper: ComponentSelection = Field(
         default_factory=lambda: ComponentSelection.named("jordan_wigner")
     )
-    algorithm: ComponentSelection = Field(default_factory=lambda: ComponentSelection.named("exact"))
+    algorithm: ComponentSelection = Field(
+        default_factory=lambda: ComponentSelection.named("exact"),
+        json_schema_extra={"method_registry": "algorithm"},
+    )
     ansatz: ComponentSelection = Field(default_factory=lambda: ComponentSelection.named("uccsd"))
     initial_state: ComponentSelection = Field(
         default_factory=lambda: ComponentSelection.named("hartree_fock")

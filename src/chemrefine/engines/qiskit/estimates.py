@@ -8,7 +8,7 @@ count, never a fictitious zero. No function here opens a provider session.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from chemrefine import filtering, io, pipeline
 from chemrefine.config import Config, MaxSample, MinSample, StepConfig
@@ -30,6 +30,60 @@ from chemrefine.engines.qiskit.registry import REGISTRIES, consumed_component_ca
 from chemrefine.errors import CacheError, ConfigError, OutputParseError
 from chemrefine.inspection import inspect_step
 from chemrefine.state import PipelineState, RowInput, StepResults
+
+if TYPE_CHECKING:
+    from chemrefine.engines.qiskit.engine import QiskitEngine
+
+
+def describe_work(engine: QiskitEngine, step: StepConfig) -> str:
+    """Show the selected method and provider, including automatically planned exports."""
+    from chemrefine.engines.api import ProvisionableEngine
+
+    adapter = engine.for_step(step)
+    raw = step.engine_options()
+    if step.operation in REPORT_OPERATIONS:
+        report = ReportOptions.from_raw(raw)
+        selected = report.algorithm
+        settings = EXPERIMENTS.options_for(report.worker_options(preflight=True).experiment)
+        budgets = settings.model_dump()
+        parts = [selected.name]
+        if selected.name == "pauli_estimation":
+            from chemrefine.engines.qiskit.components.runtime_options import (
+                RuntimeEstimatorOptions,
+            )
+
+            runtime = RuntimeEstimatorOptions.model_validate(budgets["estimator"]["options"])
+            parts.extend(
+                (
+                    f"{runtime.default_shots} shots per basis per factor",
+                    f"TREX={runtime.trex_enabled}",
+                    f"ZNE={runtime.zne_enabled}",
+                )
+            )
+            if check := budgets["z_verification"]:
+                parts.append(f"verify {check['pauli']} sector {check['sector']}")
+        for key in ("measurement", "cutting", "spacetime", "shadows"):
+            values = budgets.get(key, {})
+            if "shots" in values:
+                unit = (
+                    "subexperiment" if key == "cutting" else "structure" if report.source else "job"
+                )
+                parts.append(f"{values['shots']} shots per {unit}")
+            if "num_settings" in values:
+                parts.append(
+                    f"{values['num_settings'] * values['shots_per_setting']} shots per job"
+                )
+    else:
+        molecular = QiskitOptions.from_raw(raw)
+        parts = [molecular.algorithm.name]
+        if molecular.circuit_export is not None:
+            parts.append("export bound_circuit")
+        parts.extend(f"export {kind}" for kind in molecular.checkpoint_export)
+    backend = cast(ProvisionableEngine, adapter).backend_requirement(raw)
+    parts.append(f"backend={backend.extra}")
+    if step_targets := engine.hardware_targets(step):
+        parts.append("REAL HARDWARE (requires --allow-hardware): " + ", ".join(step_targets))
+    return ", ".join(parts)
 
 
 def runtime_controls(step: StepConfig) -> dict[str, RuntimeOptions]:

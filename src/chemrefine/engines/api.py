@@ -1138,6 +1138,16 @@ def require_hardware_access(steps: Sequence[StepConfig]) -> None:
                 require_hardware(target)
 
 
+@runtime_checkable
+class AgentGuide(Protocol):
+    """An optional, packaged contribution to the shared agent and MCP instructions."""
+
+    @staticmethod
+    def agent_guide() -> str:
+        """Return static engine guidance without reading a workflow or loading providers."""
+        ...
+
+
 def preview_work(config: Config) -> dict[int, str]:
     """Explain conditional job counts, dependencies and costs without provisioning."""
     from chemrefine import io

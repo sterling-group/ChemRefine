@@ -348,6 +348,11 @@ from chemrefine.engines.qiskit.registry import ANSATZE
 from chemrefine.engines.qiskit.solvers import extended_sqd, skqd
 
 assert 'legacy_extension' in ANSATZE.names()
+from chemrefine.engines._input_files import TypedInputReference, typed_input_references
+assert TypedInputReference is qiskit.inputs.TypedInputReference
+assert typed_input_references is qiskit.inputs.typed_input_references
+old_input = b'cchemrefine.engines._input_files\nTypedInputReference\n.'
+assert pickle.loads(old_input) is TypedInputReference
 assert qiskit.data is data is qiskit.integrals
 assert qiskit.components.krylov is krylov
 assert SKQDOptions is skqd.SKQDOptions
@@ -576,3 +581,44 @@ def test_indirect_component_capabilities_fail_during_preflight(monkeypatch):
         QiskitBackend().backend_requirement(
             {"algorithm": "vqe", "ansatz": "efficient_su2", "optimizer": "requires_pool"}
         )
+
+
+def test_agent_instructions_follow_the_installed_engine(monkeypatch):
+    """Omitting the engine also removes its instructions, including hardware advice."""
+    from chemrefine.agent_tools import guide_text
+
+    text = guide_text()
+    assert text.count("**Qiskit**") == text.count("**IBM hardware**") == 1
+    assert "chemrefine qiskit estimate CONFIG" in text
+    monkeypatch.delitem(ENGINES, "qiskit")
+    other = guide_text()
+    assert "chemrefine qiskit" not in other and "**IBM hardware**" not in other
+    assert "<!-- engine-guides -->" not in other
+    assert "**Spin-state ladders**" in other
+
+
+def test_workload_preview_supports_single_step_descriptions_and_mixed_engines(monkeypatch):
+    """A third-party step can supply its own preview without quantum file assumptions."""
+    from chemrefine.engines.api import preview_work
+
+    class Variant(FakeEngine):
+        """Non-quantum engine with the original step-only contract."""
+
+        name = "variant"
+
+        def for_step(self, step):
+            return self
+
+        def operation_profiles(self):
+            return {}
+
+        def describe_work(self, step):
+            return f"local operation {step.step}"
+
+    monkeypatch.setitem(ENGINES, "variant", Variant)
+    steps = [
+        StepConfig(step=n, engine=name) for n, name in enumerate(("qiskit", "variant", "qiskit"), 1)
+    ]
+    notes = preview_work(Config(steps=steps))
+    assert notes[2] == "one job per survivor, local operation 2"
+    assert "one job per survivor" in notes[1] and notes[3] == notes[1]

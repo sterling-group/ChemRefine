@@ -268,7 +268,7 @@
                 </template>
               </select>
             </label>
-            <template x-if="category === 'algorithm' && descriptorFor(step)?.methods">
+            <template x-if="category === descriptorFor(step)?.methodField">
               <div class="fields">
                 <label x-show="step.options?.source || descriptorFor(step)?.linked_methods?.includes(componentName(step, category))">
                   <span>source</span>

@@ -1,15 +1,15 @@
-"""Select the worker environment and track scientific inputs for Qiskit operations."""
+"""Select the worker environment for Qiskit operations."""
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
-from chemrefine.engines._input_files import TypedInputReference
 from chemrefine.engines.api import BackendRequirement
+from chemrefine.engines.qiskit.inputs import QiskitInputs as QiskitInputs
+from chemrefine.engines.qiskit.inputs import TypedInputReference as TypedInputReference
+from chemrefine.engines.qiskit.inputs import input_payloads as input_payloads
 from chemrefine.errors import ConfigError
 
 
@@ -127,45 +127,6 @@ BACKEND_PROFILES.register(
     BackendRequirement(extra="qiskit-toolkit", import_name="qiskit_ibm_runtime"),
     includes=frozenset({"qiskit-fermionic", "qiskit-runtime", "qiskit-cutting", "qiskit-rdm"}),
 )
-
-
-def input_payloads(path: Path, file_format: str | None) -> dict[str, Path]:
-    """Resolve the files bound by a native descriptor; a raw circuit has none."""
-    if file_format == "quantum_bundle":
-        from chemrefine.engines.qiskit.artifacts.bundles import bundle_dependencies
-
-        return bundle_dependencies(path)
-    if file_format == "quantum_circuit":
-        from chemrefine.engines.qiskit.artifacts.circuit_io import circuit_input_dependencies
-
-        return circuit_input_dependencies(path)
-    return {}
-
-
-class QiskitInputs(ABC):
-    """Apply ChemRefine's file capabilities to the selected Qiskit input model."""
-
-    @abstractmethod
-    def input_references(self, options: Mapping[str, Any]) -> tuple[TypedInputReference, ...]:
-        """Locate file-valued options and identify the format of each file."""
-
-    def input_file_options(self, options: Mapping[str, Any]) -> tuple[tuple[str | int, ...], ...]:
-        """Expose the option locations ChemRefine resolves relative to the workflow."""
-        return tuple(reference.location for reference in self.input_references(options))
-
-    def input_file_dependencies(
-        self, options: Mapping[str, Any], files: Mapping[str, Path]
-    ) -> Mapping[str, Path]:
-        """Fingerprint bundle and circuit payloads alongside their descriptors."""
-        from chemrefine.input_files import option_pointer
-
-        dependencies = {}
-        for reference in self.input_references(options):
-            pointer = option_pointer(reference.location)
-            if pointer in files:
-                for key, payload in input_payloads(files[pointer], reference.file_format).items():
-                    dependencies[f"{pointer.lstrip('/')}/{key}"] = payload
-        return dependencies
 
 
 class QiskitBackend:

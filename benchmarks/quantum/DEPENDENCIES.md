@@ -45,11 +45,13 @@ environment's lockfile, so they are not mislabeled as historical additions.
 
 The Qiskit package imports these shared ChemRefine modules outside its own package:
 
-- `chemrefine.config`
-- `chemrefine.engines._execution`, `._input_files`, `._options`, `._provision`
+- `chemrefine.config`, `chemrefine.__version__`
+- `chemrefine.engines._execution`, `._options`, `._provision`
 - `chemrefine.engines._script`, `._script.contract`, `._script.render`
 - `chemrefine.engines.api`
-- `chemrefine.errors`, `chemrefine.input_files`, `chemrefine.io`, `chemrefine.state`
+- `chemrefine.errors`, `chemrefine.filtering`, `chemrefine.hardware_access`, `chemrefine.ids`
+- `chemrefine.input_files`, `chemrefine.inspection`, `chemrefine.io`, `chemrefine.job_log`
+- `chemrefine.pipeline`, `chemrefine.state`
 
 `audit/import_edges.csv` lists the source file and line for each static import,
 including reverse consumers. There is **no direct import of another engine's
@@ -61,8 +63,8 @@ PySCF SDK supplies Qiskit Nature's geometry/integral adapter; it does not run th
 ChemRefine PySCF engine. Integral-bundle workflows do not need PySCF and can use
 the core profile. Keep the distinction between SDK, engine and extra explicit.
 
-Both quantum engines use the common options/schema, worker execution, input
-staging, cache and artifact interfaces. The GUI consumes their published schema
+The molecular and report workflows use the common options/schema, worker execution,
+input staging, cache and artifact interfaces. The GUI consumes the published schema
 and capability metadata. Added GUI tests exercise both real tutorial configs,
 the complete component catalog and nested component edits. A live pipeline test
 executes molecular preparation, circuit export and measurement on CPU and CUDA,

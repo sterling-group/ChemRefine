@@ -14,10 +14,10 @@ from ase import Atoms
 from pydantic import BaseModel, Field
 
 from chemrefine.config import Config, StepConfig, resolve_relative_paths
-from chemrefine.engines._input_files import typed_input_references
 from chemrefine.engines.api import get_step_engine
 from chemrefine.engines.qiskit.artifacts.bundles import write_bundle
 from chemrefine.engines.qiskit.experiment import EXPERIMENTS
+from chemrefine.engines.qiskit.inputs import typed_input_references
 from chemrefine.errors import ConfigError
 from chemrefine.input_files import (
     declared_input_files,
@@ -97,6 +97,15 @@ def _step(base, selection, **patch):
         base=base,
     )
     return config, config.steps[0]
+
+
+def test_existing_backend_imports_share_the_qiskit_input_implementation():
+    """Engine extensions importing file helpers from backend keep the same types."""
+    from chemrefine.engines.qiskit import backend, inputs
+
+    assert backend.QiskitInputs is inputs.QiskitInputs
+    assert backend.TypedInputReference is inputs.TypedInputReference
+    assert backend.input_payloads is inputs.input_payloads
 
 
 def test_recursive_refs_keep_container_locations_and_only_selected_union_formats():

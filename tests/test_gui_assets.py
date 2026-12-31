@@ -813,12 +813,71 @@ def test_operation_profiles_drive_methods_fields_and_template_visibility():
     operations = ["sp", *descriptor["operations"], "properties", "sp"]
     for row, operation in zip(rows, operations, strict=True):
         profile = profiles[operation]
+        field = profile["options_schema"]["properties"]["algorithm"]
+        assert field["method_registry"] == ("algorithm" if operation == "sp" else "experiment")
         assert row["operations"] == list(descriptor["operations"])
         assert row["methods"] == list(profile["methods"])
         assert row["template"] == profile["template_driven"]
         assert row["placeholder"] == ("step2.py (default)" if row["template"] else "(no template)")
         assert ("basis" in row["fields"]) == (operation == "sp")
         assert ("max_output_bytes" in row["fields"]) == (operation != "sp")
+
+
+def test_operation_method_selector_and_registry_come_from_the_engine_schema():
+    """An operation can select another registry under its own public field name."""
+    out = _run_component_in_node("""
+      const b = builder();
+      b.syncYaml = () => {};
+      const field = {method_registry: "analysis"};
+      const profile = {
+        methods: ["shared"], default: true, linked_methods: ["shared"],
+        options_schema: {properties: {technique: field}, required: ["technique"]},
+      };
+      b.schema = {engines: {demo: {
+        operation_profiles: {measure: profile},
+        component_catalog: {
+          duplicate: {components: {shared: {status: "wrong"}}},
+          analysis: {default: "other", components: {shared: {status: "expected"}, other: {}}},
+        },
+      }}};
+      const step = {step: 1, engine: "demo"};
+      b.cfg.steps = [step];
+      const key = b.descriptorFor(step).methodField;
+      const before = b.componentName(step, key);
+      const category = b.componentCatalog(step)[key];
+      b.setComponentName(0, key, "shared");
+      console.log(JSON.stringify({key, before, category, options: step.options}));
+    """)
+    assert json.loads(out) == {
+        "key": "technique",
+        "before": "",
+        "category": {"default": "", "components": {"shared": {"status": "expected"}}},
+        "options": {"technique": {"name": "shared"}},
+    }
+
+
+def test_older_playground_profiles_retain_the_same_method_choices(tmp_path):
+    """The published form can still consume the previous version's baked schema."""
+    from chemrefine.introspect import schema_document
+
+    schema = schema_document()
+    path = tmp_path / "schema.json"
+    path.write_text(json.dumps(schema))
+    out = _run_component_in_node(
+        f"const b = builder(); b.schema = require({json.dumps(str(path))});"
+        + """
+      const profiles = b.schema.engines.qiskit.operation_profiles;
+      for (const [op, profile] of Object.entries(profiles)) {
+        const step = {engine: "qiskit", operation: op};
+        const current = b.componentCatalog(step);
+        delete profile.options_schema.properties.algorithm.method_registry;
+        const legacy = b.componentCatalog(step);
+        if (JSON.stringify(legacy) !== JSON.stringify(current)) throw Error(op);
+      }
+      console.log("ok");
+    """
+    )
+    assert out.strip() == "ok"
 
 
 def test_report_method_editor_round_trips_linked_inputs_and_rejects_stale_drafts():

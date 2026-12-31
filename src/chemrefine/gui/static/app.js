@@ -473,9 +473,11 @@ function builder() {
         ? profiles[operation]
         : Object.values(profiles).find((item) => item.default);
       if (!profile) return descriptor;
+      const fields = profile.options_schema.properties;
       return {
         ...descriptor,
         ...profile,
+        methodField: Object.keys(fields).find((key) => fields[key].method_registry) ?? "algorithm",
         template_suffix: profile.template_driven ? descriptor.template_suffix : null,
       };
     },
@@ -556,14 +558,21 @@ function builder() {
       const descriptor = this.descriptorFor(typeof step === "string" ? { engine: step } : step);
       const catalog = descriptor?.component_catalog || {};
       if (!descriptor?.methods) return catalog;
-      // Report methods live in the experiment registry, but the worker reads
-      // options.algorithm for every operation. Show only this operation's fields.
-      const fields = descriptor.options_schema.properties;
-      const visible = Object.fromEntries(Object.entries(catalog).filter(([key]) => key in fields));
-      const registry = descriptor.default ? catalog.algorithm : catalog.experiment;
+      const { options_schema: schema, methodField } = descriptor;
+      const visible = Object.fromEntries(
+        Object.entries(catalog).filter(([key]) => key in schema.properties),
+      );
+      const key = schema.properties[methodField]?.method_registry;
+      // Older playground snapshots lacked a registry hint. Their method names
+      // identified a single catalog even when the YAML field had another name.
+      const registry = key
+        ? catalog[key]
+        : Object.values(catalog).find((entry) =>
+            descriptor.methods.every((name) => Object.hasOwn(entry.components, name)),
+          );
       if (registry) {
-        visible.algorithm = {
-          default: descriptor.default ? registry.default : "",
+        visible[methodField] = {
+          default: schema.required?.includes(methodField) ? "" : registry.default,
           components: Object.fromEntries(
             descriptor.methods.map((name) => [name, registry.components[name]]),
           ),

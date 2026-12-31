@@ -168,6 +168,16 @@ def legacy_module(package: str, name: str) -> ModuleType:
 
 def install_legacy_imports(package: str, path: list[str]) -> list[str]:
     """Enable this package's historical imports and return the names it can export."""
+    if package == __package__:
+        # Earlier developer guides imported the file helpers from the engine
+        # subsystem. Preserve that exact spelling without a core import of
+        # this plugin or a finder on the parent package's search path.
+        from chemrefine.engines.qiskit import inputs
+
+        engines = sys.modules["chemrefine.engines"]
+        legacy = sys.modules.setdefault("chemrefine.engines._input_files", inputs)
+        vars(engines).setdefault("_input_files", legacy)
+
     # Use an absolute path so importlib.invalidate_caches() keeps the registered finder.
     entry = str(Path(__file__).resolve())
     sys.path_importer_cache[entry] = _LegacyImporter()

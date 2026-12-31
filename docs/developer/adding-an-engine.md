@@ -292,17 +292,9 @@ location. It enumerates manifest payloads by stable logical name. Interpret each
 format using the selected component's declaration; a similarly named field in
 another registered component must not determine its parser.
 
-The SDK-free `typed_input_references` helper in `engines._input_files` walks
-validated nested Pydantic models, selected union branches, lists, tuples and
-string-keyed dictionaries. Mark required filenames (or optional filenames defaulting
-to `None`) with `Field(json_schema_extra={"input_file": True})`. Mark a filename
-container to declare all its non-`None` leaves. Add `file_format: quantum_bundle`
-for native JSON/NPZ bundles. Each returned reference has its full canonical option
-location and format. Declare fields inside nested models individually; unmarked
-strings remain ordinary data. File-bearing fields and their ancestor containers
-must be explicitly supplied with canonical model field names. The helper rejects
-aliases and non-`None` file defaults because the resolver traverses the original
-option dictionary. It also rejects cycles and nesting beyond 64 option levels.
+For an example of deriving declarations from validated models, see the
+[Qiskit input declarations](qiskit-components.md#input-declarations-and-workload-previews).
+Each engine owns the interpretation of its selected models and file formats.
 
 The step/cache layers digest those files; engines must not import cache machinery.
 Files produced by upstream steps need not exist during preflight, but must exist
@@ -327,7 +319,11 @@ When operations need different templates or execution contracts, implement
 the supported methods, options and capabilities for discovery. Its `for_step`
 selects the execution object before template lookup. The [Qiskit engine](../api/engines_qiskit.md)
 also uses `LinkedInputs` to request upstream exports and bind accepted products
-to matching structure IDs. See the [contract reference](../api/engines_api.md).
+to matching structure IDs. The pipeline supplies common job counts and
+linked-input warnings. Use `describe_work(step)` for engine-specific budgets
+and methods.
+An engine can supply static, packaged guidance to the CLI agent and MCP via
+`AgentGuide.agent_guide()`. See the [contract reference](../api/engines_api.md).
 
 Add `tests/test_engines_<name>*.py`, mirroring the existing engine tests. New code ships at 100%
 line+branch coverage with a docstring on every public symbol.

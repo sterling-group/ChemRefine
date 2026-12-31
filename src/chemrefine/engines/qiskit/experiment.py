@@ -18,7 +18,6 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, m
 from chemrefine import io, job_log
 from chemrefine.config import StepConfig
 from chemrefine.engines import _provision
-from chemrefine.engines._input_files import TypedInputReference, typed_input_references
 from chemrefine.engines._options import EngineOptions
 from chemrefine.engines.api import BackendRequirement, CalculationEngine, JobTriple, RunBlock
 from chemrefine.engines.qiskit.artifacts.bundles import (
@@ -26,7 +25,7 @@ from chemrefine.engines.qiskit.artifacts.bundles import (
     read_bundle,
     write_bundle,
 )
-from chemrefine.engines.qiskit.backend import BACKEND_PROFILES, QiskitInputs
+from chemrefine.engines.qiskit.backend import BACKEND_PROFILES
 from chemrefine.engines.qiskit.experiment_outputs import REPORT_OPERATIONS as REPORT_OPERATIONS
 from chemrefine.engines.qiskit.experiments import EXPERIMENTS as EXPERIMENTS
 from chemrefine.engines.qiskit.experiments import ExperimentResult as ExperimentResult
@@ -47,6 +46,11 @@ from chemrefine.engines.qiskit.experiments.lattice import (
     lattice_encoding_qubits as lattice_encoding_qubits,
 )
 from chemrefine.engines.qiskit.experiments.lattice import lattice_experiment as lattice_experiment
+from chemrefine.engines.qiskit.inputs import (
+    QiskitInputs,
+    TypedInputReference,
+    typed_input_references,
+)
 from chemrefine.engines.qiskit.options import ComponentSelection
 from chemrefine.engines.qiskit.provenance import ScientificInput, experiment_provenance
 from chemrefine.engines.qiskit.registry import ALGORITHMS, REGISTRIES
@@ -120,7 +124,9 @@ class ReportOptions(EngineOptions):
 
     model_config = ConfigDict(hide_input_in_errors=True)
 
-    algorithm: ComponentSelection
+    # Reports expose the same public selector as molecular steps, but resolve its
+    # methods through a different catalog. Schema clients need this distinction.
+    algorithm: ComponentSelection = Field(json_schema_extra={"method_registry": "experiment"})
     source: Literal["previous"] | Source | None = None
     max_output_bytes: StrictInt = Field(DEFAULT_MAX_BYTES, ge=1)
 

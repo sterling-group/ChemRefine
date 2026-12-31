@@ -9,11 +9,11 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from chemrefine.engines._input_files import typed_input_references
 from chemrefine.engines.qiskit.experiments.spacetime import (
     SpacetimeExperimentOptions,
     spacetime_experiment,
 )
+from chemrefine.engines.qiskit.inputs import typed_input_references
 from chemrefine.errors import ConfigError
 
 

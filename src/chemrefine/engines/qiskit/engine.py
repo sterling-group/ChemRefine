@@ -5,10 +5,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar
 
 from chemrefine.config import Config, StepConfig
-from chemrefine.engines._input_files import TypedInputReference, typed_input_references
 from chemrefine.engines._script import ScriptEngine
 from chemrefine.engines._script.contract import SCRIPT_OUTPUT, OutputField
 from chemrefine.engines._script.render import json_placeholder
@@ -21,13 +20,18 @@ from chemrefine.engines.api import (
     RunBlock,
     register,
 )
-from chemrefine.engines.qiskit.backend import QiskitBackend, QiskitInputs
+from chemrefine.engines.qiskit.backend import QiskitBackend
 from chemrefine.engines.qiskit.components.journal import read_journal
 from chemrefine.engines.qiskit.experiment import (
     EXPERIMENTS,
     REPORT_OPERATIONS,
     SOURCE_FIELDS,
     ReportOptions,
+)
+from chemrefine.engines.qiskit.inputs import (
+    QiskitInputs,
+    TypedInputReference,
+    typed_input_references,
 )
 from chemrefine.engines.qiskit.options import QiskitOptions
 from chemrefine.engines.qiskit.workflow import validate_options
@@ -81,6 +85,13 @@ class QiskitEngine(
         "incompatible algorithm, ansatz and estimator selections"
     )
 
+    @staticmethod
+    def agent_guide() -> str:
+        """Load the Qiskit instructions from the installed engine package."""
+        from importlib.resources import files
+
+        return files(__package__).joinpath("agent_guide.md").read_text(encoding="utf-8")
+
     def for_step(self, step: StepConfig) -> CalculationEngine:
         """Select a lifecycle without reading files, constructing providers or mutating state."""
         if step.operation not in REPORT_OPERATIONS:
@@ -108,58 +119,10 @@ class QiskitEngine(
         )
 
     def describe_work(self, step: StepConfig) -> str:
-        """Show the selected method and provider, including automatically planned exports."""
-        from chemrefine.engines.api import ProvisionableEngine
+        """Describe provider budgets, selected methods and requested exports."""
+        from chemrefine.engines.qiskit.estimates import describe_work
 
-        adapter = self.for_step(step)
-        raw = step.engine_options()
-        if step.operation in REPORT_OPERATIONS:
-            report = ReportOptions.from_raw(raw)
-            selected = report.algorithm
-            settings = EXPERIMENTS.options_for(report.worker_options(preflight=True).experiment)
-            budgets = settings.model_dump()
-            parts = [selected.name]
-            if selected.name == "pauli_estimation":
-                from chemrefine.engines.qiskit.components.runtime_options import (
-                    RuntimeEstimatorOptions,
-                )
-
-                runtime = RuntimeEstimatorOptions.model_validate(budgets["estimator"]["options"])
-                parts.extend(
-                    (
-                        f"{runtime.default_shots} shots per basis per factor",
-                        f"TREX={runtime.trex_enabled}",
-                        f"ZNE={runtime.zne_enabled}",
-                    )
-                )
-                if check := budgets["z_verification"]:
-                    parts.append(f"verify {check['pauli']} sector {check['sector']}")
-            for key in ("measurement", "cutting", "spacetime", "shadows"):
-                values = budgets.get(key, {})
-                if "shots" in values:
-                    unit = (
-                        "subexperiment"
-                        if key == "cutting"
-                        else "structure"
-                        if report.source
-                        else "job"
-                    )
-                    parts.append(f"{values['shots']} shots per {unit}")
-                if "num_settings" in values:
-                    parts.append(
-                        f"{values['num_settings'] * values['shots_per_setting']} shots per job"
-                    )
-        else:
-            molecular = QiskitOptions.from_raw(raw)
-            parts = [molecular.algorithm.name]
-            if molecular.circuit_export is not None:
-                parts.append("export bound_circuit")
-            parts.extend(f"export {kind}" for kind in molecular.checkpoint_export)
-        backend = cast(ProvisionableEngine, adapter).backend_requirement(raw)
-        parts.append(f"backend={backend.extra}")
-        if step_targets := self.hardware_targets(step):
-            parts.append("REAL HARDWARE (requires --allow-hardware): " + ", ".join(step_targets))
-        return ", ".join(parts)
+        return describe_work(self, step)
 
     @staticmethod
     def role_methods() -> dict[str, tuple[str, ...]]:

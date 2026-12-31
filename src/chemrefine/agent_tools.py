@@ -1368,4 +1368,12 @@ def guide_text() -> str:
     """
     from importlib import resources
 
-    return resources.files("chemrefine").joinpath("data/agent_guide.md").read_text(encoding="utf-8")
+    from chemrefine.engines.api import ENGINES, AgentGuide
+
+    base = resources.files("chemrefine").joinpath("data/agent_guide.md").read_text(encoding="utf-8")
+    sections = [
+        engine.agent_guide().strip()
+        for _, engine in sorted(ENGINES.items())
+        if issubclass(engine, AgentGuide)
+    ]
+    return base.replace("<!-- engine-guides -->", "\n\n".join(sections))
