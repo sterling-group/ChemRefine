@@ -99,32 +99,6 @@ Start with [Qiskit calculations](../engines/qiskit.md) or
 hardware paths. For repeatable calculations, preserve
 [integral and circuit checkpoints](../engines/qiskit-checkpoints.md).
 
-## Preview the documentation
-
-From a source checkout, install the docs extra and start the local preview:
-
-```bash
-python -m pip install -e ".[docs]"
-python -m mkdocs serve -a 127.0.0.1:8000
-```
-
-Open `http://localhost:8000` on that computer. Use the Python interpreter from
-the environment where the docs extra was installed; changing directories does
-not switch an already active virtual environment. To validate the rendered
-documentation without starting a server, run `python -m mkdocs build --strict`.
-
-For a preview running on a remote server, leave MkDocs running there and run
-this command in a terminal on the computer with the browser:
-
-```bash
-ssh -N -L 8000:127.0.0.1:8000 user@SERVER_HOST
-```
-
-Replace the username and `SERVER_HOST` with the server's SSH login, then open
-`http://localhost:8000` locally. If local port 8000 is occupied, use
-`-L 8001:127.0.0.1:8000` and open `http://localhost:8001`. The preview reads the
-checkout where MkDocs runs; update that checkout to preview new branch changes.
-
 ## Check it works
 
 ```bash

@@ -40,6 +40,10 @@ DATA = Path(__file__).resolve().parent / "data" / "engines"
 CASES = sorted(path for path in DATA.glob("*/*") if (path / "case.json").is_file())
 CASE_IDS = [f"{path.parent.name}-{path.name}" for path in CASES]
 
+_CONTRACT_EXEMPT = {
+    "mlip-train",  # pass-through trainer: parses no calculation output
+}
+
 
 def _native_output(case_dir: Path) -> Path:
     """The case's native output file (the pipeline-named .out or .json)."""
@@ -133,7 +137,7 @@ def test_operations_said_to_read_alike_read_a_real_output_alike(case_dir: Path) 
 
 def test_every_registered_engine_ships_a_contract_case(shipped_engines: dict[str, type]) -> None:
     """Registering an engine without its shortened real output fails here."""
-    for name in sorted(shipped_engines):
+    for name in sorted(set(shipped_engines) - _CONTRACT_EXEMPT):
         # One registration can have both per-structure and standalone artifact operations.
         artifacts = [
             isinstance(

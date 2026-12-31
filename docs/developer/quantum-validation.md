@@ -16,15 +16,28 @@ editable installation. Changing directories does not activate a different enviro
 python -c 'import sys, chemrefine; print(sys.executable); print(chemrefine.__file__)'
 ```
 
-The local PR gate requires a clean working tree, a `[dev,qiskit-toolkit]` environment
-and a Python 3.12 `[qiskit-resources]` worker with `pytest-cov>=7` and `coverage>=7.10`.
-Set `PY` and `RESOURCE_PY` to the actual interpreter paths if those are separate.
-It checks formatting, types, main and resource coverage, extras resolution,
-documentation, package installation and selected scientific mutations:
+## Combined provider coverage
+
+The shared release script checks coverage in one interpreter. If you use a
+separate resource worker, run the following two commands from the same
+clean checkout. The first replaces the single-interpreter coverage section.
+The second runs the remaining PR checks.
 
 ```bash
-scripts/release-check.sh --pr
+python scripts/quantum_coverage.py --resource-python "$RESOURCE_PY"
+scripts/release-check.sh --pr --skip suite
 ```
+
+Use an editable `[dev,qiskit-toolkit]` installation for the primary interpreter.
+Set `RESOURCE_PY` to the Python executable in a Python 3.12 environment with
+this checkout installed in editable mode using `[qiskit-resources]`,
+`pytest-cov>=7` and `coverage>=7.10`. The coverage command also reads
+`RESOURCE_PY` directly when the option is omitted. Both interpreters must
+import this checkout.
+
+The command runs the default suite and the resource provider tests, rejects
+skipped or missing resource tests and requires 100% line and branch coverage
+after combining both runs. It does not submit GPU or IBM jobs.
 
 If unrelated local work prevents that gate, validate committed changes in a separate
 clean worktree with environments installed against that worktree. Do not use a global

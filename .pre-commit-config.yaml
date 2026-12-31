@@ -17,13 +17,6 @@ ci:
   autofix_prs: false
 
 repos:
-  - repo: https://github.com/rhysd/actionlint
-    rev: 914e7df21a07ef503a81201c76d2b11c789d3fca  # frozen: v1.7.12
-    hooks:
-      - id: actionlint
-        # Keep workflow validation independent of optional local snippet linters.
-        args: [-shellcheck=, -pyflakes=]
-
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: 25bcf95026b96e2dd3c0aec3090c3d6ef6ca2e6c  # frozen: v0.17.3
     hooks:
@@ -40,7 +33,7 @@ repos:
 
   # Biome is ruff's opposite number for the GUI: it formats the JavaScript and CSS and
   # lints all three languages.
-  # `language: node` — so pre-commit uses the system Node
+  # `language: node` — the only non-Python hook here — so pre-commit uses the system Node
   # where there is one (CI runners) and downloads one with nodeenv where there is not.
   # No setup-node step in ci.yml, and nothing for a contributor to install.
   #

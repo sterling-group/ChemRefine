@@ -311,8 +311,9 @@ For nested registry selections, implement `ComponentCatalogDeclaring` and derive
 component schemas and requirements from the same declarations used to validate
 options. Introspection and the GUI consume that catalog without importing SDKs.
 
-Artifact engines file an `artifact_contract.json` naming executable contract tests
-and recorded fixtures. Per-structure engines retain the parsed-result cases below.
+For Qiskit, `artifact_contract.json` lists executable tests and recorded
+fixtures for report operations. The molecular operation also retains its
+per-structure parsed-result cases below.
 
 When operations need different templates or execution contracts, implement
 `StepVariants` on the registered engine. Its `operation_profiles()` describes

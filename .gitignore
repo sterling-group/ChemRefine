@@ -1,3 +1,5 @@
+
+
 # Distribution / packaging
 .Python
 build/
@@ -83,7 +85,6 @@ celerybeat-schedule
 .env.production
 
 # virtualenv
-/.venv/
 venv/
 ENV/
 

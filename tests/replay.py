@@ -42,7 +42,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import tarfile
 from collections import Counter
 from collections.abc import Callable, Mapping
@@ -827,13 +826,16 @@ def assert_live_invariants(
     if config.scratch_dir is not None and config.scratch_dir.is_dir():
         assert not list(config.scratch_dir.glob("ChemRefine_*")), "scratch left behind"
 
-    # Both local macOS runs and Linux compute nodes expose the full command via ps.
-    processes = subprocess.check_output(["ps", "-Aww", "-o", "pid=,args="], text=True)
     lingering = []
-    for row in processes.splitlines():
-        fields = row.strip().split(maxsplit=1)
-        if len(fields) == 2 and int(fields[0]) != os.getpid() and str(run_dir) in fields[1]:
-            lingering.append(fields[1])
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit() or int(proc.name) == os.getpid():
+            continue
+        try:
+            argv = (proc / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+        except OSError:
+            continue
+        if str(run_dir) in argv:
+            lingering.append(argv)
     assert not lingering, f"processes outlived the run: {lingering}"
 
     assert_throttled(jobs, config.max_cores)

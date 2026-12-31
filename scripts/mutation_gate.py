@@ -1189,7 +1189,7 @@ def _run_suite(work: Path, env: dict[str, str], target: str | None = None) -> Ve
     whole suite would give, reached in seconds instead of after ``-x`` has walked every
     alphabetically-earlier file first.
     """
-    argv = [sys.executable, "-m", "pytest", "-x", "-q", "--color=no", "-p", "no:cacheprovider"]
+    argv = [sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider"]
     if target is not None:
         argv.append(target)
     try:

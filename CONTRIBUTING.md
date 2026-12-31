@@ -18,21 +18,17 @@ clone that skips it drifts out of format and fails its first PR.
 
 ## The gates
 
-One command runs every gate your pull request will face:
+For the standard local PR checks, use the shared release script from a clean checkout.
 
 ```bash
 scripts/release-check.sh --pr
 ```
 
-It needs `[dev,qiskit-toolkit]` and a Python 3.12 resource worker, but no ORCA
-or MLIP stack. Set `RESOURCE_PY` to the worker interpreter provisioned with
-`chemrefine backends install qiskit-resources --python 3.12`, and install
-`pytest-cov>=7` and `coverage>=7.10` in that worker. The gate combines coverage
-from both interpreters before enforcing 100% lines and branches. It gates
-the checkout you are standing in, refusing to run against a `chemrefine`
-installed anywhere else. If it passes, CI will too, apart from the jobs this
-machine cannot run (named at the end of the run, and explained under
-[Releases](#releases)).
+The standard suite measures coverage in one interpreter. For Qiskit work
+with separate provider environments, use the combined coverage command in
+`docs/developer/quantum-validation.md` in place of that
+suite section. Both approaches require 100% line and branch coverage.
+The remaining sections run with `scripts/release-check.sh --pr --skip suite`.
 
 Every step of the gate is a named section, and any of them runs on its own:
 `--list` names the sections and the live cases and marks what a set of options
@@ -53,7 +49,7 @@ For the inner loop, the individual gates are still the fastest way round:
 
 ```bash
 pre-commit run --all-files                    # lint + format + docstring coverage
-pytest --cov --cov-fail-under=0             # local collection; aggregate gate below
+pytest --cov=chemrefine --cov-fail-under=100  # 100% coverage; live tier deselected
 mypy                                          # type check (config in pyproject.toml)
 mkdocs build --strict                         # docs build with no warnings
 python scripts/mutation_gate.py               # critical predicates are *checked*, not just run
@@ -105,17 +101,10 @@ would run every gate green while checking the frontend not at all. Setting
 **Biome is the frontend's ruff.** `pre-commit` runs `biome check --write` over
 `src/chemrefine/gui/static/`: it formats the JavaScript and CSS and lints all
 three languages, with the settings and their reasons in `biome.jsonc`. It is
-configured with `language: node`, so on a machine with no Node the
+the one hook that is not `language: python`, so on a machine with no Node the
 first `pre-commit` run downloads one into `~/.cache/pre-commit`. The vendored
 bundles under `static/vendor/` are excluded — they must stay byte-identical to
 what upstream published.
-
-**Actionlint checks GitHub's workflow syntax and expression contexts.** The
-SHA-pinned pre-commit hook runs locally and through the existing CI lint job;
-pre-commit manages its Go environment. The custom CUDA runner label is declared
-in `.github/actionlint.yaml`. Optional ShellCheck/Pyflakes integrations are
-disabled so workflow validation does not depend on which snippet linters happen
-to be installed. Linting does not dispatch workflows or request a GPU runner.
 
 ### The gates above do not cover the `integration` tier
 

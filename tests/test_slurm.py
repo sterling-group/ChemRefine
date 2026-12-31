@@ -1276,11 +1276,11 @@ def _alive(pid: int) -> bool:
     A reaped-but-not-yet-collected child is present in the pid space and consuming
     nothing; that is stopped. "Still running" means a live state.
     """
-    status = subprocess.run(
-        ["ps", "-o", "state=", "-p", str(pid)], capture_output=True, text=True, check=False
-    )
-    state = status.stdout.strip()
-    return bool(state) and not state.startswith("Z")
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0]
+    except (ProcessLookupError, FileNotFoundError, IndexError):
+        return False
+    return state != "Z"
 
 
 def _await_stopped(pid: int, *, timeout: float = 5.0) -> None:

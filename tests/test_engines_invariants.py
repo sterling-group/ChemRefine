@@ -86,15 +86,12 @@ def _ctx(
         operation=operation,
         options={**_REQUIRED_OPTIONS.get(engine_name, {}), **options},
     )
-    engine = get_engine(engine_name)
-    template = None
-    if isinstance(engine, TemplateDriven):
-        suffix = engine.template_suffix
-        template = tmp_path / f"step1.{suffix}"
-        if not template.exists():
-            template.write_text(
-                "! ExtOpt Opt\n%pal nprocs 2 end\n" if suffix == "inp" else "", encoding="utf-8"
-            )
+    suffix = get_engine(engine_name).template_suffix
+    template = tmp_path / f"step1.{suffix}"
+    if not template.exists():
+        template.write_text(
+            "! ExtOpt Opt\n%pal nprocs 2 end\n" if suffix == "inp" else "", encoding="utf-8"
+        )
     return StepContext(
         step_cfg=step_cfg,
         step_dir=tmp_path,

@@ -2595,7 +2595,6 @@ def test_a_headless_session_gets_the_recipe_not_a_text_browser(
     monkeypatch.setattr(serve_mod, "create_server", lambda app, *, sockets: _FakeServer(created))
     monkeypatch.setattr(serve_mod, "socket", _fake_socket_module(binds, effective=21244))
     monkeypatch.setattr(serve_mod, "webbrowser", _fake_browser(opened))
-    monkeypatch.setattr(serve_mod.sys, "platform", "linux")
     monkeypatch.delenv("DISPLAY", raising=False)
     monkeypatch.setenv("SSH_CONNECTION", "10.0.0.5 50000 192.0.2.7 22")
     with caplog.at_level(logging.INFO, logger="chemrefine.gui.serve"):
@@ -2635,7 +2634,6 @@ def test_a_display_with_only_a_console_browser_still_gets_the_recipe(
     it forced the fake's return value to ``False``, while every real controller here
     returns ``True``.
     """
-    monkeypatch.setattr(serve_mod.sys, "platform", "linux")
     opened = _launch_capturing(monkeypatch, caplog, windowed=False)
     assert opened == []  # never invoked: a blocking console browser is not a route
     assert "ssh -L 21244:127.0.0.1:21244" in caplog.text
@@ -2677,8 +2675,6 @@ def test_a_session_with_no_browser_registered_at_all_opens_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ):
     """``webbrowser.get()`` raises ``Error`` when nothing is registered — that is a no."""
-
-    monkeypatch.setattr(serve_mod.sys, "platform", "linux")
 
     def raise_error(*_a: Any) -> Any:
         raise webbrowser.Error("no browser")
