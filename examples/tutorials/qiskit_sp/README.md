@@ -1,6 +1,9 @@
 # Qiskit electronic-structure examples
 
-Install `chemrefine[qiskit]`, then run from this directory:
+For a first calculation, follow [Qiskit in five minutes](../../../docs/get-started/qiskit.md).
+It uses the geometry, templates and saved integrals in this directory.
+
+For the three-solver comparison, install `chemrefine[qiskit]` and run from this directory.
 
 ```bash
 chemrefine run compare.yaml --dry-run

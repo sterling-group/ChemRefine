@@ -10,7 +10,7 @@ what to trust and what is hardened.
 | Input | How it executes |
 | --- | --- |
 | `*.slurm.header` templates | Shell fragments spliced into the generated job script and run by `bash` / `sbatch` |
-| `step{N}.py` templates (`mlip`, `pyscf`) | Rendered, then executed by the backend Python interpreter |
+| `step{N}.py` templates (`mlip`, `pyscf`, Qiskit `sp`) | Rendered, then executed by the backend Python interpreter |
 | `step{N}.inp` templates (`orca`) | Passed to ORCA, which can invoke external programs (e.g. ExtOpt wrappers) |
 | The YAML config | Selects engines and supplies the `executables:` paths that get invoked |
 
@@ -83,10 +83,10 @@ access control.
   opens nothing, so the token never reaches an `argv`. On a login node this is
   usually what happens anyway: with no graphical browser the launch declines to open
   one and prints the SSH forwarding recipe instead.
-- `/` and the static assets are deliberately **ungated** — they are the same files
-  the docs site publishes as the Playground and carry nothing about the tree. A
-  cross-origin page cannot use that to reach the API: the token rides a custom
-  header, which forces a CORS preflight the app does not answer.
+- `/` and the static assets are deliberately **ungated**. The local server adds
+  panels from installed engines to the page. Workflow and account data come
+  through the protected API. The token rides a custom header, which forces a
+  CORS preflight the app does not answer.
 - The chat panel's **API key is held in the page and nowhere else**. It is typed into
   the panel, sent with each agent request, and never written to `localStorage`, to a
   URL, or to a log — unlike the provider and model beside it, which are remembered.
@@ -97,6 +97,51 @@ access control.
   names**, carrying that key. That is the point of the feature — it is how a model is
   reached — but it means the GUI is not purely local once the panel is used, and the
   scheme is constrained to HTTP(S) at the one place every caller resolves through.
+
+### IBM Quantum credentials
+
+Use a trusted browser and check the host shown in **Qiskit · IBM Quantum**.
+With SSH forwarding, the GUI server, its OS credential manager and the local
+worker run on the remote machine. Anyone with the GUI session token can use
+the same account and launch controls you can. Keep the launch URL private.
+
+- **Find instances** sends the key from the masked field to the GUI server,
+  which contacts IBM Cloud. The field retains the key while you choose an
+  instance. **Verify and save connection** sends it again and clears the field.
+  Canceling also clears it. ChemRefine keeps the key out of browser storage,
+  URLs, workflow YAML and provider journals. Keep keys out of chat and keep
+  screenshots of instance listings private.
+- **Managed profile.** After verifying hardware access, ChemRefine stores the
+  key and the exact instance Cloud Resource Name (CRN) together in the OS
+  credential manager. If the keyring is unavailable, saving fails. Use the
+  alias, for example `chemrefine:lab`, in your workflow. **Disconnect** removes
+  only that local entry. If the key leaks, revoke it at IBM.
+- **Existing SDK profile.** A saved name such as `lab` uses the IBM Runtime
+  SDK's own account storage. ChemRefine leaves that entry in place. Each worker
+  needs access to the selected profile on its host.
+
+### Approval for new IBM jobs
+
+The [local GUI](../engines/qiskit-hardware.md#use-the-local-gui) allows new IBM
+jobs only on a verified Open Plan instance with available resource units (RU).
+Use local dispatch, one account, instance and backend, and job or batch mode.
+The GUI enforces `free_only: true` and `resubmission_policy: refuse_unresolved`.
+The agent and the static Playground cannot approve hardware.
+
+After the live balance check, type the exact backend name and choose
+**Authorize real hardware and start** within two minutes. The one-use
+approval covers the saved YAML, action, target step, backend and resolved
+instance. While **Run** shows **starting**, the detached driver checks the
+file and instance again. The worker verifies the instance fingerprint, plan
+and balance before submitting work. A balance check reserves no RU. One launch
+can submit multiple jobs, and a later refusal can leave earlier jobs running.
+Check the [provider journal](../engines/qiskit-recovery.md) before retrying,
+even if **Run** shows **failed**.
+
+On the CLI, [hardware authorization](../engines/qiskit-hardware.md#authorize-a-specific-qpu)
+requires `--allow-hardware BACKEND` for that invocation. Free-only execution
+is the default. A non-Open plan can incur charges and also requires an explicit
+opt-out with `free_only: false`, a named account and the exact instance CRN.
 
 ### Data at rest
 

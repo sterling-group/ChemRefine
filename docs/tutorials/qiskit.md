@@ -4,6 +4,10 @@ Compare exact and variational energies for H₂, measure an independent Bell
 circuit, then reuse a different circuit for each of two surviving geometries.
 All examples here run on a local CPU and require no hardware account.
 
+For setup and a known energy to check, start with
+[Qiskit in five minutes](../get-started/qiskit.md). For a visual walkthrough
+of the measurement results, use [H₂ in the Qiskit GUI](qiskit-gui.md).
+
 To measure the full molecular Hamiltonian and compare ideal sampling with
 simulated device noise, try the [offline H₂ benchmark](../engines/qiskit-hardware.md).
 It uses the additional `qiskit-runtime` profile. Choose

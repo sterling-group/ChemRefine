@@ -56,25 +56,31 @@ pip install "chemrefine[qiskit]"
 The [install guide](https://sterling-group.github.io/ChemRefine/get-started/install/)
 lists every engine, backend and extra, and covers GPU setup.
 
-The [Qiskit guide](https://sterling-group.github.io/ChemRefine/engines/qiskit/)
-covers single-point energies, electronic properties, dynamics, circuit analysis
-and resource estimates under `engine: qiskit`. The
-[H₂ tutorial](https://sterling-group.github.io/ChemRefine/tutorials/qiskit/)
-shows how to reuse each surviving structure's circuit with `source: previous`.
-The [H₂ hardware benchmark](https://sterling-group.github.io/ChemRefine/engines/qiskit-hardware/)
-compares exact, variational and sampled energies offline, including a noisy
-IBM device simulation. Its `mitigated.yaml` example independently controls
-TREX, zero-noise extrapolation and Z symmetry verification.
-Use `chemrefine qiskit estimate` to review the
-optional QPU workload. Real submissions require explicit authorization
-for the selected backend.
+## Try Qiskit locally
 
-The [support status](https://sterling-group.github.io/ChemRefine/engines/qiskit-status/)
-lists working paths and known bugs. The
-[checkpoint guide](https://sterling-group.github.io/ChemRefine/engines/qiskit-checkpoints/)
-shows how to retain integrals and final preparations for replay. Optional providers
-are installed separately; CUDA Aer is a classical simulator, while IBM hardware
-uses the Runtime provider.
+> **Previewing an unreleased checkout?** The links below point to the
+> published site. For this checkout, run `python -m pip install -e '.[qiskit]'`
+> from the repository root. Read `docs/get-started/qiskit.md` and
+> `docs/tutorials/qiskit-gui.md`, or preview the site locally with
+> `python -m pip install -e '.[docs]'` followed by `mkdocs serve`.
+
+[Qiskit in five minutes](https://sterling-group.github.io/ChemRefine/get-started/qiskit/)
+checks three qubit mappings and calculates the ground-state energy of H₂
+on one CPU core. With the molecular extra installed, run
+`chemrefine qiskit qualify` and look for three passes near −1.137306 hartree.
+No IBM account is needed.
+
+- [Follow the GUI walkthrough](https://sterling-group.github.io/ChemRefine/tutorials/qiskit-gui/)
+  to compare ideal and noisy measurements, inspect shot counts and review an
+  optional hardware request. The [H₂ benchmark](https://sterling-group.github.io/ChemRefine/engines/qiskit-hardware/)
+  also covers the command line. Real jobs require explicit authorization.
+- [Run the molecular tutorial](https://sterling-group.github.io/ChemRefine/tutorials/qiskit/)
+  to compare solvers, measure a Bell circuit and reuse a preparation per structure.
+- [Choose a workflow](https://sterling-group.github.io/ChemRefine/engines/qiskit/)
+  for energies, properties, dynamics, circuit analysis or resource estimates.
+  Check the [support status](https://sterling-group.github.io/ChemRefine/engines/qiskit-status/)
+  and [checkpoint guide](https://sterling-group.github.io/ChemRefine/engines/qiskit-checkpoints/)
+  before a research run.
 
 ## Run
 

@@ -47,7 +47,8 @@ the documented convergence, sector and approximation checks.
 | Circuit cutting | Manual gate/wire cuts, partitions and automatic width planning, followed by physical sampling and signed reconstruction. | Working optional addon workflow. High sampling overhead can defeat narrow widths; automatic search need not prove optimality. No reconstruction standard error is inferred. | [Circuit cutting](qiskit-cutting.md) |
 | Endpoint spacetime postselection | Signed coherent Pauli checks around Clifford payloads in an explicitly nonideal Aer model; retained joint counts and conditional estimates. | Experimental local simulation. Implements endpoint checks; distributed check search, non-Markovian learning and hardware execution are unsupported. | [Spacetime checks](qiskit-spacetime.md) |
 | IBM Runtime and mitigation | Explicit executor/legacy APIs, layout-aware primitives, batching and mode ownership, typed mitigation, durable journals and known-ID retrieval. | Experimental. Physical checks cover small executor jobs on Kingston. Other targets, modes and device calibrations can differ. | [H₂ benchmark](qiskit-hardware.md), [Runtime](qiskit-runtime.md), [Recovery](qiskit-recovery.md) |
-| Artifacts, cache and GUI | Portable integrals, bound logical circuits, determinant states and experiment bundles; payload-integrity checks, cache invalidation, provenance and schema-driven GUI editing/errors. | Working local contracts and public CPU/CUDA pipeline paths. Preserve whole bundles; GUI validation is not visual browser acceptance or hardware certification. | [Handoffs](qiskit-handoffs.md), [Artifacts](qiskit-experiment.md#outputs-and-recovery) |
+| Artifacts and cache | Portable integrals, bound logical circuits, determinant states and experiment bundles with integrity checks, cache invalidation and provenance. | Preserve each complete bundle to reproduce or verify results. | [Handoffs](qiskit-handoffs.md), [Artifacts](qiskit-experiment.md#outputs-and-recovery) |
+| Local GUI | Edit component settings, estimate work, review IBM resource units (RU) and inspect quantum results alongside structure energies. | Read-only results require XYZ inputs. The GUI authorizes new hardware jobs only on a verified Open Plan instance with local dispatch. | [GUI walkthrough](../tutorials/qiskit-gui.md), [GUI checks](#what-the-gui-checks-exercised) |
 
 ## Validation and performance tools
 
@@ -59,10 +60,9 @@ does not replace the deliberately separate integration, performance or GPU runs.
 Provider compatibility jobs exercise selected lower-bound and current package
 stacks, retain environment and execution reports, and reject missing or skipped
 required numerical checks. The aggregate coverage gate combines the ordinary
-suite with separate provider workers. Coverage records execution; the mutation
-gate additionally checks selected scientific predicates. GUI validation covers
-configuration, nested component editing and failure records, with visual browser
-acceptance remaining separate.
+suite with separate provider workers. Coverage records which lines and branches
+ran. The mutation gate checks whether the tests detect changes to selected
+scientific predicates.
 
 The standalone `scripts/quantum_validation.py` tool captures command outcomes,
 source fingerprints and worker environments. `scripts/quantum_audit.py` records
@@ -123,6 +123,25 @@ remaining failures.
 | Direct numerical dependency | SciPy is declared in the optional Qiskit core rather than relying on transitive installation. |
 | CUDA workflow runner paths | The manual workflow initializes temporary runner paths during execution. It requires the configured dedicated runner and reviewed `main`; successful local GPU checks do not establish a hosted workflow run. |
 
+## What the GUI checks exercised
+
+The default suite uses Flask tests and Node to check the local API, form
+edits, approval rules, driver status and results. For a browser check, follow
+the [offline GUI checklist](../developer/quantum-validation.md#check-the-local-gui).
+
+Separate local Chromium checks used installed wheels. The build at
+`4b3f4e0a` displayed all four H₂ steps and a standalone Bell measurement,
+including its 4,096 shots. Simulated IBM responses exercised account setup,
+device selection, RU display, approval and disconnect. At `ddef61c0`,
+delayed local processes exercised both a refusal before the run lock and
+a successful transition from **starting** through **running** to **finished**.
+Changing the simulated instance blocked execution even with the same device
+and balance.
+
+These browser checks used no QPU time. A separate read-only check verified
+access to Kingston on an Open Plan instance. The historical measurements
+below used physical hardware.
+
 ## What the Kingston checks exercised
 
 The original December 2026 tests on IBM Kingston used Runtime 0.50 in job mode with
@@ -153,13 +172,12 @@ spacetime postselection.
 
 ## Unverified and unsupported scope
 
-Physical IBM hardware submission, real remote calibration quality, provider
-availability and billing behavior have not been certified by local fake-backend
-tests. Synthetic calibration validation for PEC/PEA is not a hardware calibration
-claim. Multi-node SLURM, distributed multi-GPU scaling and visual browser
-acceptance are also unverified. A successful local CUDA statevector job establishes
-that specific simulator path, not every exposed Aer method or precision/workload
-combination.
+The GUI still needs verification across browsers and with a live QPU
+submission. Simulations cannot establish physical calibration quality,
+provider availability or billing behavior. PEC/PEA calibration checks used
+synthetic data. Multi-node SLURM and distributed multi-GPU scaling remain
+unverified. A successful CUDA statevector test covers only the tested
+simulator, precision and workload.
 
 The `sp` operation does not provide nuclear gradients, geometry optimization or
 frequency analysis. Standalone classical FCI/CASCI, CASSCF, coupled-cluster,

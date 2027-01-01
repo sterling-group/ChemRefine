@@ -5,6 +5,11 @@ solvers use the same stored STO-3G integrals for neutral singlet Hâ‚‚ at 0.735 Ã
 Parity mapping reduces the four spin orbitals to two qubits. Both samplers
 measure the same optimized VQE circuit with the same Hamiltonian.
 
+For the [illustrated GUI walkthrough](../../../docs/tutorials/qiskit-gui.md),
+save the local and hardware copies in this directory and use the same fresh
+`output_dir` in both. Preserve the simulated step 4 and configure hardware
+in step 5 only. You can cancel at review without submitting a job.
+
 Choose the configuration by the output you want. Each hardware extension
 shares its first four steps with the corresponding local workflow.
 

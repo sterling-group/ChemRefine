@@ -12,13 +12,12 @@ Qiskit IBM Runtime **0.50** API. Install the `qiskit-runtime` backend profile an
 `implementation: legacy_v2` selects the deprecated server-side V2 primitives; it
 does not follow the package's changing top-level aliases.
 
-**Working locally:** the executor and legacy V2 adapters have numerical
-validation against the Runtime 0.50 SDK's noisy fake backends. Executor TREX and
-gate-folding ZNE, sampling and layout-aware fidelity run through these local
-paths. **Unverified on real hardware:** this validation does not demonstrate a
-successful IBM hardware run, remote calibration quality, account access,
-session behavior on the service or billing. See the
-[support status](qiskit-status.md) for the branch's validation boundaries.
+The local validation uses Runtime 0.50 fake backends for both primitive
+interfaces, including executor TREX, gate-folding ZNE, sampling and
+layout-aware fidelity. [Historical Kingston experiments](qiskit-status.md#what-the-kingston-checks-exercised)
+used a physical QPU. The [GUI checks](qiskit-status.md#what-the-gui-checks-exercised)
+cover local execution, simulated approvals and read-only account access.
+For a first comparison, use the [illustrated GUI guide](../tutorials/qiskit-gui.md).
 
 Select `fake_backend` for a local noisy fake backend. It requires neither an IBM
 account nor network access.

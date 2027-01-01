@@ -5,6 +5,9 @@ type of result. `options.algorithm` chooses the method.** Only a single point
 updates the energy used to rank structures. A report can follow each surviving
 structure or run once on an independent input.
 
+[First H₂ calculation](../get-started/qiskit.md){ .md-button .md-button--primary }
+[GUI walkthrough](../tutorials/qiskit-gui.md){ .md-button }
+
 ## Choose a workflow
 
 | What do you want to calculate? | Operation | Start here |
@@ -177,11 +180,33 @@ to read existing bundles or run a local calculation.
 
 ## Troubleshooting
 
-| Symptom | Check |
+### Installation and devices
+
+| Symptom | What to check |
 | --- | --- |
-| A method is unavailable for this operation | Find its group in the table above and verify `algorithm.name` and the selected worker. |
-| A linked input is missing | Check the [source step, state and allowed products](qiskit-experiment.md#link-a-report-to-a-structure). Preserve both JSON and NPZ files. |
-| A provider rejected a device or a solver stopped early | Check [single-point diagnostics](qiskit-sp.md#troubleshooting) and [known limitations](qiskit-status.md#known-bugs-and-incomplete-behavior). |
-| A job was interrupted | Inspect [provider recovery](qiskit-recovery.md) and the [checkpoint guide](qiskit-checkpoints.md) before rerunning. |
+| No `qiskit` command or missing Python package | Activate the intended environment. From the checkout root, run `python -m pip install -e '.[qiskit]'` and [check the three mappings](../get-started/qiskit.md). For the GUI simulator, use the [combined install](../tutorials/qiskit-gui.md#open-the-offline-example). |
+| Imports work in a shell but the worker fails | Run `chemrefine backends list`. Check the step's `options.backend_python` first, then the managed environment, then the current Python. See [provider installation](installing.md#qiskit-nature). |
+| Missing template, geometry or integral bundle | Run from the full checkout. Keep the YAML beside its example files and retain sibling folders. The solver needs the referenced NPZ payload as well as its JSON descriptor. |
+| **Quantum execution** or IBM controls missing | Launch `chemrefine gui` locally and open a saved Qiskit workflow. The [static playground](../playground.md) builds YAML only. The execution controls appear for methods that use a sampler or estimator. |
+| Aer detects only a CPU, or cuTensorNet fails | Run `python -c 'from qiskit_aer import AerSimulator; print(AerSimulator().available_devices())'` in the selected worker. The default Aer extra is CPU-only. Check [CUDA builds and tested methods](installing.md#aer-cuda-working-paths-and-known-failures) before selecting `device: cuda`. |
+
+### IBM access and resource units
+
+| Symptom | What to check |
+| --- | --- |
+| Cannot save a connection | Install `qiskit-runtime` in the environment running the GUI or CLI. Unlock the host's credential manager. An SSH session needs access to the remote keyring. A duplicate name needs a new alias. See [credential handling](../internals/security.md#ibm-quantum-credentials). |
+| Key rejected or no accessible instance | Use an IBM Cloud API key in the masked field or hidden CLI prompt. Check the key's account and access to the selected instance. Distinguish a managed alias such as `chemrefine:lab` from the SDK name `lab`. [Connect to IBM](qiskit-hardware.md#use-an-instance-bound-ibm-account). |
+| Device unavailable or instance changed | Refresh **Check devices and balance**. Check the provider, instance and device status. If a profile was relinked, review the new instance and balance before a fresh approval. |
+| RU missing, zero or blocked | Check `limit_ru`, `consumed_ru`, `remaining_ru` and `limit_reached` using [read-only discovery](qiskit-hardware.md#check-devices-and-allocation). The allocation alone cannot authorize work. If the shared plan is exhausted, stay on the simulator until IBM confirms capacity. |
+
+### Workflows and results
+
+| Symptom | What to check |
+| --- | --- |
+| A method is unavailable for this operation | Find it in the [component tables](#built-in-components). Check `algorithm.name`, the operation and the selected worker. |
+| A linked input is missing or the job count is unknown | Check the [source step and requested state](qiskit-experiment.md#link-a-report-to-a-structure). For H₂, check the four local rows with `chemrefine qiskit report lab.yaml` from the example directory. Use the same output directory and consistent [GUI saves](../tutorials/qiskit-gui.md#check-the-balance-and-configure-step-5). Adaptive methods can still have unknown counts. |
+| The energy table repeats the VQE value, or a standalone report has no row | Select the report under **Run → results for step**. [Quantum results](../tutorials/qiskit-gui.md#run-and-read-the-results) reads the measured observable from the artifact. The CSV retains the parent energy. |
+| A solver stops early or convergence is missing | Inspect [single-point diagnostics](qiskit-sp.md#troubleshooting) and [known limitations](qiskit-status.md#known-bugs-and-incomplete-behavior). A finite result alone cannot establish convergence. |
+| A driver failed or an IBM request was interrupted | Read the driver log and [provider journal](qiskit-recovery.md#local-inspection-and-explicit-retrieval) before retrying. Check whether IBM accepted the original request. A new run can repeat completed work. |
 
 For extensions, see [register a component](../developer/qiskit-components.md).

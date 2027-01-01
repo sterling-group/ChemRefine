@@ -137,6 +137,7 @@ nav:
   - Get started:
       - Install: get-started/install.md
       - Your first run: get-started/first-run.md
+      - Qiskit in five minutes: get-started/qiskit.md
       - Upgrading from v1: get-started/upgrading-from-v1.md
   - Tutorials:
       - tutorials/index.md
@@ -145,6 +146,7 @@ nav:
       - Host-guest docking: tutorials/host_guest.md
       - Training a potential: tutorials/mlip_training.md
       - Qiskit energies and measurements: tutorials/qiskit.md
+      - H₂ in the Qiskit GUI: tutorials/qiskit-gui.md
       - Redox properties: tutorials/redox.md
       - Spin states: tutorials/spin.md
   - Writing a workflow:

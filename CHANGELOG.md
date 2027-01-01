@@ -40,15 +40,22 @@ for those and the full map.
   before resuming, especially for remote jobs.
 - **Qiskit measurement and hardware planning.** Compare H₂ energies with
   `chemrefine qiskit report`, count planned circuits, jobs and shots with
-  `qiskit estimate`, and inspect a device snapshot with `qiskit devices`.
+  `chemrefine qiskit estimate`, and inspect devices with `chemrefine qiskit devices`.
   A linked measurement can select `observable: hamiltonian` to restore the
-  source's energy offsets. The [benchmark guide](https://sterling-group.github.io/ChemRefine/engines/qiskit-hardware/)
-  covers offline simulation, explicit IBM usage queries and the new
-  `--allow-hardware BACKEND` requirement for real submissions.
-- **Qiskit account and reference checks.** Use `chemrefine qiskit instances`
-  and `connect` to select an IBM instance and store its key in the OS credential
-  manager. Use `journal` to read saved provider requests offline and `qualify`
-  to check three exact H₂ mappings against a fixed FCI energy.
+  source's energy offsets. Use `chemrefine qiskit qualify` to check three
+  exact H₂ mappings against a fixed FCI energy.
+- **Qiskit in the [local workflow builder](https://sterling-group.github.io/ChemRefine/tutorials/qiskit-gui/).**
+  Choose a simulator or IBM device, edit sampler and estimator limits, and
+  review the workload before launch. **Run** tracks startup through exit and
+  shows measured energies, uncertainties and shot counts separately from
+  parent structure energies. Standalone reports work without a `steps.csv` row.
+- **IBM connections and hardware approval.** Connect through the GUI or
+  `chemrefine qiskit connect NAME` to save a verified instance and API key
+  in the OS credential manager. Existing named SDK profiles also work.
+  The GUI requires a one-use approval for the saved workflow, device and
+  exact Open Plan instance. The CLI defaults to free-only execution and
+  requires `--allow-hardware BACKEND` for new submissions. Inspect saved
+  requests offline with `chemrefine qiskit journal DIRECTORY`.
 - **Qiskit error mitigation.** The `pauli_estimation` properties calculation
   reuses a saved preparation with independently selectable TREX, gate-folding
   ZNE and Z symmetry verification. The H₂ examples show how to compare
@@ -62,6 +69,10 @@ for those and the full map.
   existing shot budget for groups whose pilots miss rare outcomes. The
   production counts still determine the reported covariance and standard error.
 
+- **Qiskit onboarding.** [Qiskit in five minutes](https://sterling-group.github.io/ChemRefine/get-started/qiskit/)
+  walks through a local H₂ calculation with a known result. An illustrated GUI
+  walkthrough covers simulated measurements and a hardware review that can
+  be canceled before submission.
 - **Qiskit support and checkpoint guides.** A consolidated feature-status table
   distinguishes validated execution, known bugs, experimental domains and
   unverified hardware paths. Reproducibility instructions show how to preserve
@@ -580,6 +591,13 @@ for those and the full map.
 
 ### Changed
 
+- **[IBM usage in JSON](https://sterling-group.github.io/ChemRefine/engines/qiskit-hardware/#reading-resource-units).**
+  Scripts using development builds of `chemrefine qiskit devices --json`
+  or `chemrefine qiskit estimate CONFIG --account-name NAME --json` should
+  read `usage.allocation_ru`, `usage.limit_ru`, `usage.consumed_ru` and
+  `usage.remaining_ru` in place of the old seconds fields. Missing amounts
+  are `null`. Check `usage.limit_reached` separately for a shared plan limit.
+  Resource units (RU) have no fixed conversion to seconds.
 - **An explicit `operation:` is held to its engine's vocabulary.** A value outside the
   vocabulary an engine declares is refused when the run starts, before any step computes,
   and `chemrefine validate` reports it on the step's `operation` field; v1.3.1 checked one

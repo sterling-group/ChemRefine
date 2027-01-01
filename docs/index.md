@@ -65,7 +65,8 @@ pip install chemrefine
 | see a complete study, start to finish | **[Tutorials](tutorials/index.md)** |
 | know what can go in the YAML | **[Writing a workflow](workflow/configuration.md)** |
 | know which engines and backends there are | **[Engines & backends](engines/index.md)** |
-| compute quantum molecular energies | **[Qiskit tutorial](tutorials/qiskit.md)** |
+| check a quantum chemistry installation | **[Qiskit in five minutes](get-started/qiskit.md)** |
+| compare H₂ energies and measurements | **[Qiskit tutorial](tutorials/qiskit.md)** or **[GUI walkthrough](tutorials/qiskit-gui.md)** |
 | save quantum inputs and preparations for replay | **[Reproducible checkpoints](engines/qiskit-checkpoints.md)** |
 | run it on a cluster, or fix a run that failed | **[Running a workflow](running/cli.md)** |
 | understand how it works inside | **[Internals](internals/architecture.md)** |

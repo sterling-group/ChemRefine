@@ -5,6 +5,9 @@ on a local CPU, then measures that same state with an ideal sampler and a
 noisy IBM device simulation. The optional fifth step measures the saved
 state on a quantum processor (QPU). The optimizer stays local in both cases.
 
+Prefer a browser? [Run this comparison in the local GUI](../tutorials/qiskit-gui.md).
+For the CLI, start below.
+
 ## Run the offline comparison
 
 From a source checkout, install `python -m pip install -e '.[qiskit-runtime]'`.
@@ -13,7 +16,7 @@ profiles with `chemrefine backends install qiskit qiskit-runtime`.
 The molecular and ideal steps use `qiskit`. The IBM simulator uses
 `qiskit-runtime` with Qiskit IBM Runtime 0.50.x.
 
-The [example directory](https://github.com/sterling-group/ChemRefine/tree/main/examples/tutorials/qiskit_hardware)
+The directory `examples/tutorials/qiskit_hardware/`
 contains two local workflows. Start with `input.yaml` for measured
 counts or go straight to the [mitigated estimator](#run-the-mitigated-estimator)
 to apply noise corrections. The commands below need no IBM account.
@@ -61,7 +64,7 @@ The measurement steps use `source: {step: vqe}` and
 `observable: hamiltonian`. ChemRefine measures the saved active Hamiltonian,
 including its identity coefficient, then restores nuclear repulsion and any
 inactive-space offsets exactly once. The reports preserve the VQE energy in
-`outputs/steps.csv`. Use `qiskit report` to see the measured energies.
+`outputs/steps.csv`. Use `chemrefine qiskit report input.yaml` to see the measured energies.
 
 The report command checks this specific four- or five-step H₂ workflow.
 It reads the cache, source references, bundles and Runtime journals locally.
@@ -146,9 +149,10 @@ predict device time. Folding increases the number of gates per circuit.
 Use the [independent correction settings](qiskit-runtime.md#compare-estimator-corrections)
 to change one control at a time. The sampler in `input.yaml` allocates
 shots differently, so compare against an unmitigated **estimator** when
-testing the effects of mitigation. The
-[repeated local study](https://github.com/sterling-group/ChemRefine/tree/main/examples/tutorials/qiskit_hardware#compare-trex-and-zne-offline)
-shows how to hold total shots fixed across runs.
+testing the effects of mitigation. For repeated trials, see **Compare TREX
+and ZNE offline** in `examples/tutorials/qiskit_hardware/README.md`. The
+included `mitigation.py` script keeps the total shot budget fixed across
+the matched comparisons.
 
 To reproduce the **8,064-shot comparison** with YAML, keep the H₂ layout
 and preparation fixed. Change these values together in the estimator
@@ -167,8 +171,8 @@ Use plain integers without thousands separators in YAML. Leave
 The two uncalibrated rows use no measurement twirling.
 
 For a matched-budget comparison at 8,064, 16,128, 32,256 or 64,512 shots,
-use the [Kingston shot sweep](https://github.com/sterling-group/ChemRefine/tree/main/examples/tutorials/qiskit_kingston_sweep)
-in `examples/tutorials/qiskit_kingston_sweep/`. It compares Z verification
+use the Kingston shot sweep in `examples/tutorials/qiskit_kingston_sweep/`.
+Its `README.md` pairs the YAML files by shot count. It compares Z verification
 alone against Z verification with TREX and ZNE. The `sweep.py` script
 compares saved results locally and leaves missing QPU measurements blank.
 
@@ -241,63 +245,29 @@ use the separate [resource estimation methods](qiskit-resources.md).
 
 ## Use the local GUI
 
-From the checkout root, start the existing workflow builder with a local example.
+[Follow the illustrated H₂ walkthrough](../tutorials/qiskit-gui.md){ .md-button .md-button--primary }
+
+The local GUI can run the four-step sampler example, display the
+measured energies and prepare step 5 for review. From the checkout root,
+open the offline example first.
 
 ```bash
 python -m pip install -e '.[gui,qiskit-runtime]'
 chemrefine gui examples/tutorials/qiskit_hardware/input.yaml
 ```
 
-1. Expand **Qiskit · IBM Quantum** in the Builder. **Estimate saved workflow**
-   reads the local files and shows the expected jobs, shots and per-adapter
-   limits for a fresh pass. Unknown counts can depend on the optimizer, the
-   surviving structures or an upstream Hamiltonian.
-2. For the offline example, keep **FakeManilaV2**. Choose **Run** in the
-   right pane. After completion, select each step under **results for step**.
-   **Quantum results** reads the verified artifacts. Steps 3 and 4 show their
-   measured energy, standard error and shot totals separately from the
-   parent VQE energy in the structure table. Hover over a value to inspect
-   its full precision. This view covers surviving structures and standalone
-   reports with XYZ seeds. CSV conversion would write files, so the read-only
-   viewer skips CSV workflows.
-3. For real devices, enter an existing SDK profile or a name such as
-   `chemrefine:lab` under **Saved account**. To create the latter, expand
-   **Connect an IBM Cloud API key**, type `lab`, enter the key in the masked
-   field and choose **Find instances**. Select the exact instance, then
-   **Verify and save connection**. Use a private local browser or an SSH
-   tunnel. The OS credential manager is on the machine running ChemRefine.
-   **Disconnect** removes only that managed entry. Keep keys out of YAML,
-   chat, screenshots and command lines.
-4. **Check devices and balance** reads the active instance's plan, available
-   devices and native resource units (RU). Unknown values stay unknown.
-   A positive balance can change before a job starts. This check reserves
-   nothing. For the H₂ sampler benchmark, open `hardware.yaml`, keep steps
-   1–4 unchanged and apply the selected device in **Quantum execution** on
-   step 5. This preserves the simulated measurement in step 4. For a new Runtime
-   selection the hardware defaults are four jobs and 8,192 nominal shots per
-   adapter. Check existing limits and physical qubit layouts when switching
-   from a simulator. Validate and save the edited workflow as a separate file.
-5. Choose **Resume** under **Run** to reuse the benchmark's local results.
-   Review the saved file, action and device. **Check IBM access and balance**
-   reads the current RU balance and shows a short fingerprint of the IBM
-   instance. Type the exact backend name and choose **Authorize real hardware
-   and start** only when ready. Approval expires after two minutes and applies
-   once. Editing the file or pointing the account at another instance requires
-   a new review, even if both instances have the same device and plan.
-6. Watch **Run**. While the driver checks IBM access, the panel shows
-   **starting** and blocks a second launch. It shows **running** once it
-   observes the run lock, then **finished** or **failed** when the driver
-   exits. A refusal can go straight from **starting** to **failed**.
-   Check the driver log and provider journal before retrying. If the GUI
-   server restarts, it can still read the lock and logs, but loses its
-   connection to the detached process.
+| Stage | File to open | What to do |
+| --- | --- | --- |
+| Local comparison | `input.yaml` | Set `output_dir` to `./outputs_gui`, save as `local.yaml` alongside the example and run steps 1–4. Keep `FakeManilaV2` in step 4. |
+| Optional QPU preparation | `hardware.yaml` | Set the same `output_dir`. Apply the selected device in **Quantum execution** on **step 5 only**. Save as `lab.yaml` in the same directory. |
+| Review | `lab.yaml` | Confirm the four cached results with `chemrefine qiskit report lab.yaml`. Choose **Resume**, review the QPU subtotal and **Cancel** to stop before submission. |
 
-The local GUI requires one backend, account and instance for new jobs,
-local dispatch, `free_only: true`, an available Open Plan balance, job or
-batch mode and `resubmission_policy: refuse_unresolved`. Fake devices and
-known-ID retrieval create no new hardware jobs. Neither the agent nor the
-static playground can approve hardware. The CLI has its own explicit
-[hardware authorization](#authorize-a-specific-qpu) procedure.
+Save both copies through the GUI so their cache inputs match. The
+[GUI walkthrough](../tutorials/qiskit-gui.md#review-without-submitting)
+explains how to recognize the live check, one-use approval and driver status.
+The GUI allows new jobs only with local dispatch, a single backend, account
+and instance, a verified Open Plan balance, job or batch mode,
+`free_only: true` and `resubmission_policy: refuse_unresolved`.
 
 ## Use an instance-bound IBM account
 

@@ -30,7 +30,7 @@ separately from the nonconstant normalization.
 `save_integrals` and `load_integrals` are the Python exchange functions. A producing
 engine must explicitly supply valid MO tensors; this feature does not extract them
 automatically from an ORCA/PySCF output or track orbital changes after a geometry
-update. The [integral-input example](https://github.com/sterling-group/ChemRefine/tree/main/examples/tutorials/qiskit_integrals)
+update. The [integral-input example](../get-started/qiskit.md#2-run-the-workflow)
 uses a supplied H₂ bundle and the exact quantum reference solver.
 
 Paths resolve against the YAML file. The scheduler/cache layer hashes both the
@@ -138,7 +138,7 @@ missing payload invalidates reuse; parsing and cache rebuilding do not contact a
 provider. In the Python API, `run_problem(..., options={"algorithm": "vqe", "circuit_export": {}})`
 returns transient `result.circuits`; call `save_circuit` to persist them.
 
-The [two-step example](https://github.com/sterling-group/ChemRefine/tree/main/examples/tutorials/qiskit_handoffs)
+The two-step example in `examples/tutorials/qiskit_handoffs/input.yaml`
 solves H₂ from stored integrals, exports its VQE preparation, then measures `IIZZ`
 (alpha-particle parity) with `operation: properties` and `pauli_measurement`.
 It supplies the path to a single circuit explicitly. Run it from its directory with
@@ -146,6 +146,11 @@ It supplies the path to a single circuit explicitly. Run it from its directory w
 providers, or set `backend_python` to a compatible interpreter on both steps.
 The artifact step passes molecular structures and their canonical energy through
 unchanged; its measured observable lives in the experiment artifact.
+
+??? example "Inspect the shipped two-step workflow"
+    ```yaml
+    --8<-- "examples/tutorials/qiskit_handoffs/input.yaml"
+    ```
 
 Circuit inputs accept either these JSON/NPZ bundles or raw QPY. Typed dependency
 discovery includes the bundle's numeric payload. Orbital and Majorana shadow

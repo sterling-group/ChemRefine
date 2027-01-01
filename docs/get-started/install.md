@@ -76,14 +76,21 @@ the Qiskit examples, add the relevant backend profile as described below.
 
 ## Add Qiskit
 
-The core installation can discover and validate `qiskit` operations. Running a
-molecular calculation or report requires the selected optional stack.
+New to Qiskit? [Check your installation in five minutes](qiskit.md) using
+an H₂ calculation on one CPU core. The core installation can discover and
+validate `qiskit` operations. Install a provider to run the calculation.
 
 | Calculation | Install in the active environment | Managed backend |
 | --- | --- | --- |
 | Molecular exact/VQE/ADAPT with the XYZ/PySCF driver | `python -m pip install "chemrefine[qiskit]"` | `chemrefine backends install qiskit` |
 | Local Aer expectation values or finite shots | `python -m pip install "chemrefine[qiskit-aer]"` | `chemrefine backends install qiskit-aer` |
+| [Local GUI and IBM device simulation](../tutorials/qiskit-gui.md) | `python -m pip install "chemrefine[gui,qiskit-runtime]"` | `chemrefine backends install qiskit qiskit-runtime` |
 | UCJ/LUCJ, SQD and fermionic preparation | `python -m pip install "chemrefine[qiskit-fermionic]"` | `chemrefine backends install qiskit-fermionic` |
+
+For **Connect an IBM Cloud API key**, install `gui` and `qiskit-runtime`
+in the environment running the GUI itself, even with a separate worker.
+The [account guide](../engines/qiskit-hardware.md#use-an-instance-bound-ibm-account)
+explains where the OS credential manager stores the connection.
 
 For a checkout, replace the pip package specifier with `-e ".[qiskit]"`,
 `-e ".[qiskit-aer]"` or the corresponding extra. The driver-independent Python
