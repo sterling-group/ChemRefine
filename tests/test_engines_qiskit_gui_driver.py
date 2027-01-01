@@ -14,9 +14,10 @@ import yaml
 from chemrefine import agent_tools, recovery
 from chemrefine.engines.qiskit import gui_run, hardware
 from chemrefine.errors import ConfigError, JobSubmissionError
-from chemrefine.hardware_access import allow_hardware, require_hardware
+from chemrefine.hardware_access import allow_hardware, require_hardware, worker_environment
 
 _TARGET = "test_device"
+_BINDING = hashlib.sha256(b"reviewed-instance").hexdigest()
 
 
 def _workflow(tmp_path, **placement):
@@ -66,6 +67,7 @@ def worker(tmp_path, monkeypatch):
     workflow = gui_run.Workflow(
         path=path,
         digest=hashlib.sha256(path.read_bytes()).hexdigest(),
+        instance_fingerprint=_BINDING,
         action=recovery.Action.RERUN,
         target=1,
     )
@@ -74,6 +76,7 @@ def worker(tmp_path, monkeypatch):
             "backends": [{"name": _TARGET, "operational": True, "status": "active"}],
             "usage": {
                 "scope": "active_instance",
+                "instance_fingerprint": _BINDING,
                 "plan": "open",
                 "limit_ru": 3,
                 "consumed_ru": 1,
@@ -101,9 +104,11 @@ def test_worker_executes_only_the_checked_config_and_revokes_access_on_exit(work
         return devices.return_value
 
     def run(config, action, target):
-        devices.assert_called_once_with(account_name="lab", instance="test")
+        devices.assert_called_once_with(account_name="lab", instance="test", include_binding=True)
         assert config == reviewed and action is recovery.Action.RERUN and target == 1
-        require_hardware(_TARGET)
+        assert require_hardware(_TARGET) == _BINDING
+        env = worker_environment()
+        assert env and env["CHEMREFINE_WORKER_HARDWARE_TARGET"] == f"{_TARGET}:{_BINDING}"
         with pytest.raises(ConfigError, match="other_device"):
             require_hardware("other_device")
         if fails:
@@ -144,7 +149,7 @@ def test_worker_entrypoint_rechecks_live_open_plan_before_execution(worker, monk
     with pytest.raises(SystemExit) as result:
         runpy.run_module(module, run_name="__main__", alter_sys=True)
     assert result.value.code == ConfigError.exit_code
-    devices.assert_called_once_with(account_name="lab", instance="test")
+    devices.assert_called_once_with(account_name="lab", instance="test", include_binding=True)
     execute.assert_not_called()
     with pytest.raises(ConfigError, match=_TARGET):
         require_hardware(_TARGET)

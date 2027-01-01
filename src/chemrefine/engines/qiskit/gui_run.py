@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,7 @@ class Workflow(BaseModel):
     digest: str
     action: Action
     target: str | int | None
+    instance_fingerprint: str | None = None
 
     def read(self) -> Config:
         """Check and parse the same text, including in the detached driver."""
@@ -82,7 +84,7 @@ class Workflow(BaseModel):
             raise ConfigError("Select an IBM device and a named saved account.")
         return backend, account, instance, first_step
 
-    def review(self, *, online: bool) -> dict[str, Any]:
+    def review(self, *, online: bool) -> tuple[dict[str, Any], Workflow | None]:
         """Keep workload inspection offline until the user explicitly requests a live check."""
         config = self.read()
         placement = self.placement(config)
@@ -96,15 +98,31 @@ class Workflow(BaseModel):
             "ticket": None,
         }
         if placement:
-            backend, account, instance, first_step = placement
+            backend, account, instance, _ = placement
             # Cached zero survivors can truncate a fresh-pass estimate. A rerun may
             # change that outcome. Never invite approval with missing hardware rows.
             if len(work["rows"]) != sum(s.engine == "qiskit" for s in config.steps):
                 raise ConfigError("Incomplete workload estimate. Resolve earlier steps first.")
             data.update(backend=backend, account_name=account, instance=instance)
             if online:
-                data["usage"] = estimate_usage(config, account, instance, first_step=first_step)
-        return data
+                usage, fingerprint = _live_usage(config, placement)
+                data.update(usage=usage, instance_ref=fingerprint[:12])
+                return data, self.model_copy(update={"instance_fingerprint": fingerprint})
+        return data, None
+
+
+def _live_usage(
+    config: Config, placement: tuple[str, str, str | None, int]
+) -> tuple[dict[str, Any], str]:
+    """Bind the balance to its exact instance, even with an implicit SDK selector."""
+    _, account, instance, first_step = placement
+    usage = estimate_usage(
+        config, account, instance, first_step=first_step, include_binding=True
+    ).copy()
+    fingerprint = usage.pop("instance_fingerprint", None)
+    if not isinstance(fingerprint, str) or not re.fullmatch("[0-9a-f]{64}", fingerprint):
+        raise ConfigError("Cannot verify the IBM instance. Check the Runtime worker version.")
+    return usage, fingerprint
 
 
 def drive(arguments: str, backend: str) -> int:
@@ -116,8 +134,10 @@ def drive(arguments: str, backend: str) -> int:
         placement = workflow.placement(config)
         if placement is None or placement[0] != backend:
             raise ConfigError("Hardware target changed. Review the workflow again.")
-        estimate_usage(config, placement[1], placement[2], first_step=placement[3])
-        with allow_hardware(backend):
+        _, fingerprint = _live_usage(config, placement)
+        if workflow.instance_fingerprint != fingerprint:
+            raise ConfigError("The IBM instance changed. Review the account and balance again.")
+        with allow_hardware(backend, binding=fingerprint):
             return recovery.execute(config, workflow.action, target=workflow.target)
     except ChemRefineError as exc:
         logging.getLogger("chemrefine").error("%s", exc)

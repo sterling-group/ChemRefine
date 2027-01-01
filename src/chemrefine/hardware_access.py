@@ -17,6 +17,7 @@ class _Grant:
     """Copies of an async context share this revocable authorization."""
 
     backend: str | None
+    binding: str | None
 
 
 _ALLOWED: ContextVar[_Grant | None] = ContextVar("hardware_backend", default=None)
@@ -26,9 +27,9 @@ _Result = TypeVar("_Result")
 
 
 @contextmanager
-def allow_hardware(backend: str | None) -> Iterator[None]:
+def allow_hardware(backend: str | None, *, binding: str | None = None) -> Iterator[None]:
     """Authorize a specific target in this call context, never in a config or cache."""
-    grant = _Grant(backend)
+    grant = _Grant(backend, binding)
     token = _ALLOWED.set(grant)
     try:
         yield
@@ -60,16 +61,19 @@ def bind_hardware_context(callback: Callable[_Args, _Result]) -> Callable[_Args,
     return invoke
 
 
-def require_hardware(backend: str, *, worker: bool = False) -> None:
-    """Refuse an unapproved service call before account lookup or provider submission."""
+def require_hardware(backend: str, *, worker: bool = False) -> str | None:
+    """Check the target and return any additional provider binding for the worker."""
     grant = _ALLOWED.get()
     allowed = grant.backend if grant else None
+    binding = grant.binding if grant else None
     if worker and grant is None and os.environ.get("CHEMREFINE_PROVIDER_JOURNAL_DIR"):
         if os.environ.get("SLURM_RESTART_COUNT", "0") != "0":
             raise ConfigError(
                 "Hardware submission disabled on scheduler requeue. Check the journal."
             )
         allowed = os.environ.get(_WORKER_TARGET)
+        if allowed and ":" in allowed:
+            allowed, binding = allowed.split(":", 1)
     if not backend or backend.startswith("REPLACE_"):
         raise ConfigError(
             "Replace the hardware backend placeholder with an accessible device name."
@@ -79,6 +83,9 @@ def require_hardware(backend: str, *, worker: bool = False) -> None:
             f"Hardware execution on {backend!r} is disabled. Review the workload and costs "
             f"first. Only an explicit --allow-hardware {backend} authorizes this target."
         )
+    if binding == "":
+        raise ConfigError("Incomplete hardware authorization. Review the target again.")
+    return binding
 
 
 def worker_environment(extra: dict[str, str] | None = None) -> dict[str, str] | None:
@@ -89,6 +96,8 @@ def worker_environment(extra: dict[str, str] | None = None) -> dict[str, str] | 
         return None
     env = {**os.environ, **(extra or {})}
     env.pop(_WORKER_TARGET, None)
-    if allowed is not None:
-        env[_WORKER_TARGET] = allowed
+    if grant is not None and allowed is not None:
+        # Carry the opaque binding and target as one value. Backend names cannot
+        # contain colons. Older workers reject scoped grants on exact comparison.
+        env[_WORKER_TARGET] = allowed if grant.binding is None else f"{allowed}:{grant.binding}"
     return env

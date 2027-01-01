@@ -349,3 +349,30 @@ def test_list_devices_in_a_real_offline_worker(tmp_path, monkeypatch):
     assert result["backends"][0]["num_qubits"] == 5
     assert result["usage"]["scope"] == "offline"
     assert result["usage"]["plan"] is result["usage"]["remaining_ru"] is None
+
+
+def test_private_review_uses_the_same_bound_client_for_identity_and_usage(runtime):
+    """One pinned lookup supplies both the balance and the opaque instance reference."""
+    import hashlib
+
+    service = runtime.QiskitRuntimeService.return_value
+    service.usage.return_value = {"usage_limit_ru": 10, "usage_consumed_ru": 2}
+    report = hardware.discover_hardware(account_name="saved", instance=_CRN, include_binding=True)
+    runtime.QiskitRuntimeService.assert_called_once_with(name="saved", instance=_CRN)
+    service.usage.assert_called_once_with()
+    assert report["usage"]["instance_fingerprint"] == hashlib.sha256(_CRN.encode()).hexdigest()
+    assert report["usage"]["remaining_ru"] == 8
+    assert _CRN not in json.dumps(report)
+
+
+def test_only_private_review_requests_a_binding_over_stdin(tmp_path, monkeypatch):
+    """No new command-line argument or automatic account lookup for public inventory."""
+    from chemrefine.engines import _provision
+
+    monkeypatch.setenv("CHEMREFINE_HOME", str(tmp_path))
+    monkeypatch.setattr(_provision.importlib.util, "find_spec", lambda name: object())
+    run = Mock(return_value=subprocess.CompletedProcess([], 1))
+    monkeypatch.setattr(hardware.subprocess, "run", run)
+    with pytest.raises(ConfigError, match="discovery failed"):
+        hardware.list_devices(account_name="saved", include_binding=True)
+    assert json.loads(run.call_args.kwargs["input"])["include_binding"] is True

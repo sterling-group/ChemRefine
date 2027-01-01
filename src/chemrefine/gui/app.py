@@ -633,7 +633,10 @@ def create_app(*, token: str, config_path: Path | None = None) -> Flask:
     def status() -> Any:
         """Where the tree stands — lock holder, per-step progress, log tail."""
         body = _read(_StatusRequest, _body())
-        return jsonify(agent_tools.run_status(body.config_path, log_tail_lines=body.log_tail_lines))
+        report = agent_tools.run_status(body.config_path, log_tail_lines=body.log_tail_lines)
+        for observe in app.extensions.get("chemrefine_status", ()):
+            observe(report)
+        return jsonify(report)
 
     @app.post("/api/results")
     def results() -> Any:

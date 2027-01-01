@@ -42,6 +42,7 @@ def list_devices(
     account_name: str | None = None,
     instance: str | None = None,
     fake_backend: str | None = None,
+    include_binding: bool = False,
 ) -> dict[str, Any]:
     """Query the managed Runtime environment, falling back to the current interpreter.
 
@@ -55,7 +56,13 @@ def list_devices(
         raise ConfigError("the IBM Runtime sampler has no declared backend profile")
     _provision.require_backend(requirement)
     interpreter = _provision.resolve_launcher(requirement)
-    selectors = {"account_name": account_name, "instance": instance, "fake_backend": fake_backend}
+    selectors: dict[str, Any] = {
+        "account_name": account_name,
+        "instance": instance,
+        "fake_backend": fake_backend,
+    }
+    if include_binding:
+        selectors["include_binding"] = True
     program = (
         "import json, sys\n"
         "from chemrefine.engines.qiskit.hardware import discover_hardware\n"
@@ -131,6 +138,7 @@ def discover_hardware(
     account_name: str | None = None,
     instance: str | None = None,
     fake_backend: str | None = None,
+    include_binding: bool = False,
 ) -> dict[str, Any]:
     """List operational QPUs and usage without creating a job, session or batch.
 
@@ -173,9 +181,13 @@ def discover_hardware(
             continue
         if info is not None:
             backends.append(info)
+    usage = bound.usage() if bound else {**usage_snapshot(None), "plan": None}
+    if include_binding and bound is not None:
+        # The identity and RU snapshot must come from the same pinned SDK client.
+        usage["instance_fingerprint"] = bound.fingerprint
     return {
         "mode": "fake" if fake_backend is not None else "hardware",
         "backends": sorted(backends, key=lambda item: item["name"]),
         "unavailable_status_count": unavailable,
-        "usage": bound.usage() if bound else {**usage_snapshot(None), "plan": None},
+        "usage": usage,
     }

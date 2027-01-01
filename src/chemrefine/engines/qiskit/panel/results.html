@@ -1,5 +1,12 @@
 <div class="qp" id="q-results" :class="{active: cfg.steps.some(qIsQuantum)}"
      x-effect="qResults(resultsStep, 0, savedPath, savedSource, runStatus, rawEdit, optionsEditor, _timer, dirty())">
+  <p role="status" x-show="runStatus?.driver?.phase === 'starting'">
+    Starting the driver and checking IBM access and resource units…
+  </p>
+  <p role="alert" class="err" x-show="runStatus?.driver?.phase === 'failed'">
+    Driver failed (exit <span x-text="runStatus?.driver?.exit_code"></span>). Check the driver log above and the provider journal before retrying.
+    Saved results may be from an earlier run.
+  </p>
   <p class="muted" role="status" x-show="qResultNote" x-text="qResultNote"></p>
   <template x-if="qPage?.rows.length">
     <div>

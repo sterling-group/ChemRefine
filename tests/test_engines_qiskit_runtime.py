@@ -1037,3 +1037,44 @@ def test_session_rechecks_plan_against_live_listing_before_energy(tmp_path, mock
     assert events.count(("run", 1)) == 0
     (rec,) = read_journal(tmp_path)
     assert rec.summary.kind == "batch"
+
+
+def test_scoped_approval_rechecked_before_batch_and_submission(tmp_path, mocked_runtime_sdk):
+    """A later alias resolution or different service cannot borrow a reviewed grant."""
+    import hashlib
+
+    from chemrefine.hardware_access import allow_hardware
+
+    events, _ = mocked_runtime_sdk
+    expected = hashlib.sha256(INSTANCE.encode()).hexdigest()
+    wrong = hashlib.sha256(b"another-open-instance").hexdigest()
+    with (
+        allow_hardware("ibm_a", binding=wrong),
+        pytest.raises(ConfigError, match="instance changed"),
+    ):
+        _remote(tmp_path, mode="batch")
+    assert all(event[0] == "service" for event in events)
+    with allow_hardware("ibm_a", binding=expected), _remote(tmp_path) as resource:
+        with (
+            allow_hardware("ibm_a", binding=wrong),
+            pytest.raises(ConfigError, match="instance changed"),
+        ):
+            resource.run([(QuantumCircuit(1), {"Z": 1})])
+        assert not read_journal(tmp_path)
+        assert not any(event[0] == "run" for event in events)
+        resource.run([(QuantumCircuit(1), {"Z": 1})])
+    assert events.count(("run", 1)) == 1
+    assert expected not in next(tmp_path.glob("*.json")).read_text()
+
+
+def test_scoped_approval_also_covers_noise_learning(tmp_path, calibration_boundary):
+    """Refuse a mismatched calibration before journaling intent or contacting the learner."""
+    from chemrefine.hardware_access import allow_hardware
+
+    adapter, state = calibration_boundary
+    with (
+        allow_hardware("ibm_test", binding="0" * 64),
+        pytest.raises(ConfigError, match="instance changed"),
+    ):
+        adapter.run([(QuantumCircuit(1), {"Z": 1}, None, 0.1)])
+    assert not state.submissions and not read_journal(tmp_path)

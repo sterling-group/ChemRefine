@@ -243,9 +243,10 @@ class RuntimePrimitive:
                 raise ConfigError("Runtime retrieval requires a remote service")
             return JournaledJob(self.service.job(identifier), self.journal, record)
         if self.options.backend_name:
-            require_hardware(self.options.backend_name, worker=True)
+            expected = require_hardware(self.options.backend_name, worker=True)
             if self.binding is None or self.service is not self.binding.service:
                 raise ConfigError("A verified IBM instance is required for new hardware work.")
+            self.binding.check_review(expected)
             _check_submission(
                 self.binding,
                 self.options,
@@ -503,8 +504,9 @@ def build_runtime_resource(
         raise ConfigError("IBM Runtime is a remote/local provider; device must be cpu")
     if (kind == "estimator") != isinstance(options, RuntimeEstimatorOptions):
         raise ConfigError("Runtime primitive kind and typed options do not match")
+    expected = None
     if options.backend_name and not options.retrieve_job_ids:
-        require_hardware(options.backend_name, worker=True)
+        expected = require_hardware(options.backend_name, worker=True)
     journal = _runtime_journal(options)
     if not version("qiskit-ibm-runtime").startswith("0.50."):
         raise ConfigError(
@@ -540,6 +542,7 @@ def build_runtime_resource(
                 raise ConfigError("Runtime retrieval requires the original physical target.")
     else:
         binding = bind_instance(QiskitRuntimeService, options.account_name, options.instance)
+        binding.check_review(expected)
         service = binding.service
         backend = _hardware_backend(binding, options)
     mode = None

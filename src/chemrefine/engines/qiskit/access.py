@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -57,6 +58,16 @@ class BoundInstance:
     service: Any
     crn: str
     plan: str
+
+    @property
+    def fingerprint(self) -> str:
+        """Identify the exact resolved instance without exporting its private CRN."""
+        return hashlib.sha256(self.crn.encode()).hexdigest()
+
+    def check_review(self, expected: str | None) -> None:
+        """A GUI grant follows one instance even if its profile has been relinked."""
+        if expected is not None and self.fingerprint != expected:
+            raise ConfigError("The IBM instance changed. Review the account and balance again.")
 
     def check_active(self) -> None:
         """Detect SDK instance switches before attributing devices, jobs or usage."""

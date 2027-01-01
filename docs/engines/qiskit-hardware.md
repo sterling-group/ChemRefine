@@ -271,18 +271,26 @@ chemrefine gui examples/tutorials/qiskit_hardware/input.yaml
 4. **Check devices and balance** reads the active instance's plan, available
    devices and native resource units (RU). Unknown values stay unknown.
    A positive balance can change before a job starts. This check reserves
-   nothing. Choose an active device and expand **Quantum execution** in the
-   intended step to apply it to the sampler or estimator. For a new Runtime
+   nothing. For the H₂ sampler benchmark, open `hardware.yaml`, keep steps
+   1–4 unchanged and apply the selected device in **Quantum execution** on
+   step 5. This preserves the simulated measurement in step 4. For a new Runtime
    selection the hardware defaults are four jobs and 8,192 nominal shots per
    adapter. Check existing limits and physical qubit layouts when switching
    from a simulator. Validate and save the edited workflow as a separate file.
-5. Choose the intended action under **Run**. For new submissions, review the
-   saved file, the action and the device. **Check IBM access and balance**
-   makes a fresh read-only request. Type the exact backend name and choose
-   **Authorize real hardware and start** only when ready. The check expires
-   after two minutes and applies once. Editing the saved file requires
-   another review. Check the driver log and the provider journal before
-   retrying an interrupted run.
+5. Choose **Resume** under **Run** to reuse the benchmark's local results.
+   Review the saved file, action and device. **Check IBM access and balance**
+   reads the current RU balance and shows a short fingerprint of the IBM
+   instance. Type the exact backend name and choose **Authorize real hardware
+   and start** only when ready. Approval expires after two minutes and applies
+   once. Editing the file or pointing the account at another instance requires
+   a new review, even if both instances have the same device and plan.
+6. Watch **Run**. While the driver checks IBM access, the panel shows
+   **starting** and blocks a second launch. It shows **running** once it
+   observes the run lock, then **finished** or **failed** when the driver
+   exits. A refusal can go straight from **starting** to **failed**.
+   Check the driver log and provider journal before retrying. If the GUI
+   server restarts, it can still read the lock and logs, but loses its
+   connection to the detached process.
 
 The local GUI requires one backend, account and instance for new jobs,
 local dispatch, `free_only: true`, an available Open Plan balance, job or

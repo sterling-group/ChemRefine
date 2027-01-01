@@ -21,6 +21,7 @@ _HEADERS = {"X-ChemRefine-Token": "gui-test-token"}
 _API = "/api/qiskit/"
 _PROFILE = "chemrefine:lab"
 _DEVICE = "ibm_test"
+_BINDING = hashlib.sha256(b"reviewed-instance").hexdigest()
 _REMOTE = {"backend_name": _DEVICE, "account_name": _PROFILE}
 
 
@@ -42,6 +43,7 @@ def services(monkeypatch: pytest.MonkeyPatch) -> Mock:
         "unavailable_status_count": 0,
         "usage": {
             "scope": "active_instance",
+            "instance_fingerprint": _BINDING,
             "plan": "open",
             "allocation_ru": 12.5,
             "limit_ru": 12.5,
@@ -112,6 +114,8 @@ def _approval(client: FlaskClient, path: Path, **changes: Any) -> dict[str, str]
     assert reviewed["ticket"] and reviewed["backend"] == _DEVICE
     assert reviewed["account_name"] == _PROFILE
     assert reviewed["usage"]["remaining_ru"] == 11.25
+    assert reviewed["instance_ref"] == _BINDING[:12]
+    assert _BINDING not in json.dumps(reviewed)
     return {"ticket": reviewed["ticket"], "backend": reviewed["backend"]}
 
 
@@ -207,7 +211,9 @@ def test_unverified_or_exhausted_open_plan_refuses_ticket(
 ) -> None:
     services.devices.return_value["usage"].update(change)
     _post(client, "review", _review(_save(tmp_path, _REMOTE), online=True), 400)
-    services.devices.assert_called_once_with(account_name=_PROFILE, instance=None)
+    services.devices.assert_called_once_with(
+        account_name=_PROFILE, instance=None, include_binding=True
+    )
     services.driver.assert_not_called()
 
 
@@ -216,7 +222,9 @@ def test_inactive_device_refuses_ticket_even_with_positive_balance(
 ) -> None:
     services.devices.return_value["backends"][0]["status"] = "maintenance"
     _post(client, "review", _review(_save(tmp_path, _REMOTE), online=True), 400)
-    services.devices.assert_called_once_with(account_name=_PROFILE, instance=None)
+    services.devices.assert_called_once_with(
+        account_name=_PROFILE, instance=None, include_binding=True
+    )
     services.driver.assert_not_called()
 
 
@@ -225,7 +233,9 @@ def test_hardware_ticket_is_one_use_and_bound_to_this_app(
 ) -> None:
     path = _save(tmp_path, _REMOTE)
     approval = _approval(client, path)
-    services.devices.assert_called_once_with(account_name=_PROFILE, instance=None)
+    services.devices.assert_called_once_with(
+        account_name=_PROFILE, instance=None, include_binding=True
+    )
     direct = client.post("/api/run", headers=_HEADERS, json={"config_path": str(path), **approval})
     assert direct.status_code == 400 and _DEVICE in direct.get_json()["error"]
     other = create_app(token=_HEADERS["X-ChemRefine-Token"]).test_client()
@@ -242,6 +252,7 @@ def test_hardware_ticket_is_one_use_and_bound_to_this_app(
         "digest": hashlib.sha256(path.read_text(encoding="utf-8").encode()).hexdigest(),
         "action": action,
         "target": None,
+        "instance_fingerprint": _BINDING,
     }
     assert _PROFILE not in str(argv) and approval["ticket"] not in str(argv)
 
@@ -370,7 +381,9 @@ def test_rerun_errors_checks_only_submittable_placements(client, services, tmp_p
     """A cached prefix cannot select the account or backend for a later retry."""
     path = _save(tmp_path, {"backend_name": "ibm_other", "account_name": "different"}, _REMOTE)
     _approval(client, path, action="rerun-errors", target="stage2")
-    services.devices.assert_called_once_with(account_name=_PROFILE, instance=None)
+    services.devices.assert_called_once_with(
+        account_name=_PROFILE, instance=None, include_binding=True
+    )
 
 
 def test_incomplete_estimates_cannot_authorize_hardware(client, services, tmp_path, monkeypatch):
@@ -381,3 +394,44 @@ def test_incomplete_estimates_cannot_authorize_hardware(client, services, tmp_pa
     monkeypatch.setattr(gui_run, "estimate_work", lambda config: {"rows": [{"step": 1}]})
     _post(client, "review", _review(path, online=True), 400)
     assert not services.mock_calls
+
+
+@pytest.mark.parametrize("fingerprint", [None, "", "invalid", "z" * 64])
+def test_review_requires_resolved_identity(client, services, tmp_path, fingerprint):
+    """No approval from an old worker or a malformed discovery record."""
+    usage = services.devices.return_value["usage"]
+    if fingerprint is None:
+        del usage["instance_fingerprint"]
+    else:
+        usage["instance_fingerprint"] = fingerprint
+    path = _save(tmp_path, _REMOTE)
+    refused = _post(client, "review", _review(path, online=True), 400)
+    assert "verify the IBM instance" in refused["error"]
+    services.driver.assert_not_called()
+
+
+@pytest.mark.parametrize("account", [_PROFILE, "sdk-profile"])
+def test_relinked_profile_cannot_spend_another_open_balance(
+    client, services, tmp_path, monkeypatch, account, caplog
+):
+    """The detached worker must reject a new instance despite identical plan, RU and backend."""
+    from chemrefine import recovery
+    from chemrefine.engines.qiskit import gui_run
+    from chemrefine.errors import ConfigError
+
+    execute = Mock(side_effect=AssertionError("must fail before recovery can touch caches"))
+    monkeypatch.setattr(recovery, "execute", execute)
+    path = _save(tmp_path, {**_REMOTE, "account_name": account})
+    data = _post(client, "review", _review(path, online=True))
+    assert data["instance_ref"] == _BINDING[:12]
+    approved = {"ticket": data["ticket"], "backend": data["backend"]}
+    other = hashlib.sha256(b"other-open-instance").hexdigest()
+    _post(client, "launch", {**approved, "instance_fingerprint": other}, 400)
+    _post(client, "launch", approved)
+    _, _, argv = services.driver.call_args.args
+    services.devices.return_value["usage"]["instance_fingerprint"] = other
+    assert gui_run.drive(*argv[-2:]) == ConfigError.exit_code
+    assert "IBM instance changed" in caplog.text
+    assert not any(value in caplog.text for value in (other, _BINDING, account))
+    assert services.devices.call_count == 2
+    execute.assert_not_called()

@@ -14,10 +14,10 @@ from typing import Any, TypeVar
 from flask import Blueprint, Flask, Response, request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError
 
-from chemrefine import agent_tools
 from chemrefine.engines.qiskit.gui_accounts import account_action
 from chemrefine.engines.qiskit.gui_results import results
 from chemrefine.engines.qiskit.gui_run import Workflow
+from chemrefine.engines.qiskit.gui_status import DriverTracker
 from chemrefine.errors import ConfigError
 from chemrefine.recovery import Action
 
@@ -83,6 +83,7 @@ def _read(model: type[_T]) -> _T:
 def register(app: Flask) -> dict[str, str]:
     """Attach the panel to one GUI session. Only its latest live check can launch a job."""
     api = Blueprint("qiskit", __name__, url_prefix="/api/qiskit")
+    drivers = DriverTracker(app)
     lock = threading.Lock()
     pending: dict[str, tuple[float, Workflow, str]] = {}
 
@@ -116,12 +117,12 @@ def register(app: Flask) -> dict[str, str]:
             action=body.action,
             target=body.target,
         )
-        data = workflow.review(online=body.online)
-        if data["usage"] is not None:
+        data, reviewed = workflow.review(online=body.online)
+        if reviewed is not None:
             with lock:
                 pending.clear()
                 ticket = secrets.token_urlsafe()
-                pending[ticket] = (time.monotonic() + 120, workflow, data["backend"])
+                pending[ticket] = (time.monotonic() + 120, reviewed, data["backend"])
                 data["ticket"] = ticket
         return data
 
@@ -143,7 +144,7 @@ def register(app: Flask) -> dict[str, str]:
             workflow.model_dump_json(),
             backend,
         ]
-        return agent_tools.launch_driver(config, workflow.action.value, argv)
+        return drivers.launch(config, workflow.action.value, argv)
 
     app.register_blueprint(api)
     panel = files(__package__).joinpath("panel")

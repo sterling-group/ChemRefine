@@ -293,6 +293,7 @@
         if (
           !review?.launch ||
           this.qWaiting ||
+          (this.runStatus?.driver && this.runStatus.running) ||
           !review.data.ticket ||
           this.qConfirmation !== review.data.backend ||
           !this.qCurrent(review.snapshot)
@@ -307,11 +308,18 @@
         const started = await this.api("POST", "/api/qiskit/launch", body);
         this.qWaiting = false;
         dialog.close();
-        if (started) {
-          this.flash =
-            "Driver started (pid " +
-            started.pid +
-            "). Check Run for progress and provider refusals.";
+        if (started && this.qCurrent(review.snapshot)) {
+          // Show the new driver immediately, including if its first status
+          // request fails. Never present an earlier calculation as its result.
+          resultGeneration++;
+          this.qPage = this.runResults = this.runFailures = null;
+          this.flash = this.statusIssue = "";
+          this.runStatus = {
+            driver: { pid: started.pid, phase: "starting", exit_code: null },
+            running: true,
+            steps: [],
+            log: started.log,
+          };
           this.refreshStatus();
         }
       },
@@ -356,6 +364,7 @@
   window.chemrefinePanels.push({
     setup,
     review(ui, action, target) {
+      if (ui.runStatus?.driver && ui.runStatus.running) return true;
       if (ui.staticMode || !ui.cfg.steps.some(isQuantum) || action.startsWith("rebuild-"))
         return false;
       return ui.qPreview(action, target);

@@ -179,3 +179,23 @@ def test_grant_expiry_covers_copied_contexts_and_requeued_workers(monkeypatch):
     monkeypatch.setenv("SLURM_RESTART_COUNT", "1")
     with pytest.raises(ConfigError, match="requeue"):
         require_hardware(_TARGET, worker=True)
+
+
+def test_worker_binding_and_device_travel_together_and_expire(monkeypatch):
+    """Do not allow a worker missing binding support to fall back to a bare target."""
+    binding = "1" * 64
+    monkeypatch.setenv("CHEMREFINE_PROVIDER_JOURNAL_DIR", "/example/provider_jobs")
+    monkeypatch.delenv("SLURM_RESTART_COUNT", raising=False)
+    with allow_hardware(_TARGET, binding=binding):
+        env = worker_environment()
+        assert env is not None and env[_WORKER_KEY] == _TARGET + ":" + binding
+        assert require_hardware(_TARGET) == binding
+    monkeypatch.setenv(_WORKER_KEY, env[_WORKER_KEY])
+    assert require_hardware(_TARGET, worker=True) == binding
+    with pytest.raises(ConfigError, match="disabled"):
+        require_hardware("other", worker=True)
+    # An empty suffix must never convert an invalid scoped grant to an unbound one.
+    monkeypatch.setenv(_WORKER_KEY, _TARGET + ":")
+    with pytest.raises(ConfigError, match="Incomplete hardware authorization"):
+        require_hardware(_TARGET, worker=True)
+    assert _WORKER_KEY not in (worker_environment() or {})

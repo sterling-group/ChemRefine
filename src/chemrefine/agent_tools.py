@@ -298,10 +298,17 @@ def start_run(
     return launch_driver(config, action, argv)
 
 
-def launch_driver(config: Config, action: str, argv: list[str]) -> dict[str, Any]:
+def launch_driver(
+    config: Config,
+    action: str,
+    argv: list[str],
+    *,
+    on_start: Callable[[subprocess.Popen[bytes], Path], None] | None = None,
+) -> dict[str, Any]:
     """Start a validated driver with the standard lock check and per-run log.
 
-    Internal callers build argv and validate the action. This is never an agent tool.
+    Internal callers build argv and validate the action. A local observer can retain
+    the process handle before the child takes the lock. This is never an agent tool.
     """
     status = pipeline.lock_status(config.output_dir)
     if status.held:
@@ -341,6 +348,8 @@ def launch_driver(config: Config, action: str, argv: list[str]) -> dict[str, Any
             with io.cleanup():
                 io.remove_tree_file(log_path)
             raise JobSubmissionError(f"could not start `chemrefine {action}`: {e}") from e
+    if on_start is not None:
+        on_start(proc, log_path)
     return {"pid": proc.pid, "log": str(log_path), "output_dir": str(config.output_dir)}
 
 

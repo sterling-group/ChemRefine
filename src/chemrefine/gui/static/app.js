@@ -207,6 +207,7 @@ function builder() {
     // have discarded unsaved edits: { path } until the user answers.
     pendingReload: null,
     runStatus: null,
+    statusIssue: "",
     runFailures: null,
     runResults: null,
     resultsStep: "",
@@ -215,6 +216,7 @@ function builder() {
     // can say, before they are pressed, that they do not take one.
     runTarget: "",
     _statusTimer: null,
+    _statusGen: 0,
     _chatGen: 0,
     _checkGen: 0,
     chat: {
@@ -993,15 +995,49 @@ function builder() {
 
     // ---------------- run dashboard ----------------
     async refreshStatus() {
-      if (!this.savedPath) return;
-      const status = await this.api("POST", "/api/status", { config_path: this.savedPath });
-      if (status) this.runStatus = status;
-      this.runFailures = await this.api("POST", "/api/failures", { config_path: this.savedPath });
+      const path = this.savedPath;
+      const generation = ++this._statusGen;
+      const current = () => generation === this._statusGen && path === this.savedPath;
       clearTimeout(this._statusTimer);
-      if (status?.running) {
-        // Poll while a driver holds the tree; stop the moment it lets go.
-        this._statusTimer = setTimeout(() => this.refreshStatus(), 5000);
+      this._statusTimer = null;
+      if (!path) return;
+      // A manual refresh or a launch can overtake a poll. Keep stale failures
+      // out of the flash as well as stale data out of the Run panel.
+      let issue;
+      const options = {
+        quiet: true,
+        onFailure: (err) => {
+          issue = err.error;
+        },
+      };
+      const body = { config_path: path };
+      const status = await this.api("POST", "/api/status", body, options);
+      if (!current()) return;
+      const active = this.runStatus?.driver && this.runStatus.running;
+      const valid = typeof status?.running === "boolean";
+      if (valid) this.runStatus = status;
+      // During startup the driver may not hold a lock yet. A failed status
+      // request is not evidence that a previously live process has finished.
+      if (this.runStatus?.running) {
+        this._statusTimer = setTimeout(() => current() && this.refreshStatus(), 5000);
       }
+      if (!valid) {
+        this.statusIssue =
+          issue ||
+          (this.runStatus?.running
+            ? "Run status unavailable. Retrying…"
+            : "Run status unavailable. Refresh to check again.");
+        return;
+      }
+      this.statusIssue = "";
+      if (status.driver && status.running) this.runResults = null;
+      if (active && status.driver?.phase === "finished" && this.resultsStep) {
+        this.loadResults(this.resultsStep);
+      }
+      const failures = await this.api("POST", "/api/failures", body, options);
+      if (!current()) return;
+      this.runFailures = failures;
+      if (!failures) this.statusIssue = issue || "Could not refresh the failure list.";
     },
     // The published playground has no server behind it, so everything that reads or writes
     // the disk stops here. One wording in one place, so every caller refuses the same fact
@@ -1070,7 +1106,8 @@ function builder() {
     async loadResults(step, offset = 0) {
       this.resultsStep = step;
       this.runResults = null;
-      if (!step) return;
+      const driver = this.runStatus?.driver;
+      if (!step || (driver && this.runStatus.running)) return;
       const path = this.savedPath;
       const page = await this.api("POST", "/api/results", {
         config_path: path,
@@ -1079,7 +1116,13 @@ function builder() {
         offset,
       });
       // A prior step's energies must never accompany the current step's report.
-      if (step === this.resultsStep && path === this.savedPath) this.runResults = page;
+      if (
+        step === this.resultsStep &&
+        path === this.savedPath &&
+        driver?.pid === this.runStatus?.driver?.pid
+      ) {
+        this.runResults = page;
+      }
     },
 
     // A method, not a getter: the asset guards resolve a bare name in an expression only
@@ -1749,6 +1792,7 @@ function builder() {
     // not have.
     forgetPreviousWorkflow() {
       this.runStatus = null;
+      this.statusIssue = "";
       this.runFailures = null;
       this.runResults = null;
       this.resultsStep = "";
@@ -2037,6 +2081,11 @@ function builder() {
       const data = await this.api("POST", "/api/save", { path, yaml_text: text });
       if (data) {
         if (this.savedPath !== data.path || this.savedSource !== text) {
+          this._statusGen++;
+          clearTimeout(this._statusTimer);
+          this._statusTimer = null;
+          this.runStatus = this.runFailures = null;
+          this.statusIssue = "";
           this.resultsStep = "";
           this.runResults = null;
         }

@@ -320,7 +320,9 @@ def test_estimate_account_usage_is_explicit_and_separate_from_workload(tmp_path,
     discovery.side_effect = None
     discovery.return_value = _devices()
     output = _cli("estimate", path, "--account-name", "mock-account", "--instance", "mock-instance")
-    discovery.assert_called_once_with(account_name="mock-account", instance="mock-instance")
+    discovery.assert_called_once_with(
+        account_name="mock-account", instance="mock-instance", include_binding=False
+    )
     assert "remaining=0" in output and "usage limit reached" in output
     discovery.return_value = _devices(remaining=3.85217)
     text = _cli("estimate", path, "--account-name", "mock-account")
@@ -368,7 +370,9 @@ def test_live_estimate_matches_named_target_and_inherits_configured_instance(tmp
     discovery.side_effect = None
     discovery.return_value = _devices(remaining=3.85217)
     text = _cli("estimate", path, "--account-name", "lab")
-    discovery.assert_called_once_with(account_name="lab", instance="selected-instance")
+    discovery.assert_called_once_with(
+        account_name="lab", instance="selected-instance", include_binding=False
+    )
     assert "Open Plan only" in text and "remaining=3.85217" in text
     assert "selected-instance" not in text
     data = json.loads(

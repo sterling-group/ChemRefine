@@ -674,9 +674,11 @@
         <!-- `holder` is null for a lock that exists but is unreadable — the killed-mid-write
              residue the backend documents as `running: true, holder: null` — which is exactly
              the stuck-lock state this summary exists to show, so it must not TypeError on it. -->
-        <span class="muted" x-show="runStatus"
-              x-text="runStatus ? (runStatus.running ? (runStatus.holder ? 'running (pid ' + runStatus.holder.pid + ')' : 'running (unreadable lock)') : 'idle') : ''"></span>
+        <span class="muted" x-show="runStatus" role="status"
+              x-text="runStatus?.driver ? runStatus.driver.phase + ' (pid ' + runStatus.driver.pid + ')' :
+                      runStatus ? (runStatus.running ? (runStatus.holder ? 'running (pid ' + runStatus.holder.pid + ')' : 'running (unreadable lock)') : 'idle') : ''"></span>
       </summary>
+      <p class="warn" role="status" x-show="statusIssue" x-text="statusIssue"></p>
       <!-- The whole recovery vocabulary, rendered from the schema document's `actions`
            rather than written here: a tree whose cache predates a format, or whose NMS
            resolution needs redoing, is fixable from this panel. Each button's title is the
@@ -685,7 +687,7 @@
       <div class="row">
         <template x-for="action in (schema ? schema.actions : [])" :key="action.name">
           <button type="button" @click="launch(action.name)"
-                  :disabled="!action.takes_target && !!runTarget"
+                  :disabled="(runStatus?.driver && runStatus.running) || (!action.takes_target && !!runTarget)"
                   :title="actionTitle(action)" x-text="action.label"></button>
         </template>
         <!-- Optional, and refused by the whole-pipeline actions rather than ignored by

@@ -99,6 +99,7 @@
           <template x-if="qReview.data.ticket">
             <div>
               <p class="ok" x-text="'Open Plan · ' + qReview.data.usage?.remaining_ru + ' RU remaining · ' + qReview.data.usage?.consumed_ru + ' used of ' + qReview.data.usage?.limit_ru + ' RU'"></p>
+              <p class="muted" x-text="'Instance fingerprint · ' + qReview.data.instance_ref"></p>
               <label><span x-text="'Type ' + qReview.data.backend + ' to authorize this run once within two minutes'"></span>
                 <input type="text" spellcheck="false" autocomplete="off" x-model="qConfirmation">
               </label>

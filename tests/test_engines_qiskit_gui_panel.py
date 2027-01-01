@@ -271,3 +271,109 @@ def test_parent_energies_cannot_outlive_the_selected_quantum_result() -> None:
         assert.equal(ui.runResults,null);
         assert.equal(ui.resultsStep,"");
     """)
+
+
+def test_startup_keeps_polling_through_retry_until_driver_fails_before_lock() -> None:
+    """The first poll can fail or precede the lock. Neither permits a duplicate launch."""
+    _panel("""
+        const timers = new Set();
+        global.setTimeout = fn => { timers.add(fn); return fn; };
+        global.clearTimeout = fn => timers.delete(fn);
+        const tick = async () => {
+          assert.equal(timers.size, 1);
+          await [...timers][0]();
+        };
+        ui.$refs = {qDialog:{close(){ui.qReview = null;}}};
+        ui.qReview = {
+          snapshot:{config_path:ui.savedPath,source:ui.savedSource},
+          data:{ticket:"once",backend}, launch:true
+        };
+        ui.qConfirmation = backend;
+        ui.runResults = ui.qPage = {rows:[{old:true}]};
+        const statuses = [
+          null,
+          {},
+          {driver:{pid:42,phase:"starting"},running:true,holder:null},
+          {driver:{pid:42,phase:"failed",exit_code:2},running:false,holder:null,
+           log_tail:["Instance changed. Review again."]},
+        ];
+        let launches = 0, oldResults;
+        ui.api = async (method, path, body) => {
+          if (path === "/api/qiskit/launch") {
+            launches++;
+            return {pid:42,log:"/lab/log"};
+          }
+          if (path === "/api/status") return statuses.shift();
+          if (path === "/api/failures") return {failures:[]};
+          if (path === "/api/results") return new Promise(resolve => {oldResults = resolve;});
+          assert.fail(path);
+        };
+        const old = ui.loadResults("1");
+        await ui.qLaunch();
+        oldResults({rows:[{old:true}]});
+        await old;
+        assert.equal(ui.runStatus.driver.phase,"starting");
+        assert(ui.statusIssue);
+        assert.equal(ui.runResults,null);
+        assert.equal(ui.qPage,null);
+        await ui.launch("resume");
+        await tick();
+        assert.match(ui.statusIssue,/Retrying/);
+        await tick();
+        assert.equal(ui.statusIssue,"");
+        assert.equal(ui.runStatus.driver.phase,"starting");
+        await ui.qResults("1");
+        assert.match(ui.qResultNote,/refresh/);
+        await ui.launch("run");
+        await tick();
+        assert.equal(launches,1);
+        assert.equal(ui.runStatus.driver.phase,"failed");
+        assert.equal(ui.runStatus.driver.exit_code,2);
+        assert.deepEqual(ui.runStatus.log_tail,["Instance changed. Review again."]);
+        assert.equal(timers.size,0);
+    """)
+
+
+def test_status_refresh_ignores_overtaken_replies_and_updates_completed_results() -> None:
+    """Late status and failures must not undo a new launch, a newer refresh or Save As."""
+    _panel("""
+        const requests = [];
+        const timers = new Set();
+        global.setTimeout = fn => { timers.add(fn); return fn; };
+        global.clearTimeout = fn => timers.delete(fn);
+        const status = phase => ({driver:{pid:7,phase},running:phase!=="finished"});
+        ui.api = async (method, path, body) => {
+          if (path === "/api/results") return {rows:[{current:true}]};
+          if (path === "/api/save") return {path:"/lab/different.yaml"};
+          return new Promise(resolve => requests.push({path, resolve}));
+        };
+        const original = ui.refreshStatus();
+        const newer = ui.refreshStatus();
+        requests[1].resolve(status("running"));
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(requests[2].path, "/api/failures");
+        requests[0].resolve({running:false});
+        await original;
+        assert.equal(ui.runStatus.driver.phase,"running");
+        assert.equal(timers.size,1);
+        await ui.loadResults("1");
+        assert.equal(ui.runResults,null);
+        const final = ui.refreshStatus();
+        requests[3].resolve(status("finished"));
+        await new Promise(resolve => setImmediate(resolve));
+        requests[4].resolve({failures:[]});
+        await final;
+        requests[2].resolve({failures:["old"]});
+        await newer;
+        assert.equal(ui.runStatus.driver.phase,"finished");
+        assert.deepEqual(ui.runResults.rows,[{current:true}]);
+        assert.deepEqual(ui.runFailures.failures,[]);
+        assert.equal(timers.size,0);
+        const late = ui.refreshStatus();
+        await ui.saveTo();
+        requests[5].resolve(status("running"));
+        await late;
+        assert.equal(ui.runStatus,null);
+        assert.equal(ui.runFailures,null);
+        assert.equal(timers.size,0);
+    """)
