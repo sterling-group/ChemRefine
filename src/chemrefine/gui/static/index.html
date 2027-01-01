@@ -367,12 +367,14 @@
       <div><h2>Desktop tools</h2><p x-text="'ChemRefine '+desktopBuild+(tools.identity?' · '+tools.identity.edition+' · '+tools.identity.target:'')"></p></div>
       <div class="desk-controls"><button type="button" class="secondary" @click="toolTask()" :disabled="tools.busy">Refresh tools</button></div>
     </div>
+    <template x-if="tools.identity">
     <div class="desk-controls desk-tabs">
       <button type="button" class="secondary" :aria-pressed="tools.tab==='engines'" @click="tools.tab='engines'">Engines</button>
       <button type="button" class="secondary" :aria-pressed="tools.tab==='validate'" @click="tools.tab='validate'">Validation</button>
       <button type="button" class="secondary" :aria-pressed="tools.tab==='updates'" @click="tools.tab='updates'">Updates</button>
       <button type="button" class="secondary" :aria-pressed="tools.tab==='diagnostics'" @click="tools.tab='diagnostics'">Diagnostics</button>
     </div>
+    </template>
     <div class="desk-message" role="status" x-show="tools.busy || tools.message || tools.error" :class="{caution:tools.error}">
       <progress x-show="tools.busy" aria-label="Desktop task in progress"></progress>
       <span x-text="tools.error || tools.message || 'Reading desktop settings…'"></span>
@@ -510,7 +512,7 @@
     </div>
     <div x-show="tools.tab==='updates'" class="desk-layout ref-layout">
       <div class="desk-card desk-detail">
-        <b class="desk-overline" x-text="tools.identity?.channel+' edition'"></b>
+        <b class="desk-overline" x-text="tools.identity ? tools.identity.channel+' edition' : ''"></b>
         <h3 x-text="'ChemRefine '+desktopBuild"></h3>
         <p>Match this edition and processor. Automatic checks contact GitHub at startup at most once a day. Project files stay on your computer.</p>
         <label>Release channel

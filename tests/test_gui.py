@@ -2283,7 +2283,7 @@ def test_cli_gui_reports_a_bind_failure_on_the_default_port(
         raise OSError(24, "Too many open files")
 
     monkeypatch.setattr(serve, "launch", refused)
-    result = CliRunner().invoke(cli_app, ["gui"])
+    result = CliRunner().invoke(cli_app, ["gui", "--no-browser"])
     assert result.exit_code == 1
     assert "could not serve the GUI" in caplog.text
 

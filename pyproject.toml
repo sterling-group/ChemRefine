@@ -101,10 +101,9 @@ server = [
 # the SDK's `ToolError`, which both versions relay, so the actionable message still
 # reaches the model while a traceback does not.
 mcp = ["mcp>=2.1,<3"]
-# The YAML-builder GUI (`chemrefine gui`) — pure re-use of the [server] pins
-# (flask/waitress); the frontend is vendored static JS, no dependency of its own.
-gui = ["chemrefine[server]"]
-desktop = ["chemrefine[gui]", "pynacl>=1.6.2,<2", "pywebview>=5.4,<7", "certifi>=2025.1.31", "keyring>=25.6,<27"]
+# Both GUI entry points use the same native renderer. Headless hosts need only [server].
+gui = ["chemrefine[desktop]"]
+desktop = ["chemrefine[server]", "pynacl>=1.6.2,<2", "pywebview>=5.4,<7", "certifi>=2025.1.31", "keyring>=25.6,<27"]
 # The embedded chat agent (`chemrefine agent`) — PydanticAI's slim install with
 # the openai extra, which covers every OpenAI-compatible endpoint (OpenAI itself,
 # Ollama, vLLM, OpenRouter, Groq). Other native providers are their own

@@ -71,7 +71,7 @@ def _opens_a_window() -> bool:
     portable. It is bounded rather than solved: those launchers run with
     ``start_new_session=True`` so the child has no controlling terminal, and the realistic
     instance of it — a login node reached over SSH — takes the recipe branch through
-    :func:`_is_remote_session` regardless of what the launcher claims.
+    :func:`is_remote_session` regardless of what the launcher claims.
     """
     if sys.platform in ("darwin", "win32"):
         return True
@@ -83,15 +83,8 @@ def _opens_a_window() -> bool:
         return False
 
 
-def _is_remote_session() -> bool:
-    """Whether this shell arrived over SSH — the case a forwarding recipe exists for.
-
-    Consulted only to decide whether to *also* print the recipe, never to decide whether
-    to launch a browser. That distinction matters:
-    tmux/screen and batch jobs drop ``SSH_CONNECTION``, so it must not gate the launch —
-    but a session that does carry it is one where a local tunnel beats whatever the
-    forwarded display is doing, and saying so costs two lines.
-    """
+def is_remote_session() -> bool:
+    """Keep the CLI's SSH forwarding mode even when a display is forwarded."""
     return bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"))
 
 
@@ -163,7 +156,7 @@ def launch(
     bound_port = sock.getsockname()[1]
     server = create_server(app, sockets=[sock])
     opened = open_browser and open_browser_window(_url(bound_port, code))
-    if not opened or _is_remote_session():
+    if not opened or is_remote_session():
         print(f"ChemRefine GUI: http://127.0.0.1:{bound_port}/#token={token}", file=sys.stderr)
         if open_browser:
             _log_forwarding_recipe(bound_port)
@@ -177,12 +170,15 @@ def _serve(channels: dict[int, object], stop: threading.Event) -> None:
 
 
 @contextmanager
-def desktop_session(*, browser: bool) -> Iterator[tuple[str, threading.Event]]:
+def desktop_session(
+    *, browser: bool, config_path: Path | None = None
+) -> Iterator[tuple[str, threading.Event]]:
     """Run a disposable server for one desktop window or its browser fallback."""
     code = secrets.token_urlsafe(32)
     pulse, stop = threading.Event(), threading.Event()
     app = create_app(
         token=secrets.token_urlsafe(32),
+        config_path=config_path,
         launch_code=code,
         desktop=True,
         heartbeat=pulse.set if browser else None,

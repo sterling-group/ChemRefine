@@ -9,7 +9,30 @@ For molecular Qiskit calculations, install `chemrefine[qiskit]` or provision the
 managed `qiskit` backend. See [Qiskit installation](../engines/installing.md#qiskit-nature)
 for optional providers and [the H2 tutorial](../tutorials/qiskit.md) for a first run.
 
-## Desktop installers for this fork
+## Open ChemRefine Desktop from Python
+
+On a personal computer, install the GUI from the desktop branch with
+[uv](https://docs.astral.sh/uv/getting-started/installation/). This places
+ChemRefine in its own Python environment. On macOS you can use this route
+without downloading a DMG.
+
+```bash
+uv tool install --python 3.12 "chemrefine[gui] @ https://github.com/sterling-group/ChemRefine/archive/refs/heads/feat/quac-desktop.zip"
+chemrefine gui
+```
+
+If the shell cannot find `chemrefine`, run `uv tool update-shell` and open a new
+terminal. For later launches just run `chemrefine gui`. Add an input path to open
+an existing workflow. Use `--browser` to open a tab instead of a window.
+This development link follows the branch. For reproducible installations,
+replace `refs/heads/feat/quac-desktop` in the URL with the full commit SHA.
+
+Python installations include the desktop workspace and diagnostics. Installer
+updates, packaged engine management and packaged reference checks require a
+standalone build. See [installing engines](../engines/installing.md) to set
+up local calculations in a Python installation.
+
+## Standalone desktop installers
 
 Choose a ChemRefine Desktop preview from [GitHub Releases](https://github.com/quac88/ChemRefine/releases).
 The Windows EXE, macOS disk images and Linux packages include their own Python runtime.
@@ -122,11 +145,11 @@ From a checkout of the fork in a dedicated Python environment run the
 following. A Python 3.12 environment matches the installed-desktop test jobs.
 
 ```bash
-python -m pip install ".[desktop]"
-chemrefine-desktop
+python -m pip install ".[gui]"
+chemrefine gui
 ```
 
-The desktop extra includes pywebview. Use WebView2 on Windows, the WebKit
+The `gui` and `desktop` extras both include pywebview. Use WebView2 on Windows, the WebKit
 renderer on macOS, or a compatible GTK or Qt renderer on Linux. Linux
 distributions may package GTK separately. On Ubuntu 24.04 the GTK bindings
 include `python3-gi`, `python3-gi-cairo` and `gir1.2-webkit2-4.1`. The chosen

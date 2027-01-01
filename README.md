@@ -47,6 +47,19 @@ keeps the same workflow features and removes the native planner and build toolin
 
 ## Download ChemRefine Desktop
 
+To open this branch in its own window without the standalone installer,
+use [uv](https://docs.astral.sh/uv/getting-started/installation/) to install
+the GUI once, then run `chemrefine gui`.
+
+```bash
+uv tool install --python 3.12 "chemrefine[gui] @ https://github.com/sterling-group/ChemRefine/archive/refs/heads/feat/quac-desktop.zip"
+chemrefine gui
+```
+
+Use `chemrefine gui input.yaml` to open a workflow, or `chemrefine gui --browser`
+for the same desktop in a browser tab. On an SSH host, use
+[`chemrefine gui --no-browser`](docs/workflow/builder.md#from-a-cluster).
+
 [Download the desktop preview](https://github.com/quac88/ChemRefine/releases) for Windows x64,
 Apple silicon or Intel macOS, and Ubuntu x64. Choose **main** for the default edition
 or **python** for the Python-only planner. The installers include Python and the desktop
@@ -59,8 +72,8 @@ From this fork's checkout, install the desktop dependencies into a dedicated
 Python environment and launch a local window.
 
 ```bash
-python -m pip install ".[desktop]"
-chemrefine-desktop
+python -m pip install ".[gui]"
+chemrefine gui
 ```
 
 The launcher uses a private loopback session and can fall back to your
@@ -109,8 +122,8 @@ for the selected backend.
 
 ## Workflow library and compute
 
-From a checkout of this branch, install the builder and launch it on the machine
-where you want to run ChemRefine.
+From a checkout of this branch, install the GUI in editable mode and launch it
+on the machine where you want to run ChemRefine.
 
 ```bash
 python -m pip install -e ".[gui]"

@@ -82,7 +82,25 @@ class Session:
         """Return display fields only. A busy operation never tries to read a half-built engine."""
         view = self._view.copy()
         if not view["busy"]:
-            app = updates.identity()
+            try:
+                app = updates.identity()
+            except ConfigError:
+                # Source installs have no trusted installer identity. Diagnostics
+                # have their own endpoint and remain available without that manifest.
+                view.update(
+                    identity=None,
+                    preferences=None,
+                    releases=[],
+                    inventory=None,
+                    suites=[],
+                    report=None,
+                    reports=[],
+                    message=(
+                        "Diagnostics are available here. Use a standalone ChemRefine Desktop "
+                        "installation to manage engines, run reference checks and update the app."
+                    ),
+                )
+                return view
             cached = updates.cached(app)
             items = {v.revision: v for v in [*cached, *self._offers]}
             view.update(
@@ -103,6 +121,8 @@ class Session:
                 return self._snapshot()
             if self._view["busy"]:
                 raise ConfigError("Another maintenance task is already running.")
+            # Reject package operations before starting work or saving preferences.
+            app = updates.identity()
             if body != {"action": "check"}:
                 try:
                     if body.get("confirm") is not True:
@@ -111,7 +131,7 @@ class Session:
                     if kind == "settings":
                         prefs = _Settings.model_validate(body)
                         updates.configure(
-                            updates.identity(),
+                            app,
                             updates.Preferences(channel=prefs.channel, mode=prefs.mode),
                         )
                         self._offers = []

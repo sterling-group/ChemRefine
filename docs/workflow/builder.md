@@ -1,6 +1,6 @@
 # GUI (workflow builder)
 
-`chemrefine gui` opens the local application in your browser. Start in the
+`chemrefine gui` opens ChemRefine Desktop in a private window. Start in the
 [Workflow library](../tutorials/library.md) to copy an example, use **Builder** to
 edit steps and inspect the YAML and structures, then choose where to run in
 [Compute](../running/compute.md).
@@ -16,10 +16,10 @@ for geometry, with the Run panel and validation report below.
     saving files, and editing templates need the local `chemrefine gui`.
 
 ```bash
-pip install 'chemrefine[gui]'
-chemrefine gui                     # start from scratch
+chemrefine gui                     # open the desktop Home page
 chemrefine gui input.yaml          # load an existing config into the builder
-chemrefine gui --no-browser        # print the URL instead of opening it
+chemrefine gui --browser           # open the desktop in a local browser tab
+chemrefine gui --no-browser        # print a private link to the workflow builder
 ```
 
 **Open…** in the header loads a workflow already on disk, without restarting. That is how
@@ -34,11 +34,11 @@ From a checkout of this version, install the desktop extra in your Python
 environment and launch the app.
 
 ```bash
-python -m pip install '.[desktop]'
-chemrefine-desktop
+python -m pip install '.[gui]'
+chemrefine gui
 ```
 
-The desktop app opens the same builder in a private window. It uses a fresh
+The `chemrefine-desktop` shortcut opens the same app. It uses a fresh
 loopback port for each session. If a native renderer is unavailable, it tries
 your default graphical browser. Save your edits before closing the window or
 tab. The browser fallback stops after three minutes without a request or
@@ -71,7 +71,7 @@ The WSL session uses its own paths, profiles and installed software. Detecting
 
 ## From a cluster
 
-Install `chemrefine[gui]` on the approved submission host. In your SSH
+Install `chemrefine[server]` on the approved submission host. In your SSH
 session, run `chemrefine gui --no-browser`. The server listens only on
 `127.0.0.1` and prints a private URL. Note the port and replace `21244`
 below with that number.
@@ -90,7 +90,10 @@ Host login.hpc.example.edu
     LocalForward 21244 127.0.0.1:21244
 ```
 
-The default port is stable for a given username. If it is occupied, the GUI
+SSH, headless sessions, `--no-browser` and explicit `--port` use the workflow
+builder without the privileged desktop controls. Run the desktop on your own
+computer for those controls. The default builder port is stable for a given
+username. If it is occupied, the GUI
 chooses another available port for this launch. Use that port in a temporary
 forwarding command. Once connected, open the full printed link in your
 local browser, including its fragment.

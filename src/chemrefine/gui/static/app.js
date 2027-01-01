@@ -1200,9 +1200,10 @@ function desktopTools() {
           d.error = this.flash || "Request interrupted. Refresh Tools to reconnect.";
           return;
         }
+        if (!value.identity) d.tab = "diagnostics";
         Object.assign(d, value, {
-          mode: value.preferences.mode,
-          channel: value.preferences.channel,
+          mode: value.preferences?.mode ?? "manual",
+          channel: value.preferences?.channel ?? "preview",
         });
       } finally {
         d.busy = false;

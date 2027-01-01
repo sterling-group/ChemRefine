@@ -501,31 +501,40 @@ def gui(
         typer.Option(
             "--port",
             min=0,
-            help="Port to bind on 127.0.0.1 (default: a stable per-user port; 0 = pick free).",
+            help="Run the loopback workflow builder on this port (0 picks a free port).",
         ),
     ] = None,
     no_browser: Annotated[
-        bool, typer.Option("--no-browser", help="Print the URL instead of opening a browser.")
+        bool, typer.Option("--no-browser", help="Print a private builder URL for SSH access.")
+    ] = False,
+    browser: Annotated[
+        bool, typer.Option("--browser", help="Open the desktop in the local browser.")
     ] = False,
 ) -> None:
-    r"""Open the click-through YAML builder in a browser (local web app).
+    r"""Open ChemRefine Desktop in its own window and optionally load a workflow.
 
-    Left pane: steps, engines and options as forms driven by the live schema; right
-    pane: the YAML being built. Binds 127.0.0.1 behind a per-session token, on a stable
-    per-user port by default — so an SSH forwarding setup for a cluster, written once,
-    keeps working. Needs the ``chemrefine\[gui]`` extra.
+    Install the ``chemrefine\[gui]`` extra for the desktop. If a native window
+    cannot start, ChemRefine tries the default graphical browser. SSH sessions
+    and headless hosts retain the private workflow builder for port forwarding.
     """
     try:
-        from chemrefine.gui.serve import launch
+        from chemrefine import desktop
+        from chemrefine.gui import serve
     except ImportError as e:
         logger.error("the GUI needs flask/waitress: pip install 'chemrefine[gui]' (%s)", e)
         raise typer.Exit(code=1) from e
+    path = config_path.absolute() if config_path is not None else None
+    local = not serve.is_remote_session() and desktop.has_display()
+    if browser and (no_browser or port is not None):
+        raise typer.BadParameter("--browser cannot be combined with --no-browser or --port.")
+    if browser and not local:
+        raise typer.BadParameter("--browser needs a local display. Use --no-browser over SSH.")
+    if local and port is None and not no_browser:
+        raise typer.Exit(code=desktop.main(config_path=path, browser=browser))
     try:
-        launch(
-            config_path.absolute() if config_path is not None else None,
-            port=port,
-            open_browser=not no_browser,
-        )
+        # The builder handles display detection and prints its SSH forwarding
+        # instructions unless the caller explicitly requested only the URL.
+        serve.launch(path, port=port, open_browser=not no_browser)
     except OSError as e:
         # The one OSError a local bind realistically raises: --port names a taken port.
         # (The default path falls back to a kernel-assigned port on its own, so an

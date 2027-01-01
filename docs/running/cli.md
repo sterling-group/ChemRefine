@@ -94,14 +94,15 @@ A first run usually goes: `chemrefine validate input.yaml` → `chemrefine scaff
 input.yaml` → edit the starters → `chemrefine run input.yaml`.
 
 Three more entry points build on the same tooling: [`chemrefine gui`](../workflow/builder.md) (the
-click-through workflow builder — [from a cluster](../workflow/builder.md#from-a-cluster) it prints
+desktop app — [from a cluster](../workflow/builder.md#from-a-cluster) it prints
 its own SSH forwarding recipe), [`chemrefine mcp`](../workflow/agents.md) (the tool server for AI
 agents) and [`chemrefine agent`](../workflow/agents.md) (a terminal chat over the same tools).
 
 ## Desktop and Windows execution
 
-Use `chemrefine-desktop` from an installation with the
-[desktop extra](../get-started/install.md#install-the-desktop-preview).
+Use `chemrefine gui` or `chemrefine-desktop` from an installation with the
+[GUI extra](../get-started/install.md#open-chemrefine-desktop-from-python).
+Use `chemrefine gui --browser` for the desktop in your local browser.
 Use `chemrefine gui --no-browser` for a private URL on a headless host.
 
 On Windows, put WSL options before the ChemRefine action. Pass Linux

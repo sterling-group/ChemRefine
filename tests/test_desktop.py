@@ -43,9 +43,12 @@ def test_bootstrap_code_is_single_use_and_confined_to_one_route(monkeypatch):
     assert stale.get("/api/bootstrap", headers=_CODE).status_code == 401
 
 
-def test_ephemeral_server_owns_its_socket_and_never_logs_secrets(caplog):
+@pytest.mark.parametrize("browser", [False, True])
+def test_ephemeral_server_owns_its_socket_and_never_logs_secrets(caplog, tmp_path, browser):
     """Run the actual loopback server with no external network calls."""
-    with serve.desktop_session(browser=True) as (url, pulse):
+    config = tmp_path / "study with spaces.yaml"
+    config.write_text("steps: []\n", encoding="utf-8")
+    with serve.desktop_session(browser=browser, config_path=config) as (url, pulse):
         parsed = urlsplit(url)
         assert parsed.hostname == "127.0.0.1" and parsed.port and not parsed.query
         code = parsed.fragment.removeprefix("launch=")
@@ -62,8 +65,10 @@ def test_ephemeral_server_owns_its_socket_and_never_logs_secrets(caplog):
             connection.request("GET", "/api/bootstrap", headers={"X-ChemRefine-Launch": code})
             response = connection.getresponse()
             payload = json.loads(response.read())
-            assert response.status == 200 and pulse.is_set()
-            assert payload["desktop"] and payload["heartbeat"]
+            assert response.status == 200 and pulse.is_set() is browser
+            assert payload["desktop"] and payload["heartbeat"] is browser
+            assert payload["initial"]["path"] == str(config)
+            assert payload["initial"]["yaml_text"] == "steps: []\n"
             assert payload["capabilities"] == platforms.capabilities()
             assert payload["session_token"] not in url
             assert code not in caplog.text and payload["session_token"] not in caplog.text
@@ -141,7 +146,7 @@ def ui(monkeypatch):
     pulse.wait.side_effect = [True, False]
 
     @contextmanager
-    def session(*, browser):
+    def session(*, browser, config_path):
         urls.append(f"http://127.0.0.1:{3000 + len(urls)}/#launch=PRIVATE")
         yield urls[-1], pulse
 
@@ -174,6 +179,19 @@ def test_one_private_window_no_bridge_and_foreign_navigation_closes(ui):
     native.events.loaded.callback()
     native.destroy.assert_called_once()
     opener.assert_not_called()
+
+
+def test_explicit_browser_skips_native_renderer(ui, monkeypatch, tmp_path):
+    """Opening the full desktop directly in the browser keeps the requested config."""
+    view, _, opener, pulse, urls = ui
+    session = Mock(wraps=serve.desktop_session)
+    monkeypatch.setattr(serve, "desktop_session", session)
+    config = tmp_path / "input.yaml"
+    assert desktop.main(config_path=config, browser=True) == 0
+    session.assert_called_once_with(browser=True, config_path=config)
+    view.create_window.assert_not_called()
+    opener.assert_called_once_with(urls[0])
+    assert pulse.wait.call_count == 2
 
 
 def test_renderer_failure_has_a_new_session_and_idle_listener_expires(ui, caplog, capsys):
