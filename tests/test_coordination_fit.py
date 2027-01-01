@@ -42,6 +42,7 @@ def test_regular_polyhedra_and_site_order():
         "trigonal-planar": (3, 3),
         "tetrahedral": (4, 6),
         "square-planar": (4, 4),
+        "piano-stool": (4, 3),
         "trigonal-bipyramidal": (5, 6),
         "square-pyramidal": (5, 8),
         "octahedral": (6, 12),

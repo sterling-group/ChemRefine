@@ -1,4 +1,4 @@
-"""Single-centre catalyst assemblies, atom tracking and coordination measurements."""
+"""Catalyst assemblies, atom tracking and coordination measurements."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import hmac
 import io
 import math
 import threading
-from itertools import combinations, permutations
+from itertools import permutations
 from typing import Annotated, Any, Literal
 
 import numpy as np
@@ -18,7 +18,10 @@ from pydantic import Field
 from chemrefine import remote_wire as wire
 from chemrefine.catalog_models import canonical
 from chemrefine.errors import ConfigError
-from chemrefine.gui import ligands, sketch, visuals
+from chemrefine.gui import bridging, hapticity, ligands, sketch, visuals
+from chemrefine.gui import cluster_ligands as cluster
+from chemrefine.gui import coordination as co
+from chemrefine.gui.coordination import Layout as _Layout
 from chemrefine.gui.coordination_fit import GEOMETRIES, fit_ligand
 
 routes = Blueprint("catalyst", __name__, url_prefix="/api/catalyst")
@@ -72,19 +75,39 @@ _EXAMPLES: dict[str, tuple[str, str, int, str, tuple[tuple[str, tuple[int, ...]]
 }
 
 
-class _Layout(wire.Record):
-    """Sites occupy fixed directions in the molecular frame, independent of the camera."""
-
-    geometry: Name
-    vectors: list[Vec] = Field(min_length=2, max_length=8)
-    occupied: list[Atom | None] = Field(min_length=2, max_length=8)
-    labels: list[Name | None] = Field(min_length=2, max_length=8)
-
-
 class _Input(wire.Record):
     """Bounded, explicit desktop construction or measurement, never a calculation."""
 
-    action: Literal["center", "example", "adopt", "state", "place", "remove", "inspect"]
+    action: Literal[
+        "center",
+        "example",
+        "adopt",
+        "state",
+        "place",
+        "remove",
+        "inspect",
+        "restore",
+        "focus",
+        "add-metal",
+        "delete-metal",
+        "cap-face",
+        "metal-link",
+        "position",
+        "reframe",
+        "bridge",
+        "pi",
+    ]
+    target: Site | None = None
+    partners: list[Site] = Field(default_factory=list, max_length=2)
+    sites: list[Site | None] = Field(default_factory=list, max_length=3)
+    geometries: list[Name] = Field(default_factory=list, max_length=8)
+    offset: tuple[float, float, float] = (3.3, 0.0, 0.0)
+    rotation: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    order: int = Field(default=0, ge=0, le=3)
+    height: float | None = Field(default=None, ge=1, le=4, allow_inf_nan=False)
+    slip: float = Field(default=0.0, ge=0, le=1.5, allow_inf_nan=False)
+    tilt: float = Field(default=0.0, ge=-45, le=45, allow_inf_nan=False)
+    flip: bool = False
     graph: sketch.Graph | None = None
     layout: _Layout | None = None
     geometry: Name = "octahedral"
@@ -95,7 +118,7 @@ class _Input(wire.Record):
     ligand: Name | None = None
     source: sketch.Graph | None = None
     smiles: str = Field(default="", max_length=256)
-    donors: list[Atom] = Field(default_factory=list, max_length=6)
+    donors: list[Atom] = Field(default_factory=list, max_length=8)
     selected: list[Site] = Field(default_factory=list, max_length=6)
     remove_site: Site | None = None
     lengths: list[Length] = Field(default_factory=list, max_length=6)
@@ -113,33 +136,13 @@ class _Save(wire.Record):
     confirm: bool
 
 
-def _center(graph: sketch.Graph) -> int:
-    """Require a single explicitly identified centre and directed coordination."""
-    metals = [i for i, s in enumerate(graph.symbols) if sketch.is_metal(s)]
-    if len(metals) != 1 or graph.connectivity != "explicit":
-        raise ConfigError("Use one transition metal with confirmed connectivity.")
-    center = metals[0]
-    if any(center in (a, b) for a, b, _ in graph.bonds):
-        raise ConfigError(
-            "Use donor-to-metal coordinate bonds. Ordinary bonds to the metal are ambiguous."
-        )
-    return center
-
-
-def _directions(geometry: str) -> list[Vec]:
-    """Resolve an exact fixed template."""
-    if geometry not in GEOMETRIES:
-        raise ConfigError("Select a listed coordination geometry.")
-    return GEOMETRIES[geometry]
-
-
 def _single(
     symbol: str, charge: int, geometry: str, multiplicity: int | None
 ) -> tuple[sketch.Graph, _Layout]:
     """Place a metal ion at the origin with no implicit hydrogens."""
     if symbol not in _METALS:
         raise ConfigError("Choose a supported transition metal.")
-    vectors = _directions(geometry)
+    vectors = co.directions(geometry)
     ion = sketch.Graph(
         symbols=[symbol],
         positions=[(0.0, 0.0, 0.0)],
@@ -157,220 +160,15 @@ def _single(
     return sketch.reseal(ion, [(True, 0, 0, 0)]), template
 
 
-def _unit(graph: sketch.Graph, center: int, donor: int) -> Vec:
-    """Read a unit metal-to-donor vector in the original frame."""
-    d = np.subtract(graph.positions[donor], graph.positions[center])
-    size = float(np.linalg.norm(d))
-    if size < 0.32:
-        raise ConfigError("A donor overlaps the centre. Review the input coordinates.")
-    return float(d[0] / size), float(d[1] / size), float(d[2] / size)
-
-
-def _adopt(graph: sketch.Graph, geometry: str) -> _Layout:
-    """Assign imported dative bonds under a proper rotation. Never rotate the input geometry."""
-    center = _center(graph)
-    template = np.array(_directions(geometry))
-    donors = [i for i, _ in graph.dative or []]
-    n = len(template)
-    if len(donors) > n:
-        raise ConfigError("This template has fewer sites than the supplied donor bonds.")
-    ids = list(range(n))
-    vectors = template
-    if donors:
-        target = np.array([_unit(graph, center, i) for i in donors])
-        # Enumerate at most 8! arrangements in batches. Proper rotations exclude
-        # mirror images even in partially occupied tetrahedra or octahedra.
-        choices = np.array(list(permutations(ids, len(donors))))
-        best = math.inf
-        for offset in range(0, len(choices), 512):
-            selected = choices[offset : offset + 512]
-            sample = template[selected]
-            u, _, vt = np.linalg.svd(sample.transpose(0, 2, 1) @ target)
-            u[:, :, 2] *= np.sign(np.linalg.det(u @ vt))[:, None]
-            rotations = u @ vt
-            errors = np.square(sample @ rotations - target).sum(axis=(1, 2))
-            idx = int(np.argmin(errors))
-            if errors[idx] < best - 1e-10:
-                best = errors[idx]
-                vectors = template @ rotations[idx]
-                ids = selected[idx].tolist()
-    sites: list[int | None] = [None] * n
-    for i, atom in zip(ids, donors, strict=False):
-        sites[i] = atom
-    return _Layout(
-        geometry=geometry,
-        vectors=[tuple(v) for v in vectors.tolist()],
-        occupied=sites,
-        labels=[None] * n,
-    )
-
-
-def _groups(graph: sketch.Graph, layout: _Layout) -> list[Row]:
-    """Recover whole ligands as covalent components after cutting only dative edges."""
-    center = _center(graph)
-    n = len(layout.vectors)
-    ideal = np.array(_directions(layout.geometry))
-    vectors = np.array(layout.vectors)
-    occupied = layout.occupied
-    donors = sorted(a for a in occupied if a is not None)
-    if not (
-        n == len(occupied) == len(layout.labels) == len(ideal)
-        and donors == sorted(i for i, _ in graph.dative or [])
-        and np.allclose(vectors @ vectors.T, ideal @ ideal.T, atol=1e-7, rtol=0)
-        and np.linalg.det(ideal.T @ vectors) >= -1e-7
-    ):
-        raise ConfigError("Site assignments changed. Match the structure to its template again.")
-    links: list[list[int]] = [[] for _ in graph.symbols]
-    for i, j, _ in graph.bonds:
-        links[i].append(j)
-        links[j].append(i)
-    seen = {center}
-    groups: list[Row] = []
-    for k, atom in enumerate(occupied):
-        if atom is None or atom in seen:
-            continue
-        atoms = {atom}
-        pending = [atom]
-        while pending:
-            for j in links[pending.pop()]:
-                if j not in atoms:
-                    atoms.add(j)
-                    pending.append(j)
-        seen.update(atoms)
-        sites = [s for s, i in enumerate(occupied) if i in atoms]
-        groups.append(
-            {
-                "name": layout.labels[k] or f"Ligand {len(groups) + 1}",
-                "atoms": sorted(atoms),
-                "sites": sites,
-                "charge": sum((graph.charges or [0] * len(graph.symbols))[j] for j in atoms),
-            }
-        )
-    if len(seen) != len(graph.symbols):
-        raise ConfigError(
-            "Remove unbound components and counterions before assigning the coordination sphere."
-        )
-    return groups
-
-
-def _angle(a: Vec, b: Vec) -> float:
-    """Angle of two unit vectors in degrees."""
-    return math.degrees(
-        math.acos(min(1.0, max(-1.0, sum(x * y for x, y in zip(a, b, strict=True)))))
-    )
-
-
-def _analysis(graph: sketch.Graph, layout: _Layout) -> Row:
-    """Bind occupancy, formal charge and geometric deviations to the assembled coordinates."""
-    center = _center(graph)
-    groups = _groups(graph, layout)
-    metal = graph.symbols[center]
-    oxidation = (graph.charges or [0] * len(graph.symbols))[center]
-    directions = {}
-    contacts = []
-    for i, atom in enumerate(layout.occupied):
-        if atom is None:
-            continue
-        directions[i] = _unit(graph, center, atom)
-        contacts.append(
-            {
-                "site": i,
-                "donor": atom,
-                "element": graph.symbols[atom],
-                "distance": math.dist(graph.positions[center], graph.positions[atom]),
-                "deviation": _angle(directions[i], layout.vectors[i]),
-            }
-        )
-    angles: list[Row] = []
-    for i, j in combinations(directions, 2):
-        ideal = _angle(layout.vectors[i], layout.vectors[j])
-        angles.append(
-            {
-                "sites": [i, j],
-                "angle": _angle(directions[i], directions[j]),
-                "ideal": ideal,
-                "bite": any(i in g["sites"] and j in g["sites"] for g in groups),
-            }
-        )
-    group = next(
-        (
-            i + 3
-            for row in (
-                "Sc Ti V Cr Mn Fe Co Ni Cu Zn",
-                "Y Zr Nb Mo Tc Ru Rh Pd Ag Cd",
-                "Lu Hf Ta W Re Os Ir Pt Au Hg",
-            )
-            for i, s in enumerate(row.split())
-            if metal == s
-        ),
-        None,
-    )
-    d = group - oxidation if group is not None else None
-    return {
-        "center": center,
-        "metal": metal,
-        "oxidation": oxidation,
-        "d_count": d if d is not None and 0 <= d <= 10 else None,
-        "groups": groups,
-        "contacts": contacts,
-        "angles": angles,
-        "angle_rms": math.sqrt(sum((a["angle"] - a["ideal"]) ** 2 for a in angles) / len(angles))
-        if angles
-        else None,
-        "electrons": sum(atomic_numbers[s] for s in graph.symbols) - sum(graph.charges or []),
-    }
-
-
-def _attributes(graph: sketch.Graph) -> list[tuple[bool, int, int, int]]:
-    """Read original atom semantics only after verifying signed hints in sketch.build."""
-    warnings: list[str] = []
-    mol = sketch.build(graph, warnings)
-    original = [a.GetNumRadicalElectrons() for a in mol.GetAtoms()]
-    if (
-        warnings
-        or not sketch.valid(mol, warnings)
-        or any(a.GetTotalNumHs() for a in mol.GetAtoms())
-    ):
-        raise ConfigError("Use an intact, reviewed structure with all hydrogen positions supplied.")
-    return [
-        (
-            a.GetNoImplicit(),
-            a.GetNumExplicitHs(),
-            original[a.GetIdx()] if sketch.is_metal(a.GetSymbol()) else a.GetNumRadicalElectrons(),
-            a.GetAtomMapNum(),
-        )
-        for a in mol.GetAtoms()
-    ]
-
-
 def _detach(
     graph: sketch.Graph, layout: _Layout, site: int
 ) -> tuple[sketch.Graph, _Layout, list[int | None]]:
-    """Remove a complete chelate and preserve all surviving atom indices via an explicit map."""
-    group = next((g for g in _groups(graph, layout) if site in g["sites"]), None)
+    """Releasing a bridge frees all of its occupied sites, on every metal."""
+    groups = co.analysis(graph, layout)["groups"]
+    group = next((g for g in groups if site in g["sites"]), None)
     if group is None:
         raise ConfigError("Select an occupied site to remove a ligand.")
-    deleted = set(group["atoms"])
-    keep = [i for i in range(len(graph.symbols)) if i not in deleted]
-    ids = {old: new for new, old in enumerate(keep)}
-    mapping = [ids.get(i) for i in range(len(graph.symbols))]
-    attrs = _attributes(graph)
-    product = sketch.Graph(
-        symbols=[graph.symbols[i] for i in keep],
-        positions=[graph.positions[i] for i in keep],
-        charges=[graph.charges[i] if graph.charges else 0 for i in keep],
-        isotopes=[graph.isotopes[i] if graph.isotopes else 0 for i in keep],
-        bonds=[(ids[i], ids[j], k) for i, j, k in graph.bonds if i in ids],
-        dative=[(ids[i], ids[j]) for i, j in graph.dative or [] if i in ids],
-        multiplicity=graph.multiplicity,
-    )
-    result = layout.model_copy(
-        update={
-            "occupied": [ids.get(i) if i is not None else None for i in layout.occupied],
-            "labels": [None if i in group["sites"] else s for i, s in enumerate(layout.labels)],
-        }
-    )
-    return sketch.reseal(product, [attrs[i] for i in keep]), result, mapping
+    return co.drop(graph, layout, set(group["atoms"]))
 
 
 def _ligand(req: _Input) -> tuple[str, list[int], list[sketch.Graph]]:
@@ -426,7 +224,7 @@ def _rank(
     lengths: list[float],
 ) -> tuple[int, Row]:
     """Sample poses and expose alternatives without confusing a fit with a force-field energy."""
-    center = _center(graph)
+    center = co.metals(graph)[layout.focus]
     attempts = []
     for k, order in _candidates(layout, models, donors, req.selected, lengths):
         try:
@@ -464,7 +262,6 @@ def _rank(
         )
         best = {**best, **rotated}
         choices[req.rank] = best
-        choices[req.rank] = best
     choices_info = [
         {key: r[key] for key in ("sites", "clashes", "rmsd", "conformer")} for r in choices
     ]
@@ -473,7 +270,7 @@ def _rank(
 
 def _place(graph: sketch.Graph, layout: _Layout, req: _Input) -> tuple[sketch.Graph, _Layout, Row]:
     """Add a rigid ligand and directed donor edges. Never distort the existing complex."""
-    center = _center(graph)
+    center = co.metals(graph)[layout.focus]
     name, donors, models = _ligand(req)
     count = len(graph.symbols)
     if count + len(models[0].symbols) > 256:
@@ -490,27 +287,11 @@ def _place(graph: sketch.Graph, layout: _Layout, req: _Input) -> tuple[sketch.Gr
     model, fit = _rank(req, graph, layout, models, donors, lengths)
     ligand = models[model]
     appended = list(range(count, count + len(ligand.symbols)))
-    attrs = _attributes(graph) + _attributes(ligand)
-    product = sketch.Graph(
-        symbols=graph.symbols + ligand.symbols,
-        positions=graph.positions + [tuple(p) for p in fit.pop("positions")],
-        charges=(graph.charges or [0] * count) + (ligand.charges or [0] * len(appended)),
-        isotopes=(graph.isotopes or [0] * count) + (ligand.isotopes or [0] * len(appended)),
-        bonds=graph.bonds + [(count + a, count + b, k) for a, b, k in ligand.bonds],
-        dative=(graph.dative or []) + [(count + i, center) for i in donors],
-        multiplicity=graph.multiplicity,
-    )
-    labels = layout.labels.copy()
-    occupied = layout.occupied.copy()
-    for atom, site in zip(donors, fit["sites"], strict=True):
-        occupied[site] = count + atom
-        labels[site] = name
-    update = layout.model_copy(update={"labels": labels, "occupied": occupied})
-    return (
-        sketch.reseal(product, attrs),
-        update,
-        {**fit, "targets": lengths, "name": name, "added": appended},
-    )
+    links = [
+        (layout.focus, site, [donor]) for donor, site in zip(donors, fit["sites"], strict=True)
+    ]
+    product, update = co.append_ligand(graph, layout, ligand, fit.pop("positions"), name, links)
+    return product, update, {**fit, "targets": lengths, "name": name, "added": appended}
 
 
 def _check_fit(fit: Row) -> list[str]:
@@ -536,55 +317,255 @@ def _check_fit(fit: Row) -> list[str]:
 def _approval(approval: str, layout: _Layout) -> str:
     """Bind atom identity, coordinates and the exact site table to the same review."""
     data = layout.model_dump()
-    data["vectors"] = [[x or 0.0 for x in v] for v in layout.vectors]
+    for frame in [data, *data["peers"]]:
+        frame["vectors"] = [[x or 0.0 for x in v] for v in frame["vectors"]]
     return sketch.sign("coordination-v1", [approval, data]) if approval else ""
 
 
+_CLUSTERS = {
+    "ferrocene": ("Ferrocene", "Fe", 2, "linear"),
+    "bisbenzene": ("Bis(benzene)chromium", "Cr", 0, "linear"),
+    "zeise": ("[PtCl₃(η²-C₂H₄)]⁻", "Pt", 2, "square-planar"),
+    "arene-dimer": ("Ru₂(μ-Cl)₂Cl₂(η⁶-C₆H₆)₂", "Ru", 2, "piano-stool"),
+    "pd-dimer": ("[Pd₂(μ-Cl)₂Cl₄]²⁻", "Pd", 2, "square-planar"),
+    "paddlewheel": ("Cu₂(μ-OAc)₄", "Cu", 2, "square-pyramidal"),
+    "oxo-core": ("Fe₃(μ₃-O) core · incomplete", "Fe", 3, "octahedral"),
+}
+
+
+def _starter(key: str, notes: list[str]) -> tuple[sketch.Graph, _Layout]:
+    """Construct examples through the same fitters used for manual assembly."""
+    _, symbol, charge, geometry = _CLUSTERS[key]
+    graph, layout = _single(symbol, charge, geometry, None)
+
+    def cap(code: str, slot: int) -> None:
+        nonlocal graph, layout
+        graph, layout, trial = cluster.face(graph, layout, code, slot)
+        notes.extend(trial["cautions"])
+
+    def cross(code: str, sites: list[int], length: float) -> None:
+        nonlocal graph, layout
+        graph, layout, trial = cluster.bridge(
+            graph, layout, code, list(range(1, len(sites))), list(sites), [length]
+        )
+        notes.extend(trial["cautions"])
+
+    def chloride(slot: int) -> None:
+        nonlocal graph, layout
+        graph, layout, trial = _place(
+            graph, layout, _Input(action="place", ligand="chloride", selected=[slot])
+        )
+        notes.extend(_check_fit(trial))
+
+    if key in ("ferrocene", "bisbenzene"):
+        for i in [0, 1]:
+            cap("cp" if key == "ferrocene" else "benzene", i)
+    elif key == "zeise":
+        cap("ethene", 0)
+        for slot in [1, 2, 3]:
+            chloride(slot)
+    elif key == "paddlewheel":
+        graph, layout, _ = cluster.add_metal(
+            graph, layout, symbol, charge, geometry, (0.0, 0.0, -2.64), (180.0, 0.0, 0.0), 0
+        )
+        layout = co.active(layout.ordered(), 0)
+        for i in range(4):
+            cross("acetate", [i, (-i) % 4], 1.96)
+    elif key == "oxo-core":
+        span = 3.14
+        elevation = math.degrees(math.acos(span / math.sqrt(3) / 1.90))
+        layout = co.active([cluster.frame(geometry, (0.0, -elevation, 30.0))], 0)
+        for xyz, az in [
+            ((span, 0.0, 0.0), 150.0),
+            ((span / 2, span * math.sqrt(3) / 2, 0.0), 270.0),
+        ]:
+            graph, layout, _ = cluster.add_metal(
+                graph, layout, symbol, charge, geometry, xyz, (0.0, -elevation, az), 0
+            )
+            layout = co.active(layout.ordered(), 0)
+        cross("oxide", [0, 0, 0], 1.90)
+    else:
+        ru = key == "arene-dimer"
+        r = 2.40 if ru else 2.35
+        graph, layout, _ = cluster.add_metal(
+            graph,
+            layout,
+            symbol,
+            charge,
+            geometry,
+            (r * math.sqrt(2), 0.0, 0.0),
+            (0.0, 0.0, 45.0),
+            0,
+        )
+        if ru:
+            # Two orthogonal legs point inwards. The third points up and the
+            # arene cap lies opposite the sum of the three leg directions.
+            a = 1 / math.sqrt(2)
+            frames = [
+                co.vacant(
+                    geometry,
+                    [
+                        (s * a, s * a, 0.0),
+                        (s * a, -s * a, 0.0),
+                        (0.0, 0.0, 1.0),
+                        (-2 * s / math.sqrt(6), 0.0, -1 / math.sqrt(3)),
+                    ],
+                )
+                for s in (1.0, -1.0)
+            ]
+        else:
+            frames = [cluster.frame(geometry, (0.0, 0.0, 45.0)) for _ in range(2)]
+        layout = co.active(frames, 0)
+        cross("chloride", [0, 1], r)
+        cross("chloride", [1, 0] if ru else [3, 2], r)
+        for i in (0, 1):
+            layout = co.active(layout.ordered(), i)
+            if ru:
+                cap("benzene", 3)
+                chloride(2)
+            else:
+                for slot in (1, 2) if not i else (0, 3):
+                    chloride(slot)
+    return graph, co.active(layout.ordered(), 0)
+
+
 def _preview(req: _Input) -> Row:
-    """Produce a reversible candidate plus a view-independent metal analysis."""
+    """Build a reversible preview, validating every frame before changing any one of them."""
     notes: list[str] = []
     fit = None
     mapping: list[int | None] | None = None
     if req.action == "center":
         graph, layout = _single(req.metal, req.oxidation, req.geometry, req.multiplicity)
     elif req.action == "example":
-        if req.example not in _EXAMPLES:
+        if req.example in _CLUSTERS:
+            graph, layout = _starter(req.example, notes)
+        elif req.example in _EXAMPLES:
+            _, metal, charge, geometry, steps = _EXAMPLES[req.example]
+            graph, layout = _single(metal, charge, geometry, None)
+            for name, assigned in steps:
+                graph, layout, trial = _place(
+                    graph, layout, _Input(action="place", ligand=name, selected=list(assigned))
+                )
+                notes.extend(_check_fit(trial))
+        else:
             raise ConfigError("Choose a listed starter.")
-        _, metal, charge, geometry, steps = _EXAMPLES[req.example]
-        graph, layout = _single(metal, charge, geometry, None)
-        for name, sites in steps:
-            graph, layout, trial = _place(
-                graph, layout, _Input(action="place", ligand=name, selected=list(sites))
-            )
-            notes.extend(_check_fit(trial))
     else:
         if req.graph is None:
-            raise ConfigError("Start with a metal centre or a reviewed complex.")
+            raise ConfigError("Start with a reviewed metal complex.")
         graph = req.graph
-        center = _center(graph)
-        matched = _adopt(graph, req.geometry) if req.action == "adopt" else req.layout
-        if matched is None:
-            raise ConfigError("Match the current structure to a template first.")
-        layout = matched
-        _groups(graph, layout)
+        centers = co.metals(graph)
+        if req.action == "restore":
+            layout = co.restore(graph, req.geometries)
+        elif req.action == "adopt" and len(centers) == 1:
+            layout = co.restore(graph, [req.geometry])
+        elif req.layout is not None:
+            layout = req.layout
+        else:
+            raise ConfigError("Match each metal to its site template first.")
+        previous = co.analysis(graph, layout)
+        center = centers[layout.focus]
         mapping = list(range(len(graph.symbols)))
         if req.action == "state":
             charges = (graph.charges or [0] * len(graph.symbols)).copy()
             charges[center] = req.oxidation
             graph = sketch.reseal(
                 graph.model_copy(update={"charges": charges, "multiplicity": req.multiplicity}),
-                _attributes(graph),
+                co.attributes(graph),
             )
-        if req.action == "remove" or (req.action == "place" and req.remove_site is not None):
+        if req.action == "focus":
+            if req.target is None:
+                raise ConfigError("Select the active center.")
+            layout = co.active(layout.ordered(), req.target)
+        if req.action == "reframe":
+            frames = layout.ordered()
+            if previous["contacts"]:
+                if any(req.rotation):
+                    raise ConfigError("A populated template follows its measured directions.")
+                names = dict(zip(layout.occupied, layout.labels, strict=True))
+                matched_frame = co.adopt(graph, center, req.geometry)
+                frames[layout.focus] = matched_frame.model_copy(
+                    update={"labels": [names.get(i) for i in matched_frame.occupied]}
+                )
+            else:
+                frames[layout.focus] = cluster.frame(req.geometry, req.rotation)
+            layout = co.active(frames, layout.focus)
+        if req.action == "add-metal":
+            graph, layout, info = cluster.add_metal(
+                graph,
+                layout,
+                req.metal,
+                req.oxidation,
+                req.geometry,
+                req.offset,
+                req.rotation,
+                req.order,
+            )
+            notes.extend(info)
+        if req.action == "metal-link":
+            graph = cluster.link(graph, layout, req.target, req.order)
+        if req.action == "position":
+            graph, caution = cluster.position(graph, layout, req.target, req.offset, previous)
+            notes.extend(caution)
+        if req.action == "cap-face":
+            graph, layout, info = cluster.cap_face(
+                graph,
+                layout,
+                req.selected,
+                req.metal,
+                req.oxidation,
+                req.geometry,
+                req.height or 1.7,
+                req.roll,
+            )
+            notes.extend(info)
+        if req.action == "delete-metal":
+            if len(centers) == 1 or previous["contacts"]:
+                raise ConfigError("Remove all attached ligands first and keep at least one center.")
+            graph, layout, mapping = co.drop(graph, layout, {center})
+        if req.action == "remove" or (
+            req.action in ("place", "bridge", "pi") and req.remove_site is not None
+        ):
             if req.remove_site is None:
                 raise ConfigError("Specify a ligand to remove.")
             graph, layout, mapping = _detach(graph, layout, req.remove_site)
         if req.action == "place":
             graph, layout, fit = _place(graph, layout, req)
             notes.extend(_check_fit(fit))
-    analysis = _analysis(graph, layout)
-    if any(r["deviation"] > 30 for r in analysis["contacts"]):
-        notes.append("A donor is over 30° from its ideal site. Check the template assignment.")
+        if req.action == "bridge":
+            graph, layout, fit = cluster.bridge(
+                graph,
+                layout,
+                req.ligand,
+                req.partners,
+                req.sites,
+                req.lengths,
+                source=req.source,
+                donors=req.donors,
+                rank=req.rank,
+                roll=req.roll,
+            )
+            notes.extend(fit["cautions"])
+        if req.action == "pi":
+            if len(req.sites) > 1:
+                raise ConfigError("A π face uses one centroid site.")
+            graph, layout, fit = cluster.face(
+                graph,
+                layout,
+                req.ligand,
+                req.sites[0] if req.sites else None,
+                source=req.source,
+                atoms=req.donors,
+                height=req.height,
+                slip=req.slip,
+                tilt=req.tilt,
+                flip=req.flip,
+                rank=req.rank,
+                roll=req.roll,
+            )
+            notes.extend(fit["cautions"])
+    analysis = co.analysis(graph, layout)
+    if any(r["deviation"] > 30 for m in analysis["centers"] for r in m["contacts"]):
+        notes.append("A contact is over 30° from its ideal site. Check the template assignment.")
     report = sketch.report(graph, [])
     if report["implicit_h"]:
         raise ConfigError("Supply all hydrogen positions before using Catalyst.")
@@ -599,6 +580,86 @@ def _preview(req: _Input) -> Row:
     }
 
 
+def _cluster_tables(data: Row) -> dict[str, bytes]:
+    """Report every metal with one-based atom and site numbers; never export temporary markers."""
+    output = {}
+    contacts = io.StringIO(newline="")
+    angles = io.StringIO(newline="")
+    pairs = io.StringIO(newline="")
+    links = io.StringIO(newline="")
+    cw, aw, pw, lw = map(csv.writer, [contacts, angles, pairs, links])
+    cw.writerow(
+        [
+            "metal",
+            "site",
+            "kind",
+            "atoms",
+            "distance_A",
+            "site_deviation_deg",
+            "height_A",
+            "slip_A",
+            "tilt_deg",
+            "planarity_A",
+            "atom_distances_A",
+        ]
+    )
+    aw.writerow(["metal", "site1", "site2", "angle_deg", "ideal_deg", "same_ligand"])
+    pw.writerow(["metal1", "metal2", "distance_A", "declared_order"])
+    lw.writerow(
+        ["component", "charge", "mu", "metals", "sites", "donor_sets", "metal_donor_metal_deg"]
+    )
+
+    def ids(values: list[int]) -> str:
+        """Use one-based display labels, never signed numbers or user-provided headings."""
+        return " ".join(str(v + 1) for v in values)
+
+    for m in data["centers"]:
+        for c in m["contacts"]:
+            f = c.get("face", {})
+            cw.writerow(
+                [
+                    m["center"] + 1,
+                    c["site"] + 1,
+                    c["kind"],
+                    ids(c["atoms"]),
+                    c["distance"],
+                    c["deviation"],
+                    f.get("height"),
+                    f.get("slippage"),
+                    f.get("tilt"),
+                    f.get("planarity"),
+                    " ".join(str(v) for v in f.get("distances", [])),
+                ]
+            )
+        for a in m["angles"]:
+            i, j = a["sites"]
+            aw.writerow([m["center"] + 1, i + 1, j + 1, a["angle"], a["ideal"], a["bite"]])
+    for pair in data["pairs"]:
+        i, j = pair["metals"]
+        pw.writerow([i + 1, j + 1, pair["distance"], pair["order"]])
+    for k, b in enumerate(data["bridges"], 1):
+        points = b["bindings"]
+        lw.writerow(
+            [
+                k,
+                b["charge"],
+                len(b["nuclei"]),
+                ids([p["center"] for p in points]),
+                ids([p["site"] for p in points]),
+                " / ".join(ids(p["atoms"]) for p in points),
+                " ".join(str(a["angle"]) for a in b["angles"]),
+            ]
+        )
+    for filename, stream in (
+        ("csv", contacts),
+        ("angles.csv", angles),
+        ("metals.csv", pairs),
+        ("bridges.csv", links),
+    ):
+        output[filename] = stream.getvalue().encode()
+    return output
+
+
 def _save(req: _Save) -> Row:
     """Export measured, one-based coordination tables from the same graph as the sketch."""
     report = sketch.report(req.graph, [])
@@ -606,7 +667,7 @@ def _save(req: _Save) -> Row:
         _approval(report["approval"], req.layout), req.approval
     ):
         raise ConfigError("Inspect and confirm the current complex before saving.")
-    data = _analysis(req.graph, req.layout)
+    data = co.analysis(req.graph, req.layout)
     buf = io.StringIO(newline="")
     writer = csv.writer(buf)
     writer.writerow(["site", "donor", "element", "distance_angstrom", "site_deviation_deg"])
@@ -620,18 +681,21 @@ def _save(req: _Save) -> Row:
     for a in data["angles"]:
         i, j = a["sites"]
         angles.writerow([i + 1, j + 1, a["angle"], a["ideal"], a["bite"]])
+    extended = bool(data["pairs"] or req.graph.haptic)
     return visuals.save_capture(
         req.folder,
         "coordination",
         {
-            "version": "chemrefine.coordination/1",
+            "version": "chemrefine.coordination/2" if extended else "chemrefine.coordination/1",
             "graph": req.graph.model_dump(exclude={"hints"}),
             "layout": req.layout.model_dump(),
             "analysis": data,
             "index_base": 0,
             "charge": report["charge"],
         },
-        {"csv": buf.getvalue().encode(), "angles.csv": buf2.getvalue().encode()},
+        _cluster_tables(data)
+        if extended
+        else {"csv": buf.getvalue().encode(), "angles.csv": buf2.getvalue().encode()},
     )
 
 
@@ -653,6 +717,11 @@ def catalyst() -> Row:
                     "geometries": GEOMETRIES,
                     "metals": _METALS,
                     "ligands": ligands.library(),
+                    "bridges": bridging.library(),
+                    "faces": hapticity.library(),
+                    "clusters": [
+                        {"id": k, "name": v[0], "geometry": v[3]} for k, v in _CLUSTERS.items()
+                    ],
                     "examples": [
                         {"id": k, "name": v[0], "geometry": v[3]} for k, v in _EXAMPLES.items()
                     ],

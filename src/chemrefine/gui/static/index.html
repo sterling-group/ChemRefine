@@ -21,6 +21,7 @@
 <link rel="stylesheet" href="static/workbench.css">
 <link rel="stylesheet" href="static/design.css">
 <link rel="stylesheet" href="static/catalyst.css">
+<link rel="stylesheet" href="static/nuclei.css">
 <script src="static/forms.js"></script>
 <script src="static/figures.js"></script>
 <script src="static/monitor.js"></script>
@@ -31,6 +32,7 @@
 <script src="static/molecular_depth.js"></script>
 <script src="static/design.js"></script>
 <script src="static/catalyst.js"></script>
+<script src="static/nuclei.js"></script>
 <script src="static/workbench.js"></script>
 <script src="static/app.js"></script>
 <script src="static/vendor/js-yaml.min.js"></script>
@@ -150,7 +152,7 @@
           <button type="button" title="Reset orientation and zoom" @click="studioFit()"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"></path></svg>Fit</button></div>
         <span class="ms-hover" x-show="ms.hover!==null" x-text="ms.hover!==null?studioLabel(ms.hover):''"></span>
       </div>
-        <div class="ms-row ms-pad"><div><strong x-text="ms.g.symbols.length+' atoms · '+(ms.g.bonds.length+(ms.g.dative?.length||0))+' bonds'+(ms.g.dative?.length?' · '+ms.g.dative.length+' coordinate':'')"></strong><small x-text="ms.g.connectivity==='explicit'?'Drag to rotate · Scroll to zoom':'Review connectivity in the builder'"></small></div><button type="button" @click="showPage('sketch')">Edit in 3D →</button></div>
+        <div class="ms-row ms-pad"><div><strong x-text="poolCount(ms.g.symbols.length,'atom')+' · '+poolCount(ms.g.bonds.length+(ms.g.dative?.length||0),'bond')+(ms.g.haptic?.length?' · '+poolCount(ms.g.haptic.length,'π contact'):'')"></strong><small x-text="ms.g.connectivity==='explicit'?'Drag to rotate · Scroll to zoom':'Review connectivity in the builder'"></small></div><button type="button" @click="showPage('sketch')">Edit in 3D →</button></div>
         <p x-show="ms.error||ds.output" class="ms-warning" role="status" x-text="ms.error||ds.output"></p>
       </article>
       <template x-if="ms.assembly">
@@ -159,19 +161,22 @@
             <div class="ms-overline">Coordination sphere</div>
             <button type="button" class="ms-link" @click="designOpen('catalyst')">Catalyst →</button>
           </div>
-          <h3 x-text="metalName(ms.assembly.layout.geometry)"></h3>
-          <div class="ct-atom"><strong x-text="ms.assembly.analysis.metal"></strong>
+          <h3 x-text="nuclei(ms.assembly).length>1?'Multinuclear complex':metalName(ms.assembly.layout.geometry)"></h3>
+          <div class="ct-atom" x-show="nuclei(ms.assembly).length===1"><strong x-text="ms.assembly.analysis.metal"></strong>
             <div><b x-text="'Oxidation state '+metalCharge(ms.assembly.analysis.oxidation)"></b>
-              <small x-text="metalOccupancy(ms.assembly)+' sites occupied · '+poolCount(ms.assembly.analysis.groups.length,'ligand')"></small></div>
+              <small x-text="nuclearTotal(ms.assembly)+' · '+poolCount((ms.assembly.analysis.components||ms.assembly.analysis.groups).length,'ligand')"></small></div>
           </div>
+          <div class="mx-home" x-show="nuclei(ms.assembly).length>1"><template x-for="(n,k) in nuclei(ms.assembly)" :key="n.center">
+            <div><strong x-text="nucleusLabel(k,ms.assembly)"></strong><small x-text="metalName(n.geometry)+' · '+metalCharge(n.oxidation)"></small></div>
+          </template></div>
           <div class="ct-summary">
             <div><small>Charge</small><strong x-text="metalCharge(ms.report?.charge)"></strong></div>
             <div><small>Multiplicity</small><strong x-text="ms.g.multiplicity??'Unset'"></strong></div>
             <div><small>Electrons</small><strong x-text="ms.assembly.analysis.electrons"></strong></div>
           </div>
           <div class="ct-home-groups">
-            <template x-for="grp in ms.assembly.analysis.groups" :key="grp.sites.join('-')">
-              <div class="ms-row"><strong x-text="grp.name"></strong><span x-text="metalOrder(grp.sites)"></span></div>
+            <template x-for="grp in (ms.assembly.analysis.components||ms.assembly.analysis.groups)" :key="grp.atoms.join('-')">
+              <div class="ms-row"><strong x-text="grp.name"></strong><span x-text="ligandSites(grp)"></span></div>
             </template>
           </div>
           <small>Geometric model · Verify the electronic state before use.</small>
@@ -228,7 +233,7 @@
       </button>
       <button type="button" @click="designOpen('catalyst')" :disabled="ms.loading||ms.busy">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3 7v10l9 5 9-5V7ZM3 7l9 5 9-5M12 12v10M12 2v10l-9 5m9-5 9 5"></path></svg>
-        <span><b>Build a catalyst</b><small x-text="ms.assembly?metalOccupancy(ms.assembly)+' sites filled':'Metal centres and chelates'"></small></span>
+        <span><b>Build a catalyst</b><small x-text="ms.assembly?nuclearTotal(ms.assembly):'Metals, bridges and π faces'"></small></span>
       </button>
     </div>
     <div class="cr-head ms-study"><h3>Start a study</h3>
@@ -336,6 +341,7 @@
           <div class="ct-legend ms-row" x-show="ms.tool==='catalyst'&&!ct.picking">
             <div class="ms-actions">
               <span class="ct-free">Open</span><span class="ct-filled">Bound</span><span class="ct-gold">Selected</span>
+              <span x-show="metalOwner()?.analysis.bridges?.length" class="mx-gold">Bridge</span><span class="mx-violet" x-show="metalGraph().haptic?.length">π face</span>
             </div>
             <div class="ms-actions">
               <button type="button" :aria-pressed="ct.shell" @click="ct.shell=!ct.shell;metalFrame(false)">Shell only</button>
@@ -378,25 +384,58 @@
             <div class="ct-sites">
               <template x-for="(bound,i) in metalOwner().layout.occupied" :key="i">
                 <button type="button" :class="metalColor(i)" @click="metalSite(i)" :disabled="!!ct.trial" :title="metalOwner().layout.labels[i]||'Open site'">
-                  <b x-text="metalSiteName(i)"></b><span x-text="metalAtom(bound)"></span>
+                  <b x-text="metalSiteName(i)"></b><span x-text="bindingAtom(i,bound)"></span>
                 </button>
               </template>
             </div>
+            <template x-if="nuclei().length>1||faceRows().length">
+              <div class="mx-summary">
+                <div class="ms-row"><h4>Assembly</h4><small x-text="poolCount(nuclei().length,'metal')+' · '+poolCount(metalOwner().analysis.components.length,'ligand')+' · '+poolCount(metalOwner().analysis.bridges.length,'bridge')"></small></div>
+                <div class="mx-pairs" x-show="nuclei().length>1">
+                  <template x-for="pair in metalOwner().analysis.pairs" :key="pair.metals.join('-')">
+                    <button type="button" :disabled="!!ct.trial" @click="clusterProbe(pair.metals)" title="Measure metal separation">
+                      <span x-text="metalListText(pair.nuclei)"></span><b x-text="pair.distance.toFixed(3)+' Å'"></b>
+                      <small x-text="['No bond','Single','Double','Triple'][pair.order]"></small>
+                    </button>
+                  </template>
+                </div>
+                <template x-for="link in metalOwner().analysis.bridges" :key="link.atoms.join('-')">
+                  <div class="mx-bridge">
+                    <div class="ms-row"><b x-text="mu(link.nuclei.length)+' · '+link.name"></b><span x-text="ligandSites(link)"></span></div>
+                    <small x-text="'Charge '+metalCharge(link.charge)+' · '+(link.angles.length?'Shared contact':'Spanning ligand')"></small>
+                    <div class="ms-actions"><template x-for="a in link.angles">
+                      <span x-text="metalListText(a.nuclei)+' · '+a.angle.toFixed(2)+'°'"></span>
+                    </template></div>
+                  </div>
+                </template>
+                <template x-for="f in faceRows()" :key="f.nucleus+'-'+f.site">
+                  <div class="mx-face">
+                    <div class="ms-row"><b x-text="eta(f.atoms.length)+' · '+nucleusLabel(f.nucleus)+' · Site '+metalSiteName(f.site)"></b><span x-text="'Centroid '+f.distance.toFixed(3)+' Å'"></span></div>
+                    <small x-text="'Height '+f.face.height.toFixed(3)+' Å · Slip '+f.face.slippage.toFixed(3)+' Å · Tilt '+f.face.tilt.toFixed(1)+'° · Plane RMS '+f.face.planarity.toFixed(3)+' Å'"></small>
+                    <div class="ms-actions">
+                      <template x-for="(atom,k) in f.atoms" :key="atom">
+                        <button type="button" :disabled="!!ct.trial" @click="clusterProbe([nuclei()[f.nucleus].center,atom])" x-text="metalAtom(atom)+' · '+f.face.distances[k].toFixed(3)+' Å'"></button>
+                      </template>
+                    </div>
+                  </div>
+                </template>
+              </div>
+            </template>
             <template x-if="metalOwner().analysis.contacts.length">
               <div class="ct-tables">
-                <div><h4>Metal–donor bonds</h4>
+                <div><h4>Metal–site distances</h4>
                   <table><thead><tr><th>Site</th><th>Donor</th><th>Å</th><th>Offset</th></tr></thead>
                     <tbody><template x-for="row in metalOwner().analysis.contacts" :key="row.site"><tr>
                       <td x-text="metalSiteName(row.site)"></td>
-                      <td><button type="button" class="ms-link" :disabled="!!ct.trial" @click="metalFocusPair(row.site)" x-text="metalAtom(row.donor)"></button></td>
+                      <td><button type="button" class="ms-link" :disabled="!!ct.trial||!!row.face" @click="metalFocusPair(row.site)" x-text="bindingAtom(row.site,row.donor)"></button></td>
                       <td x-text="row.distance.toFixed(3)"></td><td x-text="row.deviation.toFixed(1)+'°'"></td>
                     </tr></template></tbody>
                   </table>
                 </div>
-                <div><h4>Donor–metal–donor angles</h4>
+                <div><h4>Site–metal–site angles</h4>
                   <div class="ct-scroll"><table><thead><tr><th>Sites</th><th>Actual</th><th>Ideal</th><th>Pair</th></tr></thead>
                     <tbody><template x-for="row in metalOwner().analysis.angles" :key="row.sites.join('-')"><tr>
-                      <td><button type="button" class="ms-link" :disabled="!!ct.trial" @click="metalFocusPair(row.sites[0],row.sites[1])" x-text="metalOrder(row.sites)"></button></td>
+                      <td><button type="button" class="ms-link" :disabled="!!ct.trial||!!faceSite(row.sites[0])||!!faceSite(row.sites[1])" @click="metalFocusPair(row.sites[0],row.sites[1])" x-text="metalOrder(row.sites)"></button></td>
                       <td x-text="row.angle.toFixed(1)+'°'"></td><td x-text="row.ideal.toFixed(1)+'°'"></td>
                       <td x-text="row.bite?'Bite':(row.ideal>175?'Trans':(Math.abs(row.ideal-90)<.01?'Cis':'—'))"></td>
                     </tr></template></tbody>
@@ -404,7 +443,7 @@
                 </div>
               </div>
             </template>
-            <small>Offsets compare actual metal–donor directions to ideal sites. Click a donor or site pair on a committed complex to measure it in 3D.</small>
+            <small>Offsets compare actual site directions to ideal sites. Click a donor or site pair on a committed complex to measure it in 3D.</small>
             <small>These are starting geometries. Check protonation, oxidation and spin before optimization.</small>
           </article>
         </template>
@@ -479,13 +518,161 @@
           <div class="ms-row ct-panel-title"><h3>Catalyst</h3>
             <button type="button" class="ms-link" @click="studioTool('orbit')">Done</button>
           </div>
+          <div class="mx-centers" x-show="ms.assembly&&nuclei(ms.assembly).length>1&&ct.tab!=='center'">
+            <small>Active metal</small>
+            <div class="ms-actions">
+              <template x-for="(n,idx) in nuclei(ms.assembly)" :key="n.center">
+                <button type="button" :disabled="!!ct.trial||ct.picking||!!ct.busy" :aria-pressed="selectedMetal(ms.assembly)===idx" @click="focusNucleus(idx)" :title="metalName(n.geometry)" x-text="nucleusLabel(idx,ms.assembly)"></button>
+              </template>
+            </div>
+          </div>
           <div class="ms-actions ms-switch ct-tabs">
             <button type="button" :aria-pressed="ct.tab==='center'" @click="metalTab('center')">Centre</button>
             <button type="button" :aria-pressed="ct.tab==='ligand'" :disabled="!ms.assembly" @click="metalTab('ligand')">Ligands</button>
             <button type="button" :aria-pressed="ct.tab==='inspect'" :disabled="!ms.assembly" @click="metalTab('inspect')">Inspect</button>
           </div>
+          <div class="mx-tabs">
+            <button type="button" :aria-pressed="ct.tab==='metals'" :disabled="!ms.assembly" @click="metalTab('metals')">Metals</button>
+            <button type="button" :aria-pressed="ct.tab==='bridge'" :disabled="nuclei(ms.assembly).length&lt;2" @click="metalTab('bridge')">Bridge</button>
+            <button type="button" :aria-pressed="ct.tab==='pi'" :disabled="!ms.assembly" @click="metalTab('pi')">π Face</button>
+          </div>
           <p class="ms-warning" x-show="ct.error" role="alert" x-text="ct.error"></p>
           <p class="ms-note" x-show="ct.busy" role="status" x-text="ct.busy"></p>
+          <template x-if="ct.tab==='metals'&&ms.assembly">
+            <div class="mx-section">
+              <label>Metal operation
+                <select :value="mx.operation" @change="setOperation($event.target.value)">
+                  <option value="add-metal">Add another metal</option>
+                  <option value="cap-face" :disabled="!activeFaces().length">Share a π face</option>
+                  <option value="reframe">Change active geometry</option>
+                  <option value="metal-link" :disabled="nuclei(ms.assembly).length&lt;2">Set metal–metal bond</option>
+                  <option value="position" :disabled="nuclei(ms.assembly).length&lt;2">Move partner sphere</option>
+                  <option value="delete-metal" :disabled="nuclei(ms.assembly).length&lt;2">Remove active metal</option>
+                </select>
+              </label>
+              <div x-show="mx.operation==='add-metal'||mx.operation==='cap-face'" class="ms-two ms-block">
+                <label>New metal<select x-model="mx.metal" @change="metalClear()">
+                  <template x-for="el in ct.library?.metals||[]" :key="el"><option :selected="mx.metal===el" :value="el" x-text="el"></option></template>
+                </select></label>
+                <label>Oxidation state<input type="number" min="-4" max="8" step="1" x-model.number="mx.oxidation" @input="metalClear()"></label>
+              </div>
+              <label class="ms-block" x-show="['add-metal','cap-face','reframe'].includes(mx.operation)">Site geometry
+                <select x-model="mx.geometry" @change="metalClear()">
+                  <template x-for="(rays,key) in ct.library?.geometries||{}" :key="key"><option :value="key" :selected="mx.geometry===key" x-text="metalName(key)+' · '+rays.length+' sites'"></option></template>
+                </select>
+              </label>
+              <div x-show="mx.operation==='cap-face'">
+                <label class="ms-block">Existing face<select x-model.number="mx.capSite" @change="metalClear()">
+                  <template x-for="item in activeFaces()" :key="item.site"><option :selected="item.site===mx.capSite" :value="item.site" x-text="metalSiteName(item.site)+' · '+eta(item.atoms.length)+' · '+ms.assembly.layout.labels[item.site]"></option></template>
+                </select></label>
+                <div class="ms-two ms-block">
+                  <label>Height (Å)<input type="number" min="1" max="4" step=".01" x-model.number="mx.height" @input="metalClear()"></label>
+                  <label>Twist (°)<input type="number" min="-180" max="180" step="1" x-model.number="mx.twist" @input="metalClear()"></label>
+                </div>
+              </div>
+              <label x-show="['position','metal-link'].includes(mx.operation)" class="ms-block">Partner metal
+                <select x-model.number="mx.partner" @change="mx.partner=Number($event.target.value);setOperation(mx.operation)">
+                  <template x-for="i in clusterOther()" :key="i"><option :selected="mx.partner===i" :value="i" x-text="nucleusLabel(i,ms.assembly)"></option></template>
+                </select>
+              </label>
+              <div x-show="['add-metal','position'].includes(mx.operation)">
+                <div class="ms-block ms-row"><b>Offset from active metal</b><span x-text="Math.hypot(...mx.offset).toFixed(3)+' Å'"></span></div>
+                <div class="ms-three mx-coords"><template x-for="(axis,k) in ['X','Y','Z']" :key="axis">
+                  <label><span x-text="axis+' (Å)'"></span><input type="number" min="-40" max="40" step=".01" x-model.number="mx.offset[k]" @input="metalClear()"></label>
+                </template></div>
+              </div>
+              <div x-show="mx.operation==='add-metal'||(mx.operation==='reframe'&&!ms.assembly.analysis.contacts.length)" class="ms-block">
+                <b>Site orientation</b>
+                <div class="ms-three mx-coords"><template x-for="(axis,k) in ['X','Y','Z']" :key="axis">
+                  <label><span x-text="axis+' (°)'"></span><input type="number" min="-360" max="360" step="1" x-model.number="mx.rotation[k]" @input="metalClear()"></label>
+                </template></div>
+              </div>
+              <label x-show="['add-metal','metal-link'].includes(mx.operation)" class="ms-block">Metal–metal bond
+                <select x-model.number="mx.order" @change="metalClear()"><option value="0">No bond</option><option value="1">Single</option><option value="2">Double</option><option value="3">Triple</option></select>
+              </label>
+              <small x-text="{'cap-face':'Place the new center across the ligand plane. Both metals will bind the same atoms. Set the total spin after placement.','reframe':'Occupied sites follow the existing contacts. Atom positions stay fixed.','add-metal':'Metal bonds are explicit and separate from ligand sites. Adding a metal clears the spin assignment.','metal-link':'The bond order is a modeling choice. Distances stay fixed.','position':'Moves the partner with its terminal ligands. Remove its bridges first.','delete-metal':'Remove attached ligands first. Any metal–metal bonds to this center are removed too.'}[mx.operation]"></small>
+              <button type="button" class="ms-primary ms-block" x-show="!ct.trial" :disabled="!!ct.busy" @click="clusterChange()">Preview change</button>
+            </div>
+          </template>
+          <template x-if="(ct.tab==='bridge'||ct.tab==='pi')&&ms.assembly">
+            <div class="mx-section">
+              <div class="ms-row"><h4 x-text="ct.tab==='pi'?'Haptic π coordination':'Bridging ligand'"></h4>
+                <button type="button" class="ms-link" x-show="ct.remove!=null" @click="metalTab('inspect')">Cancel swap</button></div>
+              <div x-show="!ct.trial">
+                <div class="ct-steps">
+                  <button type="button" :aria-pressed="!mx.custom" @click="useCustomLigand(false)">Library</button>
+                  <button type="button" :aria-pressed="mx.custom" @click="useCustomLigand(true)">Use structure</button>
+                </div>
+                <template x-if="!mx.custom">
+                  <div>
+                    <label x-show="ct.tab==='bridge'" class="ms-block">Bridge type
+                      <select :value="mx.bridge" @change="chooseGroup('bridge',$event.target.value)">
+                        <template x-for="item in ct.library?.bridges||[]" :key="item.id"><option :value="item.id" :selected="mx.bridge===item.id" x-text="item.name+(item.shared?' · shared':' · spanning')"></option></template>
+                      </select>
+                    </label>
+                    <label x-show="ct.tab==='pi'" class="ms-block">π ligand
+                      <select :value="mx.face" @change="chooseGroup('pi',$event.target.value)">
+                        <template x-for="item in ct.library?.faces||[]" :key="item.id"><option :value="item.id" :selected="mx.face===item.id" x-text="eta(item.hapticity)+' · '+item.name"></option></template>
+                      </select>
+                    </label>
+                    <small x-text="clusterInput(ct.tab)?.formula+' · Charge '+metalCharge(clusterInput(ct.tab)?.charge)"></small>
+                  </div>
+                </template>
+                <template x-if="mx.custom">
+                  <div class="ms-block">
+                    <div class="ms-row"><span x-text="ct.saved?.formula||'Free ligand'"></span><button type="button" @click="$refs.mxFile.click()">Open MOL or SDF…</button>
+                      <input type="file" hidden x-ref="mxFile" accept=".mol,.sdf" @change="metalReadLigand($event.target.files[0]);$event.target.value=''"></div>
+                    <small x-text="ct.tab==='pi'?'Pick 2–8 connected atoms in one π system.':'Pick one atom to share or one donor per metal in order.'"></small>
+                    <div class="ms-actions ms-block" x-show="ct.saved">
+                      <button type="button" @click="metalShowLigand(!ct.picking)" x-text="ct.picking?'Return to assembly':'Select atoms in 3D'"></button>
+                      <select aria-label="Binding atom" @change="metalDonor(Number($event.target.value));$event.target.value=''">
+                        <option value="" disabled selected>Atom…</option>
+                        <template x-for="(el,i) in ct.saved?.graph.symbols||[]" :key="i"><option :selected="false" :value="i" x-text="el+(i+1)"></option></template>
+                      </select>
+                    </div>
+                    <b x-text="metalDonorLabel()"></b>
+                  </div>
+                </template>
+                <div class="ms-two ms-block" x-show="ct.tab==='bridge'">
+                  <label>Second metal<select :value="mx.partner" @change="mx.partner=Number($event.target.value);mx.sites[1]=null;metalClear()">
+                    <template x-for="k in clusterOther(mx.third)" :key="k"><option :value="k" :selected="k===mx.partner" x-text="nucleusLabel(k,ms.assembly)"></option></template>
+                  </select></label>
+                  <label>Third metal<select :disabled="!mx.custom&&!clusterInput('bridge')?.shared" :value="mx.third??''" @change="mx.third=$event.target.value===''?null:Number($event.target.value);mx.sites[2]=null;metalClear()">
+                    <option value="">None · μ₂</option>
+                    <template x-for="k in clusterOther(mx.partner)" :key="k"><option :value="k" :selected="k===mx.third" x-text="nucleusLabel(k,ms.assembly)"></option></template>
+                  </select></label>
+                </div>
+                <h4 class="ms-block">Binding sites</h4>
+                <div class="mx-slots">
+                  <template x-for="(k,slot) in clusterSlots()" :key="k">
+                    <label><span x-text="nucleusLabel(k,ms.assembly)"></span>
+                      <select :value="mx.sites[slot]??''" @change="clusterSiteValue(slot,$event.target.value)">
+                        <option value="">Auto</option>
+                        <template x-for="(donor,i) in nuclearFrame(k,ms.assembly)?.occupied||[]" :key="i">
+                          <option :value="i" :selected="mx.sites[slot]===i" :disabled="!availableSite(k,i)" x-text="metalSiteName(i)+(availableSite(k,i)?'':' · used')"></option>
+                        </template>
+                      </select>
+                    </label>
+                  </template>
+                </div>
+                <label class="ms-block" x-show="ct.tab==='bridge'">Targets (Å)
+                  <input type="text" x-model="mx.lengths" :placeholder="mx.custom?'2.1':clusterInput('bridge')?.lengths.join(', ')" @input="metalClear()">
+                  <small>One distance for all metals or a comma-separated value for each metal.</small>
+                </label>
+                <div class="ms-three ms-block" x-show="ct.tab==='pi'">
+                  <label>Height (Å)<input type="number" x-model.number="mx.height" min="1" max="4" step=".01" @input="metalClear()"></label>
+                  <label>Slip (Å)<input type="number" x-model.number="mx.slip" min="0" max="1.5" step=".01" @input="metalClear()"></label>
+                  <label>Tilt (°)<input type="number" x-model.number="mx.tilt" min="-45" max="45" step="1" @input="metalClear()"></label>
+                </div>
+                <div class="ms-row ms-block">
+                  <label class="ms-flex">Twist (°)<input type="number" min="-180" max="180" step="1" x-model.number="mx.twist" @input="metalClear()"></label>
+                  <label class="ct-check" x-show="ct.tab==='pi'"><input type="checkbox" x-model="mx.flip" @change="metalClear()">Flip face</label>
+                </div>
+                <small x-show="!clusterReady()&&!ct.busy" x-text="ct.picking?'Return to the assembly to preview.':'Select the binding atoms and a metal with an open site for each contact.'"></small>
+                <button type="button" class="ms-primary ms-block ct-fit" @click="clusterPose()" :disabled="!clusterReady()" x-text="ct.tab==='pi'?'Preview face':'Preview bridge'"></button>
+              </div>
+            </div>
+          </template>
           <div x-show="ct.tab==='center'">
             <div class="ct-fields ms-block">
               <label>Metal
@@ -593,7 +780,42 @@
           <template x-if="ct.trial">
             <div class="ct-review">
               <div class="ms-row"><b x-text="ct.title"></b><span x-text="'Charge '+metalCharge(ct.trial.charge)"></span></div>
-              <template x-if="ct.trial.fit">
+              <template x-if="ct.trial.fit?.kind">
+                <div class="mx-fit">
+                  <label class="ms-block">Ranked placement
+                    <select @change="clusterPose(Number($event.target.value))" :disabled="!!ct.busy">
+                      <template x-for="(candidate,k) in ct.trial.fit.choices" :key="k">
+                        <option :value="k" :selected="ct.trial.fit.rank===k" x-text="(k+1)+' · '+clusterCandidate(candidate)+' · '+poolCount(candidate.clashes,'close contact')"></option>
+                      </template>
+                    </select>
+                  </label>
+                  <template x-if="ct.trial.fit.kind==='bridge'">
+                    <div>
+                      <table class="ct-targets"><thead><tr><th>Metal</th><th>Donor</th><th>Target Å</th><th>Actual Å</th></tr></thead>
+                        <tbody><template x-for="(m,k) in ct.trial.fit.nuclei" :key="m">
+                          <tr><td x-text="nucleusLabel(m)"></td><td x-text="metalAtom(ct.trial.fit.donors[k])"></td><td x-text="ct.trial.fit.targets[k].toFixed(3)"></td><td x-text="ct.trial.fit.distances[k].toFixed(3)"></td></tr>
+                        </template></tbody>
+                      </table>
+                      <small x-text="ct.trial.fit.shared?'Shared donor · '+ct.trial.fit.bridge_angles.map(v=>Number(v).toFixed(1)+'°').join(', '):'Spanning ligand · distinct donors'"></small>
+                      <small x-text="'Site RMSD '+ct.trial.fit.rmsd.toFixed(3)+' Å'"></small>
+                    </div>
+                  </template>
+                  <template x-if="ct.trial.fit.kind==='pi'">
+                    <div class="mx-values">
+                      <div><small>Centroid</small><b x-text="ct.trial.fit.centroid_distance.toFixed(3)+' Å'"></b></div>
+                      <div><small>Plane height</small><b x-text="ct.trial.fit.height.toFixed(3)+' Å'"></b></div>
+                      <div><small>Slip</small><b x-text="ct.trial.fit.slippage.toFixed(3)+' Å'"></b></div>
+                      <div><small>Tilt</small><b x-text="ct.trial.fit.tilt.toFixed(2)+'°'"></b></div>
+                    </div>
+                  </template>
+                  <div class="ms-block" x-show="ct.trial.fit.kind==='pi'||ct.trial.fit.alternatives>1">
+                    <div class="ms-row"><b>Twist</b><span x-text="mx.twist+'°'"></span></div>
+                    <input aria-label="Preview twist" type="range" min="-180" max="180" step="3" :value="mx.twist" :disabled="!!ct.busy" @change="clusterTune('twist',$event.target.value)">
+                  </div>
+                  <small>Twist keeps these sites fixed. Discard to change the binding mode.</small>
+                </div>
+              </template>
+              <template x-if="ct.trial.fit&&!ct.trial.fit.kind">
                 <div>
                   <label class="ms-block">Candidate placement
                     <select :disabled="!!ct.busy" @change="metalPose(Number($event.target.value))">
@@ -625,7 +847,13 @@
             </div>
           </template>
           <div class="ct-starters" x-show="ct.tab==='center'">
-            <h4>Starter complexes</h4>
+            <h4 class="ms-block">Clusters and π complexes</h4>
+            <template x-for="sample in ct.library?.clusters||[]" :key="sample.id">
+              <button type="button" :disabled="!!ct.busy" @click="metalExample(sample)">
+                <span x-text="sample.name"></span><small x-text="metalName(sample.geometry)"></small>
+              </button>
+            </template>
+            <h4 class="ms-block">Single-metal starters</h4>
             <template x-for="item in ct.library?.examples||[]" :key="item.id">
               <button type="button" :disabled="!!ct.busy" @click="metalExample(item)">
                 <span x-text="item.name"></span><small x-text="metalName(item.geometry)"></small>
@@ -640,10 +868,12 @@
               <template x-for="group in ms.assembly.analysis.groups" :key="group.sites.join('-')">
                 <div class="ct-bound">
                   <button type="button" class="ct-group" :aria-pressed="group.sites.includes(ct.focus)" @click="metalSelect(group.sites[0])">
-                    <b x-text="group.name"></b><span x-text="metalOrder(group.sites)"></span>
+                    <b x-text="group.name"></b><span x-text="ligandSites(group)"></span>
                   </button>
-                  <div class="ms-row"><small x-text="'κ'+group.sites.length+' · '+poolCount(group.atoms.length,'atom')+' · Charge '+metalCharge(group.charge)"></small>
-                    <div class="ms-actions"><button class="ms-link" type="button" @click="metalReplace(group)">Replace</button>
+                  <div class="ms-row"><small x-text="bindingName(group)+' · '+poolCount(group.atoms.length,'atom')+' · Charge '+metalCharge(group.charge)"></small>
+                    <div class="ms-actions">
+                      <button class="ms-link" type="button" x-show="group.nuclei?.length===1&&group.bindings?.[0]?.kind==='pi'" @click="shareFace(group)">Share face</button>
+                      <button class="ms-link" type="button" x-show="!(group.nuclei?.length>1&&group.bindings?.[0]?.kind==='pi')" @click="clusterReplace(group)">Replace</button>
                       <button class="ms-link" type="button" @click="metalRemove(group.sites[0])">Remove</button></div>
                   </div>
                 </div>
@@ -654,7 +884,7 @@
                   <button type="button" @click="metalSave()" :disabled="!!ct.busy||!!ct.trial||!ms.assembly.coordination_approval">Save site report</button>
                   <button type="button" @click="studioSave()" :disabled="!!ct.busy||!!ct.trial||!ms.report?.approval||ms.saving">Save structure</button>
                 </div>
-                <small>Save distances, angles and site assignments, or export MOL, SDF and XYZ. SDF includes the declared spin.</small>
+                <small>Save measurements for every metal and ligand, or export MOL, SDF and XYZ. Use SDF for spin and π contacts.</small>
                 <p x-show="ms.message" class="ms-note" x-text="ms.message"></p>
               </div>
             </div>

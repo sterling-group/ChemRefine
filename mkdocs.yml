@@ -193,6 +193,10 @@ nav:
       - Build a molecule in 3D: running/sketch.md
       - Place a fragment: running/fragments.md
       - Transition metal catalysts: running/catalyst.md
+      - Multinuclear assemblies: running/multinuclear.md
+      - Bridging ligands: running/bridges.md
+      - Haptic π ligands: running/hapticity.md
+      - Coordination file exchange: running/coordination-files.md
       - Ligand library and donor order: running/ligands.md
       - Torsion scans: running/torsion.md
       - Quantum single points on a scan: running/scan-quantum.md

@@ -107,7 +107,7 @@ function molecularScene(depth = molecularDepth()) {
   }
   function hit(x, y) {
     const pin = markers.find((p) => Math.hypot(x - p.x, y - p.y) < 15);
-    if (pin) return { site: pin.site };
+    if (pin) return { site: pin.site, nucleus: pin.nucleus };
     const atom = atoms.find((a) => Math.hypot(a.x - x, a.y - y) <= Math.max(10, a.r + 3));
     if (atom) return { atom: atom.i };
     let min = 12,
@@ -157,6 +157,7 @@ function molecularScene(depth = molecularDepth()) {
       ctx.fillStyle = "#ffffff";
       ctx.fillRect(0, 0, w, h);
     }
+    const metals = opts.metalAtoms || [];
     const coords = graph.positions.map(rotated);
     if (!coords.length) {
       atoms = [];
@@ -208,13 +209,13 @@ function molecularScene(depth = molecularDepth()) {
         x: center[0] + size * x,
         y: center[1] - size * y,
         z,
-        r: Math.max(2, size * (i === opts.centerAtom ? Math.max(r, 0.49) : r)),
+        r: Math.max(2, size * (metals.includes(i) ? Math.max(r, 0.49) : r)),
       };
     });
     const allH = !all.some((b) => b.element !== "H");
     const visible = (a) =>
       opts.shellOnly
-        ? a.i === opts.centerAtom || opts.donorAtoms.includes(a.i)
+        ? a.footprint || metals.includes(a.i) || opts.donorAtoms.includes(a.i)
         : opts.hydrogens ||
           a.element !== "H" ||
           allH ||
@@ -225,25 +226,84 @@ function molecularScene(depth = molecularDepth()) {
     bonds = [];
     const layers = atoms.map((a) => ({ z: a.z, a }));
     const sel = opts.selection;
-    const edges = graph.dative?.length
-      ? [...graph.bonds, ...graph.dative.map(([i, j]) => [i, j, 1])]
-      : graph.bonds;
+    // Centroids exist only in this projection. They cannot be picked as nuclei,
+    // counted in the formula or included in an exported coordinate file.
+    const edges = [...graph.bonds, ...(graph.dative || []).map(([i, j]) => [i, j, 1])];
+    const faces = new Map();
+    for (const face of graph.haptic || []) {
+      const xyz = mul(face.atoms.map((i) => graph.positions[i]).reduce(add), 1 / face.atoms.length);
+      const [x, y, z] = rotated(xyz);
+      const centroid = {
+        i: all.length,
+        x: center[0] + size * x,
+        y: center[1] - size * y,
+        z,
+        r: 4,
+        footprint: face,
+      };
+      faces.set(face.metal + "/" + face.atoms[0], centroid);
+      if (opts.style !== "space") {
+        all.push(centroid);
+        edges.push([centroid.i, face.metal, 1]);
+        ctx.save();
+        for (const [i, j] of graph.bonds) {
+          if (!face.atoms.includes(i) || !face.atoms.includes(j)) continue;
+          ctx.beginPath();
+          ctx.moveTo(centroid.x, centroid.y);
+          ctx.lineTo(all[i].x, all[i].y);
+          ctx.lineTo(all[j].x, all[j].y);
+          ctx.closePath();
+          ctx.fillStyle = "#8a54d02c";
+          ctx.fill();
+        }
+        for (const i of face.atoms) {
+          ctx.beginPath();
+          ctx.moveTo(centroid.x, centroid.y);
+          ctx.lineTo(all[i].x, all[i].y);
+          ctx.strokeStyle = "#8352baac";
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
+        ctx.beginPath();
+        ctx.arc(centroid.x, centroid.y, 4, 0, Math.PI * 2);
+        ctx.fillStyle = "#7e46b1";
+        ctx.fill();
+        ctx.restore();
+      }
+    }
     const coord = (idx) => idx >= graph.bonds.length;
-    const guides = opts.siteGuides;
-    if (guides) {
+    const contactColor = (idx) =>
+      all[edges[idx][0]].footprint
+        ? "#8a55bc"
+        : opts.bridgeAtoms?.includes(edges[idx][0])
+          ? "#d47623"
+          : "#16978a";
+    const allGuides = opts.siteGuides ? [opts.siteGuides, ...(opts.peerGuides || [])] : [];
+    for (const guides of allGuides) {
       const pivot = all[guides.center];
       const points = guides.layout.vectors.map((vector, site) => {
         const [x, y, z] = rotation.map((axis) => dot(vector, axis) * size * 2.12);
         return { site, x: pivot.x + x, y: pivot.y - y, z };
       });
-      markers = coordinationGuides(ctx, guides, points, pivot, all, w, h, atoms);
+      const anchors = all.slice();
+      for (const id of guides.layout.occupied) {
+        const virtual = faces.get(guides.center + "/" + id);
+        if (virtual) anchors[id] = virtual;
+      }
+      const badges = coordinationGuides(ctx, guides, points, pivot, anchors, w, h, atoms);
+      for (const marker of badges)
+        markers.push({
+          ...marker,
+          nucleus: guides.nucleus,
+          prefix: allGuides.length > 1 ? String(guides.nucleus + 1) : "",
+        });
     }
     if (opts.style !== "space")
       edges.forEach(([i, j, order], idx) => {
         const a = all[i],
           b = all[j];
         if (!a || !b || !visible(a) || !visible(b)) return;
-        bonds.push({ a, b, i: idx, contact: coord(idx) ? [i, j] : null });
+        if (!a.footprint) bonds.push({ a, b, i: idx, contact: coord(idx) ? [i, j] : null });
         const gap = order === 3 ? 0.16 : 0.19;
         const offsets = order === 3 ? [-gap, 0, gap] : order === 1 ? [0] : [-gap / 2, gap / 2];
         for (const offset of offsets) {
@@ -278,7 +338,7 @@ function molecularScene(depth = molecularDepth()) {
         ctx.fillStyle = "#12aaa9";
         ctx.fillRect(0, -radius - 3, len / 2 + 1, radius * 2 + 6);
       }
-      const color = coord(idx) ? "#16978a" : u.element === "H" ? "#b3c1d2" : u.color;
+      const color = coord(idx) ? contactColor(idx) : u.element === "H" ? "#b3c1d2" : u.color;
       const shade = ctx.createLinearGradient(0, -radius, 0, radius);
       for (const [at, k] of [
         [0, -0.3],
@@ -361,7 +421,7 @@ function molecularScene(depth = molecularDepth()) {
       const color = (a) =>
         normal(
           coord(idx)
-            ? "#16978a"
+            ? contactColor(idx)
             : idx === selected
               ? "#00b4a8"
               : a.element === "H"
@@ -391,11 +451,18 @@ function molecularScene(depth = molecularDepth()) {
     for (const a of atoms) {
       const added =
         opts.newAtoms?.includes(a.i) || (opts.highlight?.includes(a.i) && a.element !== "H");
-      if (!added && !sel.includes(a.i) && opts.hover !== a.i) continue;
+      const active = opts.tool === "catalyst" && metals.length > 1 && a.i === opts.centerAtom;
+      if (!active && !added && !sel.includes(a.i) && opts.hover !== a.i) continue;
       ctx.beginPath();
       ctx.arc(a.x, a.y, a.r + 5, 0, 2 * Math.PI);
       ctx.lineWidth = 2.5;
-      ctx.strokeStyle = added ? "#e58c24" : sel.includes(a.i) ? "#038277" : "#75a0bd";
+      ctx.strokeStyle = added
+        ? "#e58c24"
+        : active
+          ? "#17557c"
+          : sel.includes(a.i)
+            ? "#038277"
+            : "#75a0bd";
       ctx.stroke();
     }
     if (preview) {
@@ -415,11 +482,11 @@ function molecularScene(depth = molecularDepth()) {
     }
     for (const a of [...atoms].reverse()) {
       const q = graph.charges[a.i];
-      if (!opts.labels && !sel.includes(a.i) && !q && a.i !== opts.centerAtom) continue;
+      if (!opts.labels && !sel.includes(a.i) && !q && !metals.includes(a.i)) continue;
       const text =
         (graph.isotopes[a.i] || "") +
         a.element +
-        ((a.i === opts.centerAtom || q) && !opts.labels && !sel.includes(a.i) ? "" : a.i + 1) +
+        ((metals.includes(a.i) || q) && !opts.labels && !sel.includes(a.i) ? "" : a.i + 1) +
         (q ? (Math.abs(q) === 1 ? "" : "⁰¹²³⁴⁵⁶⁷⁸⁹"[Math.abs(q)]) + (q > 0 ? "⁺" : "⁻") : "");
       ctx.font = "600 12px system-ui";
       ctx.textAlign = "center";
@@ -430,6 +497,12 @@ function molecularScene(depth = molecularDepth()) {
       ctx.strokeText(text, a.x, a.y);
       ctx.fillStyle = "#153e52";
       ctx.fillText(text, a.x, a.y);
+      if (metals.length > 1 && metals.includes(a.i) && !opts.labels) {
+        const marker = "M" + (metals.indexOf(a.i) + 1);
+        ctx.font = "bold 10px system-ui";
+        ctx.strokeText(marker, a.x, a.y + 13);
+        ctx.fillText(marker, a.x, a.y + 13);
+      }
     }
     if (markers.length) coordinationBadges(ctx, markers);
     if (opts.annotations?.length) measurementOverlay(ctx, all, w, h, opts.annotations);
@@ -464,13 +537,28 @@ function molecularScene(depth = molecularDepth()) {
         rotation = axes();
         spin(49, -56);
       }
-      if (!graph.dative?.length) return;
-      const metal = graph.dative[0][1],
-        donors = graph.dative.map(([i]) => i);
+      const metalSet = [
+        ...new Set([
+          ...(graph.dative || []).map((v) => v[1]),
+          ...(graph.haptic || []).map((f) => f.metal),
+        ]),
+      ];
+      if (!metalSet.length) return;
+      const donors = [
+        ...new Set([
+          ...(graph.dative || []).map((v) => v[0]),
+          ...(graph.haptic || []).flatMap((f) => f.atoms),
+        ]),
+      ];
+      const key = [...metalSet, ...donors];
       const positions = graph.positions;
       if (shell) {
-        origin = positions[metal].slice();
-        const extent = Math.max(2.12, ...donors.map((i) => norm(sub(positions[i], origin)))) + 0.58;
+        origin = mul(metalSet.map((i) => positions[i]).reduce(add), 1 / metalSet.length);
+        const extent =
+          Math.max(
+            ...metalSet.map((i) => norm(sub(positions[i], origin)) + 2.12),
+            ...key.map((i) => norm(sub(positions[i], origin))),
+          ) + 0.58;
         orbitBounds = [extent, extent];
         return;
       }
@@ -478,7 +566,6 @@ function molecularScene(depth = molecularDepth()) {
       // Score views only. Prefer a clear metal centre and unobstructed donors,
       // then rotate the camera in its plane to fill the available width.
       const rel = positions.map((p) => sub(p, origin));
-      const key = [metal, ...donors];
       const others = graph.symbols.flatMap((s, i) => (s === "H" || key.includes(i) ? [] : [i]));
       let best = Infinity,
         preferred = rotation;
@@ -491,11 +578,22 @@ function molecularScene(depth = molecularDepth()) {
           v = cross(look, u);
         const projected = rel.map((p) => [dot(p, u), dot(p, v)]);
         let cost = 0;
+        for (const f of graph.haptic || []) {
+          // Oblique views separate face and metal while keeping the ring legible.
+          const axial = normalize(
+            sub(
+              mul(f.atoms.map((i) => positions[i]).reduce(add), 1 / f.atoms.length),
+              positions[f.metal],
+            ),
+          );
+          cost += 22 * (Math.abs(dot(axial, look)) - 0.43) ** 2;
+        }
         for (let q = 0; q < key.length; q++) {
           const a = projected[key[q]];
           const gap = (j) => Math.hypot(a[0] - projected[j][0], a[1] - projected[j][1]);
           for (let j = q + 1; j < key.length; j++) cost += 20 * Math.max(0, 1.3 - gap(key[j])) ** 2;
-          for (const j of others) cost += (q === 0 ? 12 : 3) * Math.max(0, 0.82 - gap(j)) ** 2;
+          for (const j of others)
+            cost += (q < metalSet.length ? 12 : 3) * Math.max(0, 0.82 - gap(j)) ** 2;
         }
         for (let tilt = 0; tilt < 6; tilt++) {
           const t = (tilt * Math.PI) / 6,

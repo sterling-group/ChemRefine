@@ -1,10 +1,16 @@
 # Build a transition metal catalyst
 
 Open **Home → Build a catalyst** or select **Catalyst** in the
-[3D builder](sketch.md). The editor models one transition metal and up to
-eight donor sites. Its output is a structural hypothesis for inspection
+[3D builder](sketch.md). The editor models one to eight transition metals
+with up to eight ligand sites per center and up to 256 physical atoms in
+the assembly. Its output is a structural hypothesis for inspection
 and further calculation. A good site fit alone cannot establish binding,
 stability, mechanism or spin state.
+
+For multiple centers see [multinuclear assemblies](multinuclear.md).
+Use **Bridge** for [shared donors and spanning ligands](bridges.md) and
+**π Face** for [haptic groups](hapticity.md). The [file exchange guide](coordination-files.md)
+explains how to retain these assignments.
 
 ## Start with an open site
 
@@ -38,7 +44,7 @@ atoms, bonds or energy.
 | --- | --- |
 | 2 | Linear, bent (120°) |
 | 3 | Trigonal planar |
-| 4 | Tetrahedral, square planar |
+| 4 | Tetrahedral, square planar, piano stool (three legs and one cap) |
 | 5 | Trigonal bipyramidal, square pyramidal |
 | 6 | Octahedral, trigonal prismatic |
 | 7 | Pentagonal bipyramidal |
@@ -125,9 +131,9 @@ assignment before accepting it. This aligns ideal directions to supplied
 coordinate bonds without moving atoms. Symmetry can change site letters
 and the imported components receive generic names.
 
-The scope is a single coordination centre with localized donor contacts.
-Bridging metals, haptic π bonding, explicit counterions, metal–metal bonds
-and automatic spin assignment require separate treatment. Generic organic
+Keep disconnected counterions separate and assign the total spin explicitly.
+For an imported cluster, inspect the suggested templates and change each
+one individually under **Metals**. Generic organic
 force-field scans and fragment substitutions operate on free ligands.
 See the [RDKit dative bond model](https://www.rdkit.org/docs/RDKit_Book.html#dative-bonds)
 and the [IUPAC definition of denticity](https://goldbook.iupac.org/terms/view/D01594).

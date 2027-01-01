@@ -38,6 +38,8 @@ GEOMETRIES: dict[str, list[_Vector]] = {
     "trigonal-planar": _ring(3),
     "tetrahedral": [*_ring(3, -1 / 3), _NORTH],
     "square-planar": _ring(4),
+    # Three mutually perpendicular legs. The cap is one centroid direction.
+    "piano-stool": [*_ring(3, -math.sqrt(1 / 3)), _NORTH],
     "trigonal-bipyramidal": [*_ring(3), _NORTH, _SOUTH],
     "square-pyramidal": [*_ring(4), _NORTH],
     "octahedral": [*_ring(4), _NORTH, _SOUTH],

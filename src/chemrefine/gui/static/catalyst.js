@@ -26,6 +26,7 @@ function catalystStudio() {
     timer,
     loading = null;
   return {
+    ...clusterStudio(),
     ct: {
       ...reset(),
       tab: "center",
@@ -55,6 +56,7 @@ function catalystStudio() {
           return (z >= 21 && z <= 30) || (z >= 39 && z <= 48) || z === 57 || (z >= 71 && z <= 80);
         }) ||
         !!graph.dative?.length ||
+        !!graph.haptic?.length ||
         !!(graph === this.ms.g && this.ms.assembly)
       );
     },
@@ -144,6 +146,11 @@ function catalystStudio() {
           return;
         }
         if (this.complexMetal()) {
+          if (
+            m.g.haptic?.length ||
+            m.g.symbols.filter((s) => c.library.metals.includes(s)).length > 1
+          )
+            return this.metalRequest({ action: "restore", graph: m.g }, m.name, "Use templates");
           c.geometry =
             {
               2: "linear",
@@ -168,6 +175,7 @@ function catalystStudio() {
       this.metalReset();
       this.metalState();
       this.ct.tab = tab;
+      this.clusterReset(tab);
       if (tab === "center") return this.metalStart();
       this.metalFrame(false);
     },
@@ -194,17 +202,27 @@ function catalystStudio() {
       try {
         const value = await this.studioPost("catalyst/preview", body);
         if (id !== serial || rev !== this.ms.rev || this.ms.tool !== "catalyst") return;
+        if (body.action === "focus") {
+          const { layout, analysis, coordination_approval, cautions } = value;
+          this.ms.assembly = { layout, analysis, coordination_approval, cautions };
+          this.metalTab(c.tab === "state" ? "inspect" : c.tab);
+          return;
+        }
         c.trial = value;
         c.preview = body.action;
-        if (["adopt", "example"].includes(body.action)) {
+        if (["adopt", "restore", "example"].includes(body.action)) {
           c.metal = value.analysis.metal;
+          c.geometry = value.layout.geometry;
           c.oxidation = value.analysis.oxidation;
           c.spin = value.graph.multiplicity ?? "";
         }
         c.title = title;
         c.action = caption;
         this.ms.hover = null;
-        if (!holdCamera) this.metalFrame(["example", "center", "adopt"].includes(body.action));
+        if (!holdCamera)
+          this.metalFrame(
+            ["example", "center", "adopt", "restore", "add-metal"].includes(body.action),
+          );
         this.studioPaint();
       } catch (e) {
         if (id === serial) {
@@ -241,6 +259,21 @@ function catalystStudio() {
     },
     metalAdopt() {
       const c = this.ct;
+      if (
+        !this.ms.assembly &&
+        this.ms.g.symbols.filter((s) => c.library.metals.includes(s)).length > 1
+      )
+        return this.metalRequest(
+          { action: "restore", graph: this.ms.g },
+          this.ms.name,
+          "Use templates",
+        );
+      if (this.ms.assembly && this.nuclei(this.ms.assembly).length > 1)
+        return this.metalRequest(
+          { ...this.clusterBody("reframe"), geometry: c.geometry },
+          this.ms.name,
+          "Use template",
+        );
       return this.metalRequest(
         { action: "adopt", graph: this.ms.g, geometry: c.geometry },
         this.ms.name,
@@ -280,7 +313,11 @@ function catalystStudio() {
             .filter((ids) => ids.every((i) => i != null))
         : [];
       const { layout, analysis, coordination_approval, cautions, ...report } = p;
-      const name = c.title;
+      const name = c.title,
+        wasCluster =
+          ["metals", "bridge", "pi"].includes(c.tab) ||
+          !!p.analysis.pairs?.length ||
+          !!p.graph.haptic?.length;
       const assembly = { layout, analysis, coordination_approval, cautions };
       this.studioCommit(copy(p.graph), {
         assembly: copy(assembly),
@@ -291,7 +328,7 @@ function catalystStudio() {
         stayMetal: true,
       });
       this.metalState();
-      c.tab = this.metalFree().length ? "ligand" : "inspect";
+      c.tab = wasCluster ? "inspect" : this.metalFree().length ? "ligand" : "inspect";
       c.notice = "Applied to the builder. Undo restores the previous structure.";
       this.metalFrame(false);
     },
@@ -342,8 +379,9 @@ function catalystStudio() {
       const c = this.ct;
       this.metalClear();
       if (c.donors.includes(i)) c.donors = c.donors.filter((id) => id !== i);
-      else if (c.donors.length < 6) c.donors.push(i);
-      else c.error = "Choose up to six donor atoms.";
+      else if (c.donors.length < (c.tab === "pi" ? 8 : c.tab === "bridge" ? 3 : 6))
+        c.donors.push(i);
+      else c.error = "Remove a selected atom before picking another.";
       c.selected = c.selected.slice(0, c.donors.length);
       this.studioPaint();
     },
@@ -402,6 +440,10 @@ function catalystStudio() {
       const c = this.ct,
         a = this.ms.assembly;
       if (!a || c.picking || index == null || c.tab === "center") return;
+      if (this.clusterPreview() && this.metalFree().includes(index)) {
+        this.clusterSite(this.selectedMetal(), index);
+        return;
+      }
       if (!this.metalFree().includes(index)) {
         this.metalTab("inspect");
         c.focus = index;
@@ -424,6 +466,16 @@ function catalystStudio() {
       }
       const a = this.metalOwner();
       if (!a || c.trial) return;
+      const picked = this.nuclei(a).findIndex((n) => n.center === hit.atom);
+      if (picked >= 0 && this.nuclei(a).length > 1) {
+        this.focusNucleus(picked);
+        return;
+      }
+      if (hit.nucleus != null && hit.nucleus !== this.selectedMetal()) {
+        if (this.clusterPreview()) this.clusterSite(hit.nucleus, hit.site);
+        else this.focusNucleus(hit.nucleus);
+        return;
+      }
       const index = hit.site ?? a.layout.occupied.indexOf(hit.atom ?? hit.contact?.[0]);
       if (index >= 0) this.metalSite(index);
       else if (hit.atom != null) {
@@ -503,18 +555,49 @@ function catalystStudio() {
       const highlight = active
         ? a.analysis.groups.find((row) => row.sites.includes(c.focus))
         : null;
-      const changed = active ? c.trial?.fit?.sites : [];
+      const fit = active ? c.trial?.fit : null;
+      const changed = fit?.kind ? [fit.sites[0]] : fit?.sites;
+      const centers = this.nuclei(a);
+      const donors = centers.flatMap((n) =>
+        (n.contacts || []).flatMap((d) => d.atoms || [d.donor]),
+      );
+      const selected = this.selectedMetal(a);
+      const targets = active && this.clusterPreview() ? this.clusterSlots() : [];
+      const choose = (k) => (targets.includes(k) ? [this.mx.sites[targets.indexOf(k)]] : []);
+      const peerGuides =
+        active && c.tab === "bridge"
+          ? centers.flatMap((row, k) => {
+              const j = (fit?.nuclei || targets).indexOf(k);
+              return j > 0
+                ? [
+                    {
+                      layout: this.nuclearFrame(k, a),
+                      center: row.center,
+                      selected: fit ? [fit.sites[j]] : choose(k),
+                      focus: [],
+                      visible: c.visible,
+                      cage: c.cage,
+                      nucleus: k,
+                    },
+                  ]
+                : [];
+            })
+          : [];
       return {
         centerAtom: a.analysis.center,
         shellOnly: active && c.shell,
-        donorAtoms: a.layout.occupied.filter((i) => i != null),
+        metalAtoms: centers.map((n) => n.center),
+        donorAtoms: donors,
+        bridgeAtoms: (a.analysis.bridges || []).flatMap((b) => b.bindings.flatMap((p) => p.atoms)),
+        peerGuides,
         ...(active
           ? {
               selection: [],
               siteGuides: {
                 layout: a.layout,
                 center: a.analysis.center,
-                selected: changed || c.selected,
+                selected: changed || (targets.length ? choose(selected) : c.selected),
+                nucleus: selected,
                 focus: highlight?.sites || [],
                 cage: c.cage,
                 visible: c.visible,
@@ -554,13 +637,18 @@ function catalystStudio() {
       const c = this.ct,
         owner = this.metalOwner();
       if (!owner) return "";
-      if (c.trial?.fit?.sites.includes(i) || c.selected.includes(i)) return "ct-gold";
+      if (
+        (c.trial?.fit?.kind ? c.trial.fit.sites[0] === i : c.trial?.fit?.sites.includes(i)) ||
+        c.selected.includes(i) ||
+        (this.clusterPreview() && this.mx.sites[0] === i)
+      )
+        return "ct-gold";
       if (owner.analysis.groups.some((g) => g.sites.includes(i) && g.sites.includes(c.focus)))
         return "ct-gold";
       return owner.layout.occupied[i] == null ? "ct-free" : "ct-filled";
     },
     metalFocusPair(i, j) {
-      if (!this.ms.assembly || this.ct.trial) return;
+      if (!this.ms.assembly || this.ct.trial || this.faceSite(i) || this.faceSite(j)) return;
       const a = this.ms.assembly,
         ids = [a.layout.occupied[i], a.analysis.center];
       if (j != null) ids.push(a.layout.occupied[j]);
@@ -624,6 +712,7 @@ function coordinationGuides(ctx, guide, points, pivot, atoms, width, height, vis
       const belt =
         {
           tetrahedral: 3,
+          "piano-stool": 3,
           "trigonal-bipyramidal": 3,
           "square-pyramidal": 4,
           octahedral: 4,
@@ -707,7 +796,7 @@ function coordinationBadges(ctx, markers) {
     ctx.strokeStyle = marked ? "#ce7617" : "#284a6966";
     ctx.stroke();
   }
-  for (const { x, y, site, marked, vacant } of markers) {
+  for (const { x, y, site, marked, vacant, prefix } of markers) {
     const color = marked ? "#b5510c" : vacant ? "#00736b" : "#25496d";
     ctx.beginPath();
     ctx.arc(x, y, 12, 0, 2 * Math.PI);
@@ -717,7 +806,7 @@ function coordinationBadges(ctx, markers) {
     ctx.strokeStyle = vacant && !marked ? color : "#fff";
     ctx.stroke();
     ctx.fillStyle = vacant && !marked ? color : "#fff";
-    ctx.fillText("ABCDEFGH"[site], x, y + 0.5);
+    ctx.fillText((prefix || "") + "ABCDEFGH"[site], x, y + 0.5);
   }
   ctx.restore();
 }
