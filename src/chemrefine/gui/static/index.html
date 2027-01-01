@@ -15,8 +15,15 @@
 <!-- Relative asset paths on purpose: the same page serves from the local Flask app
      (at /) and from the docs site's /playground/ copy. -->
 <link rel="stylesheet" href="static/style.css">
+<link rel="stylesheet" href="static/monitor.css">
+<link rel="stylesheet" href="static/studies.css">
+<link rel="stylesheet" href="static/visuals.css">
 <script src="static/forms.js"></script>
 <script src="static/figures.js"></script>
+<script src="static/monitor.js"></script>
+<script src="static/geometry.js"></script>
+<script src="static/studies.js"></script>
+<script src="static/visuals.js"></script>
 <script src="static/app.js"></script>
 <script src="static/vendor/js-yaml.min.js"></script>
 <script src="static/vendor/alpine.min.js" defer></script>
@@ -40,12 +47,16 @@
     <button type="button" x-show="desktopMode" @click="showPage('molecules')" :aria-pressed="page==='molecules'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M6 8l5 8 7-10M3 6a3 3 0 1 0 6 0a3 3 0 1 0-6 0M8 18a3 3 0 1 0 6 0a3 3 0 1 0-6 0M15 5a3 3 0 1 0 6 0a3 3 0 1 0-6 0"></path></svg>Molecules</button>
     <button type="button" @click="showPage('library')" :aria-pressed="page === 'library'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 4h4v16H3zM10 4h3v16h-3zM16 5l3-1 3 15-3 1z"></path></svg>Workflow library</button>
     <button type="button" @click="showPage('builder')" :aria-pressed="page === 'builder'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 3h7v6H3zM14 15h7v6h-7zM6 9v9h8M14 5h7M17.5 2v6"></path></svg>Builder</button>
+    <button type="button" x-show="desktopMode" @click="showPage('geometry')" :aria-pressed="page==='geometry'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M6 16 12 6l6 10M10 15a4 4 0 0 1 4 0"></path><circle cx="12" cy="5" r="2"></circle><circle cx="5" cy="18" r="2"></circle><circle cx="19" cy="18" r="2"></circle></svg>Geometry</button>
     <span class="cr-group" x-show="desktopMode">Execution</span>
     <button type="button" @click="showPage('compute')" :aria-pressed="page === 'compute'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M4 4h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1M12 16v4M7 20h10"></path></svg>Compute</button>
     <button type="button" @click="showPage('cloud')" :aria-pressed="page === 'cloud'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M6 18a4.5 4.5 0 1 1 0-9 6.5 6.5 0 0 1 12.5 1A4 4 0 0 1 18 18Z"></path></svg>Cloud</button>
     <button type="button" @click="showPage('pools')" :aria-pressed="page === 'pools'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 4h18v6H3zM3 14h18v6H3zM6 7h2M6 17h2"></path></svg>Pools</button>
     <button type="button" x-show="desktopMode" @click="showPage('jobs')" :aria-pressed="page==='jobs'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M8 5h12v15H4V5h4m0-2h8v4H8zM8 13l3 3 5-5"></path></svg>Jobs</button>
+    <button type="button" x-show="desktopMode" @click="showPage('monitor')" :aria-pressed="page==='monitor'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"></path></svg>Monitor</button>
     <span class="cr-group" x-show="desktopMode">Research</span>
+    <button type="button" x-show="desktopMode" @click="showPage('studies')" :aria-pressed="page==='studies'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 4h18v16H3zM3 9h18M3 14h18M9 4v16M15 4v16"></path></svg>Studies</button>
+    <button type="button" x-show="desktopMode" @click="showPage('visuals')" :aria-pressed="page==='visuals'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="10" ry="4" transform="rotate(40 12 12)"></ellipse><ellipse cx="12" cy="12" rx="10" ry="4" transform="rotate(-40 12 12)"></ellipse></svg>Visuals</button>
     <button type="button" @click="showPage('results')" :aria-pressed="page === 'results'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 3v18h18M7 15l5-6 4 3 5-6"></path></svg>Results</button>
     <button type="button" @click="showPage('projects')" :aria-pressed="page === 'projects'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 5h7l2 3h9v12H3zM3 10h18"></path></svg>Projects</button>
     <button type="button" x-show="desktopMode" @click="showPage('tools')" :aria-pressed="page==='tools'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M4 7h7m5 0h4M4 17h2m6 0h8M11 7a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M6 17a3 3 0 1 0 6 0a3 3 0 1 0-6 0"></path></svg>Tools<span x-show="tools.releases.some(item=>item.action==='upgrade')" class="tool-update"> · Update</span></button>
@@ -100,6 +111,11 @@
      still be able to say why. -->
 <p id="fatal" x-show="fatal" style="display:none" x-text="fatal"></p>
 
+<div class="cm-alert" x-show="desktopMode && alertDesk.banner" style="display:none" role="status">
+  <div><b>Job update</b><span x-text="alertDesk.banner"></span></div>
+  <button type="button" @click="alertDesk.banner=null; showPage('jobs')">View jobs</button>
+  <button type="button" class="secondary" @click="alertDesk.banner=null" aria-label="Dismiss notification">×</button>
+</div>
 <div id="workspace" class="workspace" x-show="ready && !fatal && !staticMode && page !== 'builder'" style="display:none">
   <section x-show="page==='home' && desktopMode" class="cr-home" aria-label="Scientific workspace">
     <div class="workspace-title cr-head">
@@ -216,6 +232,7 @@
           <span x-text="(molecule.index+1)+' / '+molecule.frames.length"></span>
         </div>
         <div class="cr-head cr-line cr-measure" x-show="currentFrame()">
+          <button type="button" class="secondary" @click="geoLoad('molecules')" :disabled="geo.busy">Track &amp; constrain →</button>
           <span x-text="selectedAtoms()||'Select 2, 3 or 4 atoms for a distance, angle or dihedral.'"></span>
           <strong x-text="measureSelection()"></strong>
           <button type="button" x-show="molecule.selected.length" class="text-action" @click="molecule.selected=[];renderFrame()">Clear selection</button>
@@ -272,6 +289,283 @@
         <span x-text="(molecule.begin+1)+'–'+Math.min(molecule.begin+12,currentFrame()?.symbols.length||0)"></span>
         <button type="button" class="secondary" :disabled="molecule.begin+12>=currentFrame()?.symbols.length" @click="molecule.begin+=12">Next atoms</button>
       </div>
+    </div>
+  </section>
+  <section x-show="page==='geometry' && desktopMode" aria-label="Geometry" class="cm-page">
+    <div class="workspace-title">
+      <div><h2>Geometry</h2><p>Follow atoms, inspect changing distances and prepare a constrained starting structure.</p></div>
+      <div class="desk-controls">
+        <button type="button" class="secondary" @click="showPage('molecules')">Molecules</button>
+        <button type="button" @click="geoLoad('molecules')" :disabled="!currentFrame() || geo.busy">Use loaded frames</button>
+      </div>
+    </div>
+    <div class="cm-blank" x-show="!geo.track">
+      <h3 x-text="geo.busy?'Matching atoms…':'Start with a structure'"></h3>
+      <p>Load a file in Molecules, choose Track atoms on an archived result, or take a snapshot from Monitor.</p>
+      <div class="cm-controls">
+        <button type="button" @click="showPage('molecules')">Load a molecule</button>
+        <button type="button" class="secondary" @click="showPage('results')">Browse results</button>
+      </div>
+    </div>
+    <template x-if="geo.track">
+      <div class="geo-layout">
+        <div class="desk-card">
+          <div class="cm-head"><h3>Atom tracking</h3><span class="cm-state" x-text="geo.track.evidence"></span></div>
+          <p x-text="geoFrame()?.step?'Step '+geoFrame().step+' · '+geoFrame().structure+' · observation '+(geoFrame().observation+1):'Input coordinates · Å'"></p>
+          <p class="cm-warn" x-show="geo.track.skipped" x-text="geo.track.skipped+' incompatible observations omitted. Steps may not be consecutive.'"></p>
+          <div class="cr-result-scene geo-scene">
+            <canvas x-ref="trackImage" aria-label="Reference-ordered molecule, click atoms to select, drag to rotate"
+              @pointerdown="rotateStart('trackImage',$event)" @pointermove="rotateView('trackImage',$event)"
+              @pointerup="rotateEnd('trackImage',$event)" @pointercancel="rotateEnd('trackImage',$event)"></canvas>
+          </div>
+          <div class="cm-play" x-show="geo.track.frames.length>1">
+            <button type="button" class="secondary" @click="geoPlay()" :disabled="geo.busy||geo.rules.length>0" x-text="geo.playing?'Pause':'Play'"></button>
+            <input type="range" min="0" :max="geo.track.frames.length-1" :value="geo.index" @change="geoSeek(Number($event.target.value)); $event.target.value=geo.index" :disabled="geo.busy" aria-label="Tracking frame">
+            <small x-text="'Frame '+(geo.index+1)+' / '+geo.track.frames.length"></small>
+          </div>
+          <div class="cm-head">
+            <label class="cr-check"><input type="checkbox" x-model="geo.labels" @change="geoPaint();geoClear()" :disabled="geo.busy">Atom labels</label>
+            <button type="button" class="text-action" @click="geoPaint(true)">Fit structure</button>
+          </div>
+          <p class="cm-help">Drag to rotate. Click up to four atoms or choose their reference rows below.</p>
+          <div class="cm-controls">
+            <select aria-label="Select reference atom" @change="geoPick(Number($event.target.value));$event.target.value=''">
+              <option value="" disabled :selected="true">Choose atom…</option>
+              <template x-for="(sym,i) in geoFrame()?.symbols||[]" :key="i">
+                <option :value="i" x-text="geoAtom(i)"></option>
+              </template>
+            </select>
+            <button type="button" class="text-action" @click="geo.marked=[];geoPaint()">Clear selection</button>
+          </div>
+          <div class="geo-measure"><span x-text="geoRows()||'Select atoms for a measurement'"></span><b x-text="geoMeasure()"></b></div>
+          <template x-for="curve in (geoDistanceCurve()?[geoDistanceCurve()]:[])">
+            <div>
+              <svg viewBox="0 0 400 104" role="img" aria-label="Selected distance across recorded frames">
+                <path d="M10 12H390M10 52H390M10 92H390" stroke="#dce7ed"/>
+                <polyline fill="none" stroke="#087f83" stroke-width="2" :points="curve.line"/>
+                <circle :cx="curve.current.x" :cy="curve.current.y" r="4" fill="#c45426"/>
+              </svg>
+              <small x-text="'Distance range '+curve.min+'–'+curve.max+' Å · recorded order'"></small>
+            </div>
+          </template>
+          <div x-show="geo.track.frames.length>1" class="geo-contacts">
+            <h3>Changing contacts</h3>
+            <p>Solid green lines mark newly close pairs. Dashed orange lines mark lost contacts. These are distance guides, not bond orders.</p>
+            <p x-show="!geoFrame()?.changes.length" x-text="geo.index?'No threshold crossing from the preceding frame.':'Move to a later frame to compare distances.'"></p>
+            <template x-for="change in geoFrame()?.changes||[]" :key="change.rows.join('-')">
+              <button type="button" class="text-action" :class="{'geo-lost':!change.gained}" @click="geo.marked=change.rows.map(n=>n-1);geoPaint()"
+                x-text="(change.gained?'Gained ':'Lost ')+change.rows.join('–')+' · '+change.before.toFixed(3)+' → '+change.after.toFixed(3)+' Å'"></button>
+            </template>
+          </div>
+        </div>
+        <div class="desk-card">
+          <h3>Constraint editor</h3>
+          <p>Freeze a position, distance, angle or torsion. To set a target, select two to four atoms in order. Only the last selected atom moves in the preview.</p>
+          <fieldset :disabled="geo.busy">
+            <div class="cm-controls">
+              <button type="button" class="secondary" @click="geoRule(false)" :disabled="!geo.marked.length||geo.rules.length>=32">Freeze selected</button>
+              <input type="number" step="any" x-model="geo.target" :placeholder="geo.marked.length===2?'Target Å':'Target °'" aria-label="Constraint target">
+              <button type="button" @click="geoRule(true)" :disabled="geo.marked.length<2||geo.rules.length>=32">Set target</button>
+            </div>
+            <template x-for="(rule,ri) in geo.rules" :key="ri">
+              <div class="geo-rule">
+                <b x-text="geoNames[rule.rows.length]+' · '+rule.rows.join('–')"></b>
+                <span x-text="rule.target===null?'Frozen':rule.target+(rule.rows.length===2?' Å':'°')"></span>
+                <button type="button" class="text-action" @click="geo.rules.splice(ri,1);geoRender()">Remove</button>
+              </div>
+            </template>
+            <p>Review the new coordinates before use. No optimization runs here. Exported constraints need a compatible optimizer.</p>
+            <label>Figure title<input maxlength="50" x-model="geo.title" @input="geoClear()"></label>
+            <div class="geo-angle">
+              <label>Yaw <b x-text="geo.yaw+'°'"></b><input type="range" min="-180" max="180" x-model.number="geo.yaw" @input="geoClear()"></label>
+              <label>Pitch <b x-text="geo.pitch+'°'"></b><input type="range" min="-90" max="90" x-model.number="geo.pitch" @input="geoClear()"></label>
+            </div>
+            <button type="button" @click="geoRender()" :disabled="!geo.title.trim()">Preview geometry</button>
+            <template x-if="geo.proof">
+              <div>
+                <img :src="geo.proof?.image" alt="Draft geometry at the requested orientation" class="geo-proof">
+                <pre x-show="geo.rules.length" x-text="geo.proof?.constraints"></pre>
+                <label>Save in<input type="text" x-model="geo.folder" placeholder="An existing folder"></label>
+                <button type="button" @click="geoRender(true)">Save geometry and figures</button>
+                <p>Creates a private folder with XYZ, SVG, PDF, 600 dpi PNG, contact changes, atom tracking and any geomeTRIC constraint file.</p>
+              </div>
+            </template>
+          </fieldset>
+          <p x-show="geo.busy">Preparing geometry…</p>
+          <p class="cm-saved" x-show="geo.message" x-text="geo.message" role="status"></p>
+        </div>
+      </div>
+    </template>
+    <p role="alert" class="cm-warn" x-show="geo.error" x-text="geo.error"></p>
+  </section>
+
+  <section x-show="page==='monitor' && desktopMode" aria-label="Monitor" class="cm-page">
+    <div class="workspace-title">
+      <div><h2>Monitor</h2><p>Follow the latest execution of a saved workflow on this computer.</p></div>
+      <div class="desk-controls">
+        <button type="button" class="secondary" :aria-pressed="alertDesk.enabled" @click="toggleDeskAlerts()" x-text="alertDesk.enabled?'Job alerts on':'Enable job alerts'"></button>
+        <button type="button" @click="openBrowseWith('Select a saved workflow',path=>monitorSelect(path))">Choose workflow…</button>
+      </div>
+    </div>
+    <div class="cm-bar">
+      <label>Saved workflows
+        <select @change="monitorSelect($event.target.value)" :value="monitor.path">
+          <option value="" disabled>Choose a workflow</option>
+          <template x-if="monitor.path && !monitor.jobs.some(job=>job.path===monitor.path)">
+            <option :value="monitor.path" selected x-text="monitor.path"></option>
+          </template>
+          <template x-for="job in monitor.jobs" :key="job.path">
+            <option :value="job.path" :selected="monitor.path===job.path" x-text="job.path"></option>
+          </template>
+        </select>
+      </label>
+      <button class="secondary" type="button" @click="watchWorkflow(savedPath)" :disabled="!savedPath">Use Builder file</button>
+      <button class="secondary" type="button" @click="monitorSample()" :disabled="!monitor.path||monitor.busy">Refresh</button>
+      <button class="secondary" type="button" @click="monitorToggle()" :disabled="!monitor.path" :aria-pressed="monitor.auto" x-text="monitor.auto?'Pause updates':'Follow live'"></button>
+    </div>
+    <p class="cm-warn" x-show="monitor.error || monitor.message" x-text="monitor.error || monitor.message" role="status"></p>
+    <section class="cm-blank" x-show="!monitor.snapshot && !monitor.error">
+      <h3 x-text="monitor.busy?'Reading the current step…':'Choose a workflow to follow'"></h3>
+      <p>See the latest geometry, convergence and recovery options as files arrive. Monitoring never submits a job.</p>
+    </section>
+    <template x-for="snap in (monitor.snapshot?[monitor.snapshot]:[])" :key="snap.run_id||'local'">
+      <div>
+        <div class="cm-overview">
+          <div>
+            <span class="cm-state" :class="{'is-live':snap.running}" x-text="snap.running?'Driver active':snap.state"></span>
+            <b x-text="snap.engine"></b>
+            <p x-text="(snap.run_id?'Run '+snap.run_id.slice(0,12)+' · ':'')+(snap.updated?'Last output '+executionTime(snap.updated):'No timestamp')"></p>
+            <small x-text="monitor.busy?'Reading files…':monitor.at?'Checked '+new Date(monitor.at).toLocaleTimeString()+(monitor.auto?'':' · paused'):''"></small>
+          </div>
+          <label>Step
+            <select :value="monitor.step||''" @change="monitorSelect(monitor.path,Number($event.target.value)||null)">
+              <option value="">Follow latest step</option>
+              <template x-for="entry in snap.steps" :key="entry.step"><option :value="entry.step" :selected="monitor.step===entry.step" x-text="entry.step+' · '+entry.engine"></option></template>
+            </select>
+          </label>
+          <label>Structure
+            <select :value="monitor.structure||''" @change="monitorSelect(monitor.path,snap.step,$event.target.value||null)">
+              <option value="">Follow latest structure</option>
+              <template x-for="sid in monitorStructures()" :key="sid"><option :value="sid" :selected="monitor.structure===sid" x-text="sid"></option></template>
+            </select>
+          </label>
+        </div>
+        <div class="cm-grid">
+          <div class="desk-card">
+            <div class="cm-head"><h3>Geometry</h3><small x-text="'Step '+snap.step+' · '+(snap.structure_id??'No structure')"></small></div>
+            <div class="cr-result-scene cm-scene">
+              <canvas x-ref="progressScene" x-show="snap.frames.length" aria-label="Geometry at the selected output frame"
+                @pointerdown="rotateStart('progressScene',$event)" @pointermove="rotateView('progressScene',$event)"
+                @pointerup="rotateEnd('progressScene',$event)" @pointercancel="rotateEnd('progressScene',$event)"></canvas>
+              <p x-show="!snap.frames.length">No complete coordinate frame yet</p>
+            </div>
+            <div class="cm-play" x-show="snap.frames.length">
+              <button type="button" class="secondary" @click="monitorPlay()" :disabled="snap.frames.length<2" x-text="monitor.playing?'Pause':'Play'"></button>
+              <input type="range" min="0" :max="Math.max(0,snap.frames.length-1)" :value="monitor.frame" @input="monitorFrame($event.target.value)" aria-label="Geometry frame">
+              <button type="button" class="text-action" @click="geoLoad('monitor')" :disabled="geo.busy">Track frames</button>
+              <small x-text="(monitor.frame+1)+' / '+snap.frames.length"></small>
+              <button type="button" class="secondary" :aria-pressed="monitor.following" @click="monitorFrame(snap.frames.length-1,true)">Latest</button>
+            </div>
+          </div>
+          <div class="desk-card">
+            <div class="cm-head"><h3>Convergence</h3><small>Latest reported values</small></div>
+            <div class="cm-metrics">
+              <template x-for="fieldName in Object.keys(traceNames)" :key="fieldName">
+                <button type="button" :aria-pressed="monitor.metric===fieldName" @click="monitor.metric=fieldName;monitor.cursor=null">
+                  <span x-text="traceNames[fieldName]"></span><b x-text="monitorLast(fieldName)"></b><small x-text="snap.units[fieldName]"></small>
+                </button>
+              </template>
+            </div>
+            <template x-for="chart in (monitorChart()?[monitorChart()]:[])">
+              <div class="cm-plot">
+                <b x-text="traceNames[monitor.metric]+' · '+snap.units[monitor.metric]"></b>
+                <div>
+                  <span><small x-text="chart.max"></small><small x-text="chart.min"></small></span>
+                  <svg viewBox="0 0 500 160" role="img" :aria-label="traceNames[monitor.metric]+' across '+chart.n+' reported samples'">
+                    <title>Convergence samples in output order</title>
+                    <path d="M0 12H500M0 80H500M0 148H500" fill="none" stroke="#dbe6ed"/>
+                    <path :d="chart.path" fill="none" stroke="#087f83" stroke-width="2.4"/>
+                    <line :x1="chart.chosen.x" :x2="chart.chosen.x" y1="5" y2="154" stroke="#4f718c" stroke-dasharray="3 3"/>
+                    <circle :cx="chart.chosen.x" :cy="chart.chosen.y" r="5" fill="#087f83" stroke="white" stroke-width="1.5"/>
+                  </svg>
+                </div>
+                <input type="range" x-show="chart.count>1" min="0" :max="chart.count-1" :value="monitor.cursor??(chart.count-1)" @input="monitor.cursor=Number($event.target.value)===chart.count-1?null:Number($event.target.value)" aria-label="Trace sample">
+                <small x-text="'Sample '+(chart.chosen.i+1)+' of '+chart.n+' · '+chart.chosen.value+' '+snap.units[monitor.metric]"></small>
+              </div>
+            </template>
+            <p class="cm-quiet" x-show="!monitorSeries(monitor.metric).length">No samples reported for this metric. Each series follows its own output order.</p>
+          </div>
+        </div>
+        <div class="cm-head cm-notes"><span x-text="snap.notes.join(' ')"></span><b x-show="snap.partial">Partial output</b></div>
+        <div class="desk-card cm-recovery">
+          <div class="cm-head"><h3>Diagnosis &amp; recovery</h3><button type="button" class="secondary" @click="openConfigFrom(monitor.path)">Inspect in Builder</button></div>
+          <template x-for="(issue,idx) in snap.issues" :key="idx">
+            <div class="cm-warn"><b x-text="(issue.structure_id?'Structure '+issue.structure_id+' · ':'')+issue.message"></b><p x-text="issue.advice"></p></div>
+          </template>
+          <p x-text="snap.recovery.reason"></p>
+          <button type="button" x-show="snap.recovery.action && !snap.running" :disabled="monitor.busy || !supports('run')" @click="monitorRecovery()" x-text="snap.recovery.action==='resume'?'Review resume in Builder':'Review failed structures in Builder'"></button>
+          <details x-show="snap.attempts.length"><summary x-text="'Execution history · '+snap.attempts.length"></summary>
+            <template x-for="attempt in snap.attempts" :key="attempt.attempt_id">
+              <p x-text="'Step '+attempt.step+' · '+(attempt.local?'Local':attempt.job_id||'Unconfirmed ID')+' · '+attempt.state+' · '+attempt.attempt_id"></p>
+            </template>
+          </details>
+        </div>
+      </div>
+    </template>
+    <div class="workspace-title">
+      <div><h2>Resources</h2><p>Host-wide measurements. Remote checks require a saved profile and stop when you leave Monitor.</p></div>
+      <div class="cm-controls">
+        <select x-model="monitor.target" aria-label="Resource profile">
+          <template x-for="target in monitor.targets" :key="target.name"><option :value="target.name" :selected="monitor.target===target.name" x-text="targetName(target)"></option></template>
+        </select>
+        <button type="button" :disabled="!monitor.target || monitor.machines.some(machine=>machine.name===monitor.target)" @click="monitorWatch(monitor.target)">Connect</button>
+      </div>
+    </div>
+    <div class="cm-machines">
+      <template x-for="machine in monitor.machines" :key="machine.name">
+        <div class="desk-card cm-node">
+          <div class="cm-head">
+            <h3 x-text="machine.name==='here'?'This computer':machine.name"></h3>
+            <button type="button" class="text-action" @click="monitorUnwatch(machine.name)">Disconnect</button>
+          </div>
+          <p x-text="machine.busy?'Sampling…':machine.problem || (machine.reading?.system+' · '+executionTime(machine.reading?.at))"></p>
+          <template x-for="sample in (machine.reading?[machine.reading]:[])">
+            <div>
+              <template x-if="sample.system!=='Slurm'">
+                <div>
+                  <div class="cm-meter"><span x-text="'CPU · '+(sample.cores||'—')+' cores'"></span><meter min="0" max="100" :value="sample.cpu||0" x-show="sample.cpu!=null"></meter><b x-text="usageText(sample.cpu)"></b></div>
+                  <div class="cm-meter"><span>RAM</span><meter min="0" :max="sample.total||1" :value="sample.used||0" x-show="sample.used!=null"></meter><b x-text="memoryText(sample)"></b></div>
+                  <template x-for="(card,ordinal) in sample.gpus" :key="ordinal">
+                    <div>
+                      <div class="cm-meter"><span x-text="card.name"></span><meter min="0" max="100" :value="card.util||0" x-show="card.util!=null"></meter><b x-text="usageText(card.util)"></b></div>
+                      <div class="cm-meter"><span>VRAM</span><meter min="0" :max="card.total||1" :value="card.used||0" x-show="card.used!=null"></meter><b x-text="memoryText(card)"></b></div>
+                    </div>
+                  </template>
+                  <p x-show="!sample.gpus.length">No separate NVIDIA GPU readings reported.</p>
+                </div>
+              </template>
+              <template x-if="sample.system==='Slurm'">
+                <div class="cm-queue">
+                  <small>My Slurm jobs · scheduler requests and allocations</small>
+                  <p x-show="!sample.jobs.length">No current jobs reported.</p>
+                  <template x-for="(item,i) in sample.jobs" :key="i"><div>
+                    <b x-text="item.id+' · '+item.partition+' · '+item.state"></b>
+                    <p x-text="item.cpus+' CPUs · '+item.memory+' memory · '+item.gres+' · '+item.nodes+' nodes'"></p>
+                    <small x-text="item.elapsed+' / '+item.limit+' · '+item.reason"></small>
+                  </div></template>
+                  <p x-show="sample.truncated">Showing the first 100 jobs.</p>
+                </div>
+              </template>
+            </div>
+          </template>
+        </div>
+      </template>
+    </div>
+    <div class="desk-card cm-alert-log" x-show="alertDesk.enabled">
+      <h3>Job alerts</h3>
+      <p x-text="(alertDesk.permission==='granted'?'System and in-app':'In-app')+' notifications use saved receipts while this session is open. Remote records may need a refresh in Jobs.'"></p>
+      <p x-show="alertDesk.error" x-text="alertDesk.error"></p>
+      <template x-for="(note,n) in alertDesk.messages" :key="n"><p x-text="note.at+' · '+note.message"></p></template>
     </div>
   </section>
   <section x-show="page==='jobs' && desktopMode" aria-label="Jobs">
@@ -340,6 +634,7 @@
             <p class="desk-muted" x-show="row.kind==='local'">Shows execution history. The workflow on disk may have changed since this run.</p>
             <div class="desk-controls">
               <button type="button" class="secondary" x-show="row.kind==='local'" @click="openConfigFrom(row.path)">Open in Builder</button>
+              <button type="button" x-show="row.kind==='local'" @click="watchWorkflow(row.path)">Monitor workflow</button>
               <button type="button" class="secondary" x-show="row.kind==='slurm'" :disabled="batch.busy || slurm.busy" @click="viewSlurmReceipt(row)">View Slurm job</button>
               <button type="button" x-show="row.kind==='slurm' && row.active" :disabled="batch.busy || slurm.busy" @click="viewSlurmReceipt(row,true)">Check and collect</button>
               <button type="button" x-show="row.active && ['pool','cloud','ssh'].includes(row.kind) && !row.stopping" :disabled="jobs.busy" @click="jobAction(row)">Reconnect</button>
@@ -1714,6 +2009,441 @@
     </div>
   </section>
 
+  <!-- BEGIN studies -->
+  <section x-show="desktopMode && page==='studies'" class="st-page" aria-label="Research studies">
+    <div class="workspace-title">
+      <div>
+        <h2>Studies</h2>
+        <p>Prepare a batch, compare archived results or record findings. No calculations run here.</p>
+      </div>
+    </div>
+    <fieldset :disabled="studies.busy" :aria-busy="studies.busy">
+      <nav class="st-tabs" aria-label="Study tools">
+        <template x-for="tab in studyTabs" :key="tab.id">
+          <button type="button" :aria-pressed="studies.tab===tab.id" @click="studyTab(tab.id)" x-text="tab.name"></button>
+        </template>
+      </nav>
+      <p class="st-status" role="status" x-show="studies.busy || studies.message" x-text="studies.busy?'Reading and checking local data…':studies.message"></p>
+      <p class="st-error" role="alert" x-show="studies.error" x-text="studies.error"></p>
+
+      <template x-if="studies.tab==='sweep'">
+        <div class="st-layout">
+          <div class="sheet st-box">
+            <div class="st-line"><h3>Single-point grid</h3><span class="st-tag">CPU · local inputs</span></div>
+            <div class="st-line">
+              <button type="button" class="secondary" @click="studyExample()">Load water</button>
+              <button type="button" class="secondary" @click="studyImport()" :disabled="!molecule.frames.length">From Molecules</button>
+              <label class="st-upload">Import XYZ<input type="file" accept=".xyz" multiple @change="studyFile($event)"></label>
+            </div>
+            <label>XYZ structures · ångströms
+              <textarea class="st-xyz" x-model="studies.xyz" rows="6" maxlength="1048576" placeholder="Paste one or more XYZ frames" @input="studyEdit()"></textarea>
+            </label>
+            <p class="st-help">Separate settings with commas. The same grid applies to each frame.</p>
+            <div class="st-pair">
+              <label>Methods<input type="text" x-model="studies.methods" @input="studyEdit()"></label>
+              <label>Basis sets<input type="text" x-model="studies.bases" @input="studyEdit()"></label>
+            </div>
+            <p class="st-help">HF, PBE, PBE0 or B3LYP. Try def2-SVP, def2-TZVP or cc-pVDZ.</p>
+            <label>Media · gas or name=dielectric
+              <input type="text" x-model="studies.media" placeholder="gas, medium=20" @input="studyEdit()">
+            </label>
+            <p class="st-help">Use measured relative permittivities for your conditions. Solvated cases use ddCOSMO.</p>
+            <div class="st-triple">
+              <label>Charges<input type="text" x-model="studies.charges" @input="studyEdit()"></label>
+              <label>Multiplicities<input type="text" x-model="studies.spins" @input="studyEdit()"></label>
+              <label>CPUs per case<input type="number" min="1" max="128" x-model.number="studies.cores" @input="studyEdit()"></label>
+            </div>
+            <label>Parent folder<input type="text" x-model="studies.folder" @input="studyEdit()" placeholder="~"></label>
+            <button type="button" class="st-primary" @click="studyReview()" :disabled="!studies.xyz.trim()">Preview sweep</button>
+          </div>
+          <div class="sheet st-box">
+            <div class="st-empty" x-show="!studies.review">
+              <h3>Review the combinations</h3>
+              <p>Preview builds the input grid in memory. Check eligibility, method choices and omitted cases before saving.</p>
+              <p>Each eligible case gets its own folder and workflow. Open it in Builder to review execution and select compute.</p>
+            </div>
+            <template x-if="studies.review?.summary?.rows">
+              <div class="st-flow">
+                <div class="st-line"><h3>Case review</h3><span class="st-tag" x-text="studies.review?.summary?.engine"></span></div>
+                <div class="st-stats">
+                  <div><small>Combinations</small><strong x-text="studies.review?.summary?.rows?.length"></strong></div>
+                  <div><small>Ready</small><strong x-text="studies.review?.summary?.ready"></strong></div>
+                  <div><small>Omitted</small><strong x-text="studies.review?.summary?.skipped"></strong></div>
+                </div>
+                <p class="st-help">An eligible case passed input checks. Confirm the basis exists for every atom, the electronic state is physical and the required engine is available.</p>
+                <div class="st-table">
+                  <table>
+                    <thead><tr><th>Frame</th><th>Method</th><th>Basis</th><th>Media</th><th>Q / M</th><th>Case</th></tr></thead>
+                    <tbody>
+                      <template x-for="(item,ix) in studies.review?.summary?.rows || []" :key="ix">
+                        <tr><td x-text="item.frame"></td><td x-text="item.method"></td><td x-text="item.basis"></td>
+                          <td x-text="item.medium+(item.dielectric?' · '+item.dielectric:'')"></td>
+                          <td x-text="item.charge+' / '+item.spin"></td>
+                          <td>
+                            <span x-show="!item.case || !studies.saved" :class="{'st-warn':item.reason}" x-text="item.reason || item.case"></span>
+                            <button type="button" class="text-action" x-show="item.case && studies.saved" @click="studyOpenCase(item.case)" x-text="'Open '+item.case"></button>
+                          </td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                </div>
+                <button type="button" @click="studyReview(true)" :disabled="!studies.review?.approval || !studies.review?.summary?.ready" x-text="studies.saved?'Inputs saved':'Create workflows'"></button>
+              </div>
+            </template>
+          </div>
+        </div>
+      </template>
+
+      <template x-if="studies.tab!=='sweep'">
+        <div class="st-flow">
+          <div class="sheet st-picker">
+            <form @submit.prevent="studySearch()" class="st-line">
+              <input type="search" aria-label="Search archived results" x-model="studies.query" maxlength="128" placeholder="Label, engine or run ID">
+              <button type="submit" class="secondary">Search</button>
+              <button type="button" class="secondary" :disabled="!studies.offset" @click="studySearch(studies.offset-25)">‹</button>
+              <button type="button" class="secondary" :disabled="!studies.more" @click="studySearch(studies.offset+25)">›</button>
+            </form>
+            <div x-show="!studies.runs.length" class="st-line"><span>No matching archived runs.</span><button type="button" class="text-action" @click="showPage('results')">Go to Results →</button></div>
+            <div x-show="studies.runs.length" class="st-source">
+              <label>Archived study
+                <select :value="studies.run?.summary.revision" @change="studySelect($event.target.value)">
+                  <template x-for="run in studies.runs" :key="run.revision">
+                    <option :value="run.revision" :selected="run.revision===studies.run?.summary.revision" x-text="run.label+' · '+run.revision.slice(0,9)"></option>
+                  </template>
+                </select>
+              </label>
+              <label>Step
+                <select :value="studies.step" @change="studyStep($event.target.value)">
+                  <template x-for="stage in studies.run?.manifest.steps || []" :key="stage.number">
+                    <option :value="stage.number" :selected="stage.number===studies.step" x-text="stage.number+' · '+stage.engine+' · '+(stage.operation || 'unspecified')"></option>
+                  </template>
+                </select>
+              </label>
+              <label x-show="studies.tab!=='notes'">Energy
+                <select x-model="studies.field" @change="studyMetric()">
+                  <template x-for="measure in fieldsOfEnergy" :key="measure.id"><option :value="measure.id" :selected="studies.field===measure.id" x-text="measure.title"></option></template>
+                </select>
+              </label>
+              <span x-show="studies.tab==='notes'" class="st-help" x-text="studies.run?.summary?.producer"></span>
+            </div>
+          </div>
+          <template x-if="studies.run && studies.tab==='bench'">
+            <div class="st-layout">
+              <div class="sheet st-box">
+                <h3>Reference pair</h3>
+                <p class="st-help">Use a signed difference between two observations in this step. Apply the same case name and reference across methods.</p>
+                <div class="st-pair">
+                  <label>Case<input type="text" maxlength="80" x-model="studies.caseName"></label>
+                  <label>Method column<input type="text" maxlength="80" x-model="studies.model"></label>
+                </div>
+                <div class="st-pair">
+                  <label>From<select x-model.number="studies.start">
+                    <template x-for="(obs,i) in studyStage()?.observations || []" :key="i"><option :value="i" :selected="i===studies.start" x-text="(i+1)+' · '+obs.structure_id"></option></template>
+                  </select></label>
+                  <label>To<select x-model.number="studies.end">
+                    <template x-for="(obs,i) in studyStage()?.observations || []" :key="i"><option :value="i" :selected="i===studies.end" x-text="(i+1)+' · '+obs.structure_id"></option></template>
+                  </select></label>
+                </div>
+                <p class="st-help" x-show="(studyStage()?.observations.length || 0)<2">Choose a step with at least two observations.</p>
+                <label>Reference · To − From in kcal/mol<input type="number" step="any" x-model="studies.target" placeholder="Signed reference difference"></label>
+                <label>Source and conditions<textarea rows="2" x-model="studies.citation" maxlength="512" placeholder="DOI or dataset, temperature, solvent"></textarea></label>
+                <button type="button" class="secondary" @click="studyBenchmarkAdd()" :disabled="studies.checks.length>=100 || (studyStage()?.observations.length || 0)<2">+ Add comparison</button>
+                <div class="st-series">
+                  <template x-for="(check,i) in studies.checks" :key="i">
+                    <div class="st-choice">
+                      <span><b x-text="check.case+' · '+check.column"></b><small x-text="check.revision.slice(0,8)+' · step '+check.step+' · '+(check.start+1)+' → '+(check.end+1)+' · '+check.reference+' kcal/mol'"></small></span>
+                      <button type="button" class="text-action" @click="studies.checks.splice(i,1);studyMetric()" :aria-label="'Remove '+check.case+' '+check.column">Remove</button>
+                    </div>
+                  </template>
+                </div>
+                <label class="st-confirm"><input type="checkbox" x-model="studies.confirmed" @change="studies.score=null"><span>I checked the state correspondence, energy type, units and reference conditions.</span></label>
+                <button type="button" @click="studyBenchmark()" :disabled="!studies.confirmed || !studies.checks.length">Compare methods</button>
+              </div>
+              <div class="sheet st-box">
+                <h3>Signed error · kcal/mol</h3>
+                <p class="st-help">Computed difference minus reference. Select a cell to inspect its source.</p>
+                <div class="st-legend"><span>Below</span><i></i><span>Above</span></div>
+                <div class="st-empty" x-show="!studies.score"><h3>Build an error map</h3><p>Add case and method pairs to compare against literature, experimental or independent calculations. Unmeasured cells stay blank.</p></div>
+                <template x-if="studies.score">
+                  <div class="st-flow">
+                    <div class="st-table">
+                      <table class="st-map">
+                        <thead><tr><th>Case</th>
+                          <template x-for="col in studies.score?.summaries || []" :key="col.column"><th x-text="col.column"></th></template>
+                        </tr></thead>
+                        <tbody>
+                          <template x-for="caseName in studies.score?.cases || []" :key="caseName">
+                            <tr><th x-text="caseName"></th>
+                              <template x-for="col in studies.score?.summaries || []" :key="col.column">
+                                <td><button type="button" :disabled="!studyCell(caseName,col.column)" :style="studyHeat(studyCell(caseName,col.column))" @click="studies.cell=studyCell(caseName,col.column)" :aria-pressed="studies.cell?.case===caseName && studies.cell?.column===col.column" x-text="studyFmt(studyCell(caseName,col.column)?.error)"></button></td>
+                              </template>
+                            </tr>
+                          </template>
+                        </tbody>
+                      </table>
+                    </div>
+                    <div class="st-inset" x-show="studies.cell">
+                      <b x-text="studies.cell?.case+' · '+studies.cell?.column"></b>
+                      <p x-text="'Computed '+studyFmt(studies.cell?.change)+' · reference '+studyFmt(studies.cell?.reference)+' kcal/mol'"></p>
+                      <p x-text="studies.cell?.citation"></p>
+                      <small x-text="studies.cell?.label+' · step '+studies.cell?.step+' · '+studies.cell?.fingerprint?.slice(0,12)"></small>
+                      <p class="st-warn" x-show="studies.cell?.unconfirmed">Completion or convergence evidence is incomplete.</p>
+                    </div>
+                    <div class="st-table">
+                      <table>
+                        <thead><tr><th>Method</th><th>Cases</th><th>MAE</th><th>RMSE</th><th>Bias</th></tr></thead>
+                        <tbody><template x-for="col in studies.score?.summaries || []" :key="col.column">
+                          <tr><td x-text="col.column"></td><td x-text="col.count"></td><td x-text="studyFmt(col.mae)"></td><td x-text="studyFmt(col.rmse)"></td><td x-text="studyFmt(col.bias)"></td></tr>
+                        </template></tbody>
+                      </table>
+                    </div>
+                    <p class="st-help">Statistics use available cases per column. Compare columns only for equivalent case sets. Review source evidence before reporting errors.</p>
+                  </div>
+                </template>
+              </div>
+            </div>
+          </template>
+          <template x-if="studies.run && studies.tab==='cluster'">
+            <div class="st-layout">
+              <div class="sheet st-box">
+                <h3>Conformer clustering</h3>
+                <p class="st-help" x-text="(studyStage()?.observations.length || 0)+' observations · '+(studyStage()?.engine || '')"></p>
+                <div class="st-pair">
+                  <label>RMSD cutoff (Å)<input type="number" step="0.01" min="0.001" max="10" x-model.number="studies.cutoff" @input="studies.clusters=null"></label>
+                  <label>Temperature (K)<input type="number" step="any" min="1" max="10000" x-model.number="studies.temperature" @input="studies.clusters=null"></label>
+                </div>
+                <label class="st-confirm"><input type="checkbox" x-model="studies.order" @change="studies.clusters=null"><span>I verified the same molecule, atom order and calculation conditions for all structures.</span></label>
+                <button type="button" @click="studyCluster()" :disabled="!studies.order">Cluster and rank</button>
+                <p class="st-help">Rigid all-atom RMSD against lower-energy representatives. No atom permutations, reflections or symmetry correction. Duplicates do not count as extra states.</p>
+                <p class="st-help">Boltzmann estimates assume equal degeneracy. The energy selector changes the weighting only. Temperature does not recompute free energies.</p>
+              </div>
+              <div class="sheet st-box">
+                <h3>Relative populations</h3>
+                <div class="st-empty" x-show="!studies.clusters"><p>Check the geometry order to identify duplicates and compare representative energies.</p></div>
+                <template x-if="studies.clusters">
+                  <div class="st-flow">
+                    <p class="st-warn" x-show="studies.field!=='gibbs_hartree'">Heuristic weights. Choose compatible Gibbs energies to estimate equilibrium populations.</p>
+                    <p class="st-help" x-text="studies.clusters?.clusters?.length+' clusters · '+studies.clusters?.omitted+' omitted for missing or failed evaluations or imaginary modes.'"></p>
+                    <div class="st-series">
+                      <template x-for="(rep,i) in studies.clusters?.clusters || []" :key="rep.index">
+                        <div class="st-population">
+                          <div class="st-line"><b x-text="(i+1)+' · '+rep.id"></b><span x-text="rep.count+' members · '+studyFmt(rep.relative)+' kcal/mol'"></span><strong x-text="rep.percent.toFixed(2)+'%'"></strong></div>
+                          <progress max="100" :value="rep.percent" :aria-label="'Cluster '+(i+1)+' percent'"></progress>
+                        </div>
+                      </template>
+                    </div>
+                    <div class="st-table">
+                      <table><thead><tr><th>Frame</th><th>Structure</th><th>Cluster</th><th>RMSD (Å)</th><th>Δ kcal/mol</th></tr></thead>
+                        <tbody><template x-for="member in studies.clusters?.members || []" :key="member.index">
+                          <tr><td x-text="member.index+1"></td><td x-text="member.id+(member.unconfirmed?' *':'')"></td><td x-text="member.cluster"></td><td x-text="studyFmt(member.rmsd)"></td><td x-text="studyFmt(member.relative)"></td></tr>
+                        </template></tbody>
+                      </table>
+                    </div>
+                    <p class="st-help">* Check convergence, termination or vibrational evidence before interpreting populations.</p>
+                  </div>
+                </template>
+              </div>
+            </div>
+          </template>
+          <template x-if="studies.run && studies.tab==='notes'">
+            <div class="st-layout">
+              <div class="sheet st-box">
+                <h3>Research notebook</h3>
+                <p class="st-help" x-text="'Private entries · revision '+studies.run?.summary?.revision.slice(0,12)+' · step '+studies.step"></p>
+                <label>Entry title<input type="text" x-model="studies.noteTitle" maxlength="80" placeholder="Hypothesis or observation"></label>
+                <label>Notes<textarea rows="5" maxlength="8192" x-model="studies.noteText" placeholder="Finding, interpretation, next experiment…"></textarea></label>
+                <label>Citations<textarea rows="2" maxlength="2048" x-model="studies.noteSource" placeholder="Authors, title, DOI or dataset"></textarea></label>
+                <button type="button" @click="studyNotes(true)" :disabled="!studies.noteTitle.trim() || !(studies.noteText.trim() || studies.noteSource.trim())">Save entry</button>
+                <p class="st-help">Entries stay on this computer. Save before closing. Append a new entry to record a correction.</p>
+              </div>
+              <div class="sheet st-box">
+                <div class="st-line"><h3>Supporting information</h3><span class="st-tag" x-text="studies.notes.length+' saved entries'"></span></div>
+                <p class="st-help">Export this step's methods, energy table, XYZ structures and evidence with all saved notes and user-supplied citations. Check private details before sharing.</p>
+                <label>Parent folder<input type="text" x-model="studies.folder" @input="studyEdit()"></label>
+                <div class="st-line">
+                  <button type="button" class="secondary" @click="studyReview()">Preview SI</button>
+                  <button type="button" @click="studyReview(true)" :disabled="!studies.review?.approval">Save SI files</button>
+                </div>
+                <template x-if="studies.review?.summary?.methods">
+                  <div class="st-inset">
+                    <b x-text="studies.review?.summary?.files?.join(' · ')"></b>
+                    <pre x-text="studies.review?.summary?.methods"></pre>
+                  </div>
+                </template>
+                <div class="st-series">
+                  <template x-for="(entry,i) in studies.notes" :key="i">
+                    <article class="st-entry"><b x-text="entry.title"></b><small x-text="entry.date"></small>
+                      <p x-text="entry.text"></p><p class="st-citation" x-text="entry.citation"></p>
+                    </article>
+                  </template>
+                </div>
+              </div>
+            </div>
+          </template>
+        </div>
+      </template>
+    </fieldset>
+  </section>
+  <!-- END studies -->
+  <!-- BEGIN visuals -->
+  <section x-show="desktopMode && page==='visuals'" class="visuals-page" aria-label="Scientific visualization">
+    <div class="workspace-title">
+      <div><h2>Visualization</h2><p>Inspect electronic fields and spectra from your own files. All rendering stays on this computer.</p></div>
+      <fieldset class="vs-tabs" aria-label="Visualization type">
+        <button type="button" :aria-pressed="visuals.tab==='field'" @click="visualTab('field')" :disabled="visuals.busy || visuals.saving">Electronic surfaces</button>
+        <button type="button" :aria-pressed="visuals.tab==='spectrum'" @click="visualTab('spectrum')" :disabled="visuals.busy || visuals.saving">Spectra</button>
+      </fieldset>
+    </div>
+    <div class="vs-layout">
+      <div class="sheet sheet-body vs-options">
+        <fieldset x-show="visuals.tab==='field'" :disabled="visuals.busy || visuals.saving">
+          <legend>Field source</legend>
+          <label>Field type
+            <select x-model="visuals.kind" @change="visualResetField()">
+              <option value="orbital">Molecular orbital</option>
+              <option value="homo">HOMO</option>
+              <option value="lumo">LUMO</option>
+              <option value="density">Electron density</option>
+              <option value="spin">Spin density</option>
+              <option value="esp">Electrostatic potential on density</option>
+            </select>
+          </label>
+          <p class="vs-note" x-text="visuals.kind==='esp'?'Choose a density cube, then a potential cube on the identical grid.':'You assign the field type. Verify orbital identity and occupancy against your calculation.'"></p>
+          <label><span x-text="visuals.kind==='esp'?'Density cube':'Gaussian cube'"></span>
+            <input type="file" accept=".cube,.cub" @change="visualFile($event.target,'cube')">
+          </label>
+          <p class="vs-file" x-text="visuals.cubeName"></p>
+          <div x-show="visuals.kind==='esp'">
+            <label>Potential cube
+              <input type="file" accept=".cube,.cub" @change="visualFile($event.target,'potential')">
+            </label>
+            <p class="vs-file" x-text="visuals.potentialName"></p>
+          </div>
+          <div class="vs-line">
+            <label>Dataset
+              <input type="number" min="1" max="64" step="1" x-model.number="visuals.dataset" @input="visualResetField()">
+            </label>
+            <button type="button" class="secondary" :disabled="!visuals.cubeName || (visuals.kind==='esp' && !visuals.potentialName)" @click="visualRead()">Load field</button>
+          </div>
+          <p class="vs-note">Dataset numbers start at 1 in file order. Use an axis-aligned grid, up to 24 MiB per cube.</p>
+          <template x-if="visuals.info">
+            <div class="vs-display">
+              <div class="vs-tabs">
+                <button type="button" @click="visuals.view='surface'; $nextTick(()=>visualDraw(true))" :aria-pressed="visuals.view==='surface'">3D surface</button>
+                <button type="button" @click="visuals.view='slice'; $nextTick(()=>visualDraw())" :aria-pressed="visuals.view==='slice'">XY slice</button>
+              </div>
+              <div x-show="visuals.view==='surface'">
+                <label>Isovalue in field units
+                  <input type="number" step="any" min="0" x-model.number="visuals.level" @change="$nextTick(()=>visualDraw())">
+                </label>
+                <label>Opacity <span x-text="Math.round(visuals.opacity*100)+'%'"></span>
+                  <input type="range" min=".05" max="1" step=".05" x-model.number="visuals.opacity" @change="$nextTick(()=>visualDraw())">
+                </label>
+                <label class="vs-check"><input type="checkbox" x-model="visuals.molecule" @change="$nextTick(()=>visualDraw())">Show molecule</label>
+              </div>
+              <label x-show="visuals.view==='slice'">Plane Z <span x-text="visualNumber(visuals.info?.origin[2]+visuals.plane*visuals.info?.units[2])+' Å'"></span>
+                <input type="range" min="0" :max="(visuals.info?.shape[2]||1)-1" step="1" x-model.number="visuals.plane" @input="$nextTick(()=>visualDraw())">
+              </label>
+              <label x-show="visuals.view==='slice' || visuals.kind==='esp'">Color limit (absolute)
+                <input type="number" min="0" step="any" x-model.number="visuals.span" @change="$nextTick(()=>visualDraw())">
+              </label>
+              <button type="button" class="text-action" x-show="visuals.view==='surface'" @click="visualDraw(true)">Reset camera</button>
+            </div>
+          </template>
+        </fieldset>
+        <fieldset x-show="visuals.tab==='spectrum'" :disabled="visuals.busy || visuals.saving">
+          <legend>Spectrum source</legend>
+          <label>Measurement
+            <select x-model="visuals.specKind" @change="visualInvalidate()">
+              <option value="ir">IR · cm⁻¹</option>
+              <option value="raman">Raman · cm⁻¹</option>
+              <option value="uv">UV-Vis · nm</option>
+            </select>
+          </label>
+          <label>Data type
+            <select x-model="visuals.mode" @change="visualInvalidate()">
+              <option value="sticks">Transitions</option><option value="trace">Measured trace</option>
+            </select>
+          </label>
+          <label>Two-column CSV or text
+            <input type="file" accept=".csv,.tsv,.txt,.dat" @change="visualSpectrumFile($event.target)">
+          </label>
+          <p class="vs-file" x-text="visuals.source"></p>
+          <p class="vs-note" x-text="(visuals.specKind==='uv'?'Wavelength (nm)':visuals.specKind==='ir'?'Wavenumber (cm⁻¹)':'Raman shift (cm⁻¹)')+' followed by intensity. Separate columns with commas or spaces. Up to 1 MiB.'"></p>
+          <div class="vs-display" x-show="visuals.mode==='sticks'">
+            <label>Gaussian FWHM <span x-text="visuals.specKind==='uv'?'nm':'cm⁻¹'"></span>
+              <input type="number" min="0" max="1000" step="any" x-model.number="visuals.width" @input="visualInvalidate()">
+            </label>
+            <p class="vs-note">Use zero for sticks only. Each line height sets its Gaussian amplitude.</p>
+            <label x-show="visuals.specKind!=='uv'">Frequency scale
+              <input type="number" min=".5" max="1.5" step="any" x-model.number="visuals.scale" @input="visualInvalidate()">
+            </label>
+          </div>
+          <button type="button" :disabled="!visuals.source" @click="visualPlot()">Plot spectrum</button>
+        </fieldset>
+      </div>
+      <div class="sheet sheet-body vs-print">
+        <p class="vs-problem" x-show="visuals.error" x-text="visuals.error" role="alert"></p>
+        <div class="vs-empty" x-show="visuals.tab==='field'?!visuals.info:!visuals.spectrum">
+          <svg viewBox="0 0 96 56" width="96" height="56" fill="none" aria-hidden="true">
+            <g x-show="visuals.tab==='field'">
+              <ellipse cx="35" cy="23" rx="28" ry="15" transform="rotate(-28 35 23)" stroke="#087f83" stroke-width="1.7" fill="#d8f2ee"></ellipse>
+              <ellipse cx="61" cy="33" rx="28" ry="15" transform="rotate(-28 61 33)" stroke="#c45426" stroke-width="1.7" fill="#ffeade"></ellipse>
+              <path d="M32 33L63 23" stroke="#345e78" stroke-width="3"></path>
+              <circle cx="32" cy="33" r="5" fill="#345e78"></circle><circle cx="63" cy="23" r="5" fill="#345e78"></circle>
+            </g>
+            <path x-show="visuals.tab==='spectrum'" d="M2 50H94 M3 45H12 C19 45 20 19 26 19 S32 45 38 45 H47 C54 45 52 5 59 5 S63 45 69 45 C74 45 73 27 79 27 S82 45 94 45" stroke="#087f83" stroke-width="2.5"></path>
+          </svg>
+          <h3 x-text="visuals.busy?'Preparing view…':visuals.tab==='field'?'Open an electronic field':'Inspect transitions and traces'"></h3>
+          <p x-text="visuals.tab==='field'?'Choose a cube to see lobes, densities or electrostatic potential, then turn the structure or step through a slice.':'Import measured samples or calculated transitions. Choose Plot spectrum after adjusting the settings.'"></p>
+        </div>
+        <div x-show="visuals.tab==='field' && visuals.info">
+          <div class="vs-heading"><h3 x-text="visualName()"></h3><span x-text="visuals.info?.shape.join(' × ')"></span></div>
+          <div class="vs-canvas" x-ref="fieldScene" x-show="visuals.view==='surface'" @resize.window.debounce.150ms="openVisuals()" aria-hidden="true"></div>
+          <div class="vs-slice" x-show="visuals.view==='slice'"><canvas x-ref="fieldSlice" aria-label="XY field slice"></canvas></div>
+          <div class="vs-legend">
+            <span x-show="visuals.kind==='esp' || visuals.view==='slice' || (visualSigned() && visuals.info?.minimum < -visuals.level)">
+              <i :class="visuals.kind==='esp'?'vs-red':'vs-orange'"></i><span x-text="'−'+visualNumber(visuals.kind==='esp'||visuals.view==='slice'?visuals.span:visuals.level)"></span>
+            </span>
+            <span x-show="visuals.info?.maximum > visuals.level || visuals.view==='slice'"><i :class="visuals.kind==='esp'?'vs-blue':'vs-teal'"></i><span x-text="'+'+visualNumber(visuals.kind==='esp'||visuals.view==='slice'?visuals.span:visuals.level)"></span></span>
+            <span x-text="visuals.view==='slice'?'XY plane · X right, Y up':'Drag to rotate · Scroll to zoom'"></span>
+          </div>
+          <p class="vs-note" x-text="visuals.kind==='esp'?(visuals.view==='slice'?'Slice through the potential field.':'Negative potential in red, positive in blue on the density surface.'):'Scalar values use the original cube units. Surface smoothing is for display only.'"></p>
+          <div class="vs-metrics">
+            <div><small>Atoms</small><b x-text="visuals.info?.atoms.length"></b></div>
+            <div><small x-text="visuals.kind==='esp'?'Density range':'Field range'"></small><b x-text="visualNumber(visuals.info?.minimum)+' … '+visualNumber(visuals.info?.maximum)"></b></div>
+            <div><small>Dataset</small><b x-text="visuals.dataset+' / '+visuals.info?.datasets"></b></div>
+            <div x-show="visuals.info?.orbital_id!=null"><small>Cube ID</small><b x-text="visuals.info?.orbital_id"></b></div>
+          </div>
+        </div>
+        <template x-if="visuals.tab==='spectrum' && visuals.spectrum">
+          <div>
+            <div class="vs-trace" @pointermove="visualProbe($event)" @click="visualProbe($event,true)">
+              <img :src="visuals.spectrum?.image" alt="Spectrum in the selected units" draggable="false">
+              <span :style="{left:visuals.position?.pct+'%'}"></span>
+            </div>
+            <div class="vs-metrics">
+              <div><small>Position</small><b x-text="visualNumber(visuals.position?.x)+' '+visuals.spectrum?.unit"></b></div>
+              <div><small>Signal</small><b x-text="visualNumber(visuals.position?.y)"></b></div>
+              <div><small>Input rows</small><b x-text="visuals.spectrum?.count"></b></div>
+            </div>
+            <input aria-label="Inspect spectrum" type="range" min="0" :max="(visuals.spectrum?.positions||1)-1" :value="visuals.position?.index" @input="visualCursor($event.target.value)">
+            <p class="vs-note" x-text="visuals.locked?'Cursor locked. Click the plot to resume tracking.':'Move over the plot to inspect samples. Click to lock the cursor or use the slider.'"></p>
+          </div>
+        </template>
+        <p class="vs-note" role="status" x-show="visuals.message" x-text="visuals.message"></p>
+        <div class="vs-footer" x-show="visuals.tab==='field'?visuals.drawn:visuals.spectrum">
+          <div class="vs-line">
+            <label>Save in <input type="text" x-model="visuals.folder" maxlength="4096" placeholder="Existing folder"></label>
+            <button type="button" @click="visualSave()" :disabled="visuals.busy || visuals.saving" x-text="visuals.saving?'Saving…':'Export figure'"></button>
+          </div>
+          <p class="vs-note" x-text="visuals.tab==='field'?'PNG view up to 2,400 px plus a JSON record of source hashes and display settings.':'Editable SVG, vector PDF, 600 dpi PNG, CSV data and JSON settings.'"></p>
+        </div>
+      </div>
+    </div>
+  </section>
+  <!-- END visuals -->
   <section x-show="page === 'results'" class="results-page" aria-label="Results catalog">
     <div class="workspace-title">
       <div>
@@ -2139,6 +2869,7 @@
                   <b>Structure comparison</b>
                   <div class="desk-controls">
                     <button type="button" class="secondary" @click="pinResult()" x-text="analysis.baseline?'Replace pin':'Pin structure'"></button>
+                    <button type="button" class="secondary" @click="geoLoad('archive')" :disabled="geo.busy">Track atoms</button>
                     <button type="button" class="text-action" x-show="analysis.baseline" @click="pinResult(true)">Unpin</button>
                     <button type="button" class="text-action" x-show="analysis.baseline" @click="figureUsePin();figureOpen('overlay')">Overlay pair</button>
                   </div>
@@ -3595,6 +4326,7 @@
               x-text="runStatus ? (runStatus.running ? (runStatus.holder ? 'running (pid ' + runStatus.holder.pid + ')' : 'running (unreadable lock)') : 'idle') : ''"></span>
       </summary>
       <button type="button" class="secondary" x-show="desktopMode && savedPath" @click="slurmShortcut('saved')">Open saved workflow in Slurm →</button>
+      <button type="button" class="secondary" x-show="desktopMode && savedPath" @click="watchWorkflow(savedPath)">Monitor workflow →</button>
       <div class="run-compute">
         <label>Run on
           <select x-model="compute.selected">

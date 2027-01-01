@@ -187,6 +187,10 @@ nav:
   - Running a workflow:
       - Command line: running/cli.md
       - Prepare a desktop study: running/studies.md
+      - Monitor and recover runs: running/monitor.md
+      - Parameter sweeps and benchmarks: running/desktop-studies.md
+      - Geometry and atom tracking: running/geometry.md
+      - Electronic surfaces and spectra: running/desktop-visuals.md
       - Desktop jobs and tools: running/desktop-tools.md
       - Compute profiles: running/compute.md
       - SSH workstations and VMs: running/remote.md

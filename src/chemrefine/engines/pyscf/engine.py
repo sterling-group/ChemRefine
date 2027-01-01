@@ -78,6 +78,7 @@ class PyscfEngine(PyscfBackend, ScriptEngine[PyscfOptions]):
     """Direct PySCF engine — runs the user's ``step{N}.py`` per structure."""
 
     name: ClassVar[str] = "pyscf"
+    monitor_format: ClassVar[str] = "script"
     qualification_module: ClassVar[str] = __package__ + ".qualification"
     starter_operation: ClassVar[str] = "sp"
     label: ClassVar[str] = "PySCF"
@@ -142,6 +143,33 @@ class PyscfEngine(PyscfBackend, ScriptEngine[PyscfOptions]):
         if name != "hf":
             options["xc"] = name
         return self.options_cls.from_raw(options).model_dump(exclude_unset=True), _ENERGY_TEMPLATE
+
+    def study_recipe(
+        self, method: str, basis: str, *, symbols: tuple[str, ...], dielectric: float | None
+    ) -> tuple[dict[str, object], str]:
+        """Generate one fixed-geometry CPU study with an optional ddCOSMO dielectric."""
+        options, template = self.energy_recipe(method, basis, symbols=symbols)
+        # A saved study can be edited before launch. Its actual per-job geometry
+        # must follow the chosen XYZ, never a second copy embedded in the YAML.
+        geometry = 'atom=options["extra"]["geometry_angstrom"]'
+        if template.count(geometry) != 1:
+            raise ConfigError("The solvent study needs a verified geometry template.")
+        template = template.replace(geometry, 'atom="$XYZ_PATH"')
+        if dielectric is None:
+            return options, template
+        if type(dielectric) not in (int, float) or not 1.0 < dielectric <= 1e6:
+            raise ConfigError("Use a finite relative permittivity above one and at most 1,000,000.")
+        marker = "energy_hartree = mf.kernel()"
+        if template.count(marker) != 1:
+            raise ConfigError("The single-point template cannot apply the solvent model.")
+        setup = (
+            "from pyscf import solvent\n"
+            "mf = solvent.ddCOSMO(mf)\n"
+            'mf.with_solvent.eps = options["extra"]["dielectric"]\n'
+        )
+        return {**options, "extra": {"dielectric": dielectric}}, template.replace(
+            marker, setup + marker
+        )
 
     calculation_operations: ClassVar[tuple[str, ...]] = (
         "energy",

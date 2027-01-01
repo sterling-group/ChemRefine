@@ -60,6 +60,13 @@ Use `chemrefine gui input.yaml` to open a workflow, or `chemrefine gui --browser
 for the same desktop in a browser tab. On an SSH host, use
 [`chemrefine gui --no-browser`](docs/workflow/builder.md#from-a-cluster).
 
+| In ChemRefine Desktop | Start here |
+| --- | --- |
+| [Monitor](docs/running/monitor.md) | Follow a saved optimization, inspect convergence and review recovery options. |
+| [Studies](docs/running/desktop-studies.md) | Prepare a parameter sweep, compare signed errors, cluster conformers and prepare supporting information. |
+| [Geometry](docs/running/geometry.md) | Track atoms and changing contacts, preview constraints and export molecular drawings. |
+| [Visuals](docs/running/desktop-visuals.md) | Inspect orbital and density cubes or plot IR, Raman and UV-Vis data. |
+
 [Download the desktop preview](https://github.com/quac88/ChemRefine/releases) for Windows x64,
 Apple silicon or Intel macOS, and Ubuntu x64. Choose **main** for the default edition
 or **python** for the Python-only planner. The installers include Python and the desktop

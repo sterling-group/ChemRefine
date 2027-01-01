@@ -98,7 +98,7 @@ class Observation(wire.Record):
         )
 
 
-def _command(resource: ComputeResource) -> tuple[list[str], str | None]:
+def probe_command(resource: ComputeResource) -> tuple[list[str], str | None]:
     """Only use a saved SSH alias and the environment selected for actual execution."""
     if resource.kind == "elastic":
         raise ConfigError("Discovery cannot provision temporary workers.")
@@ -135,7 +135,7 @@ def probe(resource: ComputeResource) -> Observation:
         + io.read_utf8(_SCRIPT, what="provider probe")
     )
     try:
-        args, expected = _command(resource)
+        args, expected = probe_command(resource)
         with io.user_write(Path(tempfile.gettempdir())), tempfile.TemporaryFile() as output:
             proc = subprocess.run(  # noqa: S603 - controller-owned code and a saved target
                 args,

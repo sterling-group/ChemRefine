@@ -1779,12 +1779,16 @@ function desktopStart() {
     destinations: {
       home: "Home",
       molecules: "Molecules",
+      geometry: "Geometry",
       library: "Workflow library",
       builder: "Builder",
       compute: "Compute",
       cloud: "Cloud",
       pools: "Pools",
       jobs: "Jobs",
+      monitor: "Monitor",
+      studies: "Studies",
+      visuals: "Visuals",
       results: "Results",
       projects: "Projects",
       tools: "Tools",
@@ -2146,6 +2150,19 @@ function moleculeScenes() {
         ctx.fillText(t, a.x, a.y + 4);
       }
     }
+    // Contact changes refer to the original row order, before depth sorting.
+    for (const change of frame.changes || []) {
+      const [u, v] = change.rows.map((n) => atoms[n - 1]);
+      if (!u || !v) continue;
+      ctx.beginPath();
+      ctx.setLineDash(change.gained ? [] : [7, 5]);
+      ctx.strokeStyle = change.gained ? "#008769" : "#c95523";
+      ctx.lineWidth = 3;
+      ctx.moveTo(u.x, u.y);
+      ctx.lineTo(v.x, v.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
     entry.atoms = atoms.sort((a, b) => b.z - a.z);
     if (selected.length > 1) {
       ctx.beginPath();
@@ -2198,7 +2215,7 @@ function moleculeScenes() {
       if (!drag) return;
       obj.cam.drag = null;
       if (
-        id !== "molImage" ||
+        (id !== "molImage" && id !== "trackImage") ||
         e.type === "pointercancel" ||
         Math.hypot(e.clientX - drag.start, e.clientY - drag.top) > 4
       )
@@ -2209,7 +2226,8 @@ function moleculeScenes() {
           Math.hypot(a.x - e.clientX + rect.left, a.y - e.clientY + rect.top) <
           Math.max(a.size + 3, 6),
       );
-      if (atom) this.pickAtom(atom.i);
+      if (atom && id === "trackImage") this.geoPick(atom.i);
+      else if (atom) this.pickAtom(atom.i);
     },
     redrawScenes() {
       for (const item of scenes.values())
@@ -3148,6 +3166,10 @@ function builder() {
     ...moleculeScenes(),
     ...moleculeWorkbench(),
     ...jobCenter(),
+    ...runMonitor(),
+    ...geometryStudio(),
+    ...studyStudio(),
+    ...visualStudio(),
     ...cloudCare(),
     ...projectCare(),
     ...desktopTools(),
@@ -5695,12 +5717,18 @@ function builder() {
         this.sshSetup.busy = false;
       }
       this.stopJobView();
+      this.stopMonitoring();
+      this.geoStop();
       this.stopSeries();
       this.stopMolecule();
       this.molecule.revision++;
       this.page = page;
       if (this.desktopMode && typeof window.scrollTo === "function") window.scrollTo(0, 0);
       if (page === "jobs") await this.readJobs();
+      if (page === "monitor") await this.openMonitor();
+      if (page === "geometry") this.geoPaint();
+      if (page === "studies") await this.openStudies();
+      if (page === "visuals") this.openVisuals();
       if (page === "tools") await this.toolTask();
       if (page === "projects")
         await this.connectTeam(false, this.team.remote ? "" : this.team.project);
@@ -7760,6 +7788,7 @@ function builder() {
         reason: offer.reason ?? "agent",
       });
       if (!loaded) this.pendingReload = offer;
+      else if (offer.recovery) await this.monitorAfterReload(offer);
     },
     dismissPendingReload() {
       this.pendingReload = null;

@@ -45,6 +45,7 @@ class OrcaEngine(JobEngine):
     """Standard ORCA DFT engine (also the base for the ExtOpt engines)."""
 
     name: ClassVar[str] = "orca"
+    monitor_format: ClassVar[str] = "cartesian"
     label: ClassVar[str] = "ORCA"
 
     @property

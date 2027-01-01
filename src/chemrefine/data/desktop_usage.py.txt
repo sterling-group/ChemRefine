@@ -1,0 +1,186 @@
+"""Read-only host sample, run by the desktop through an existing compute profile."""
+
+import csv
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+
+def output(name, *args):
+    """Return only bounded output from a fixed platform utility."""
+    command = shutil.which(name)
+    if not command or not os.path.isabs(command):
+        return None
+    try:
+        reply = subprocess.run(
+            [command, *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            env=dict(os.environ, LC_ALL="C"),
+            timeout=5,
+            check=False,
+        )
+        if reply.returncode == 0 and len(reply.stdout) <= 1024 * 1024:
+            return reply.stdout.decode("utf8", "replace")
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
+def cpu_ticks():
+    """Cumulative total and idle times. Never count guest workloads twice."""
+    if platform.system() == "Linux":
+        with open("/proc/stat", encoding="ascii") as source:
+            ticks = list(map(int, source.readline().split()[1:9]))
+        return sum(ticks), ticks[3] + ticks[4]
+    if platform.system() == "Windows":
+        import ctypes
+
+        idle, kernel, user = (ctypes.c_ulonglong() for _ in range(3))
+        if ctypes.windll.kernel32.GetSystemTimes(
+            ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)
+        ):
+            return kernel.value + user.value, idle.value
+    return None
+
+
+def cpu():
+    """Short host-wide utilization sample, or null if the counter is unavailable."""
+    if platform.system() == "Darwin":
+        idle = re.search(r"([0-9.]+)% idle", output("top", "-l", "1", "-n", "0") or "")
+        return 100 - float(idle[1]) if idle else None
+    a = cpu_ticks()
+    if a is not None:
+        time.sleep(0.22)
+        b = cpu_ticks()
+        if b and b[0] > a[0] and b[1] >= a[1]:
+            return round(100 * (1 - (b[1] - a[1]) / (b[0] - a[0])), 1)
+    return None
+
+
+def memory():
+    """Physical memory, total and estimated in use, in MiB."""
+    if platform.system() == "Linux":
+        fields = dict(
+            re.findall(
+                r"^(MemTotal|MemAvailable):\s+(\d+) kB",
+                Path("/proc/meminfo").read_text("ascii"),
+                re.M,
+            )
+        )
+        total = int(fields["MemTotal"])
+        return total // 1024, (total - int(fields["MemAvailable"])) // 1024
+    if platform.system() == "Darwin":
+        total = int(output("sysctl", "-n", "hw.memsize") or "0")
+        raw = output("vm_stat") or ""
+        page = re.search(r"page size of (\d+) bytes", raw)
+        fields = dict(re.findall(r"^Pages (free|inactive):\s+(\d+)", raw, re.M))
+        if total and page and len(fields) == 2:
+            free = int(page[1]) * sum(map(int, fields.values()))
+            return total // 1048576, (total - free) // 1048576
+    if platform.system() == "Windows":
+        import ctypes
+
+        class Memory(ctypes.Structure):
+            _fields_ = [
+                ("length", ctypes.c_uint32),
+                ("load", ctypes.c_uint32),
+                ("total", ctypes.c_uint64),
+                ("available", ctypes.c_uint64),
+                ("remaining", ctypes.c_uint64 * 5),
+            ]
+
+        info = Memory()
+        info.length = ctypes.sizeof(info)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(info)):
+            return info.total // 1048576, (info.total - info.available) // 1048576
+    return None, None
+
+
+def number(value):
+    """Unknown driver readings remain missing."""
+    raw = value.strip()
+    return int(raw) if raw.isascii() and raw.isdigit() else None
+
+
+def devices():
+    """Physical devices. Do not inspect process lists or other users' command lines."""
+    data = output(
+        "nvidia-smi",
+        "--query-gpu=name,utilization.gpu,memory.used,memory.total",
+        "--format=csv,noheader,nounits",
+    )
+    if not data:
+        return []
+    rows = []
+    for fields in csv.reader(data.splitlines(), skipinitialspace=True):
+        if len(fields) == 4:
+            name, util, used, total = fields
+            rows.append(
+                dict(name=name[:100], used=number(used), total=number(total), util=number(util))
+            )
+    return rows[:64]
+
+
+def queue():
+    """Only the caller's scheduling rows. No names, paths or other accounts."""
+    raw = output("squeue", "--me", "--noheader", "--format=%i|%P|%T|%C|%m|%b|%M|%l|%D|%r")
+    if raw is None:
+        raise RuntimeError("Scheduler unavailable")
+    rows = []
+    for line in raw.splitlines():
+        columns = [v.strip() for v in line.split("|")]
+        if len(columns) != 10:
+            raise RuntimeError("Unexpected scheduler response")
+        rows.append(
+            dict(
+                zip(
+                    (
+                        "id",
+                        "partition",
+                        "state",
+                        "cpus",
+                        "memory",
+                        "gres",
+                        "elapsed",
+                        "limit",
+                        "nodes",
+                        "reason",
+                    ),
+                    [v[:100] for v in columns],
+                )
+            )
+        )
+    return dict(system="Slurm", jobs=rows[:100], truncated=len(rows) > 100)
+
+
+def sample(scheduler):
+    """A scheduler login node is never sampled as if it were a compute node."""
+    if scheduler:
+        return queue()
+    result = dict(
+        system=platform.system(),
+        cores=os.cpu_count(),
+        gpus=devices(),
+        cpu=None,
+        total=None,
+        used=None,
+    )
+    try:
+        result["total"], result["used"] = memory()
+    except (OSError, ValueError, KeyError):
+        pass
+    try:
+        result["cpu"] = cpu()
+    except (OSError, ValueError, IndexError):
+        pass
+    return result
+
+
+if __name__ == "__main__":
+    print(json.dumps(sample(SCHEDULER), allow_nan=False))

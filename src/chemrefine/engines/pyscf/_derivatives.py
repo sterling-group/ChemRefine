@@ -53,8 +53,25 @@ if operation == "optimize":
     if not math.isfinite(tolerance) or tolerance <= 0 or max_steps < 1:
         raise ValueError("Invalid optimization limits.")
 
+    reported = 0
+
     def objective(x):
+        global reported
         _, energy, gradient = evaluate(x.reshape(n, 3), "Bohr")
+        # Flush bounded trial measurements into the existing runlog. A line search
+        # can evaluate several trial geometries per accepted optimization step.
+        if n <= 1500 and reported < 8 * 1024**2:
+            try:
+                metrics = dict(
+                    symbols=symbols, positions_angstrom=(x.reshape(n, 3) * param.BOHR).tolist(),
+                    energy_hartree=energy,
+                    gradient_rms=math.hypot(*gradient.ravel()) / math.sqrt(3 * n),
+                )
+                sample = json.dumps(metrics, allow_nan=False, separators=(",", ":"))
+                reported += len(sample) + 17
+                print("CHEMREFINE_OPT " + sample, flush=True)
+            except (OSError, ValueError):
+                pass
         return energy, gradient.ravel()
 
     # The SCF gradient is dE/dx in hartree/bohr. Optimize in those same coordinates.

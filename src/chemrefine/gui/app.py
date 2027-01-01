@@ -56,8 +56,13 @@ from chemrefine.gui.catalog import routes as catalog_routes
 from chemrefine.gui.cluster import routes as cluster_routes
 from chemrefine.gui.compute import routes as compute_routes
 from chemrefine.gui.fleet import routes as fleet_routes
+from chemrefine.gui.geometry import routes as geometry_routes
+from chemrefine.gui.monitor import routes as monitor_routes
 from chemrefine.gui.roles import routes as role_routes
+from chemrefine.gui.studies import routes as study_routes
 from chemrefine.gui.team import routes as team_routes
+from chemrefine.gui.telemetry import routes as telemetry_routes
+from chemrefine.gui.visuals import routes as visual_routes
 from chemrefine.io import expand_user_path
 
 
@@ -443,6 +448,11 @@ def create_app(
     app.register_blueprint(role_routes)
     app.register_blueprint(compute_routes)
     app.register_blueprint(fleet_routes)
+    app.register_blueprint(geometry_routes)
+    app.register_blueprint(monitor_routes)
+    app.register_blueprint(study_routes)
+    app.register_blueprint(telemetry_routes)
+    app.register_blueprint(visual_routes)
 
     deadline = time.monotonic() + 120
     launch_lock = threading.Lock()

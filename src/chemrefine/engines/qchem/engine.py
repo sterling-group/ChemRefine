@@ -51,6 +51,7 @@ class QchemEngine(JobEngine):
     """Q-Chem engine — one job per structure, threads by default, MPI opt-in."""
 
     name: ClassVar[str] = "qchem"
+    monitor_format: ClassVar[str] = "orientation"
     label: ClassVar[str] = "Q-Chem"
 
     @staticmethod
