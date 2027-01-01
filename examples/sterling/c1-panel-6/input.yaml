@@ -1,0 +1,84 @@
+# C1 | Redox panel 7 · Pyrazole
+# Migliaro, Weiss & Sterling (JCTC 2026) | https://doi.org/10.1021/acs.jctc.5c01881
+# Amine oxidation and reduction. Rescore the deposited frame 6-0 on both surfaces. Use AutoAux as in the panel archive. Seed: C1=CC=NN1. Data: 10.1021/acs.jctc.5c01881.s002.
+# Coordinates and reference data adapted under CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/).
+input: ./seed.xyz
+template_dir: ./templates
+output_dir: ./outputs
+charge: 0
+multiplicity: 1
+dispatch: local
+max_cores: 4
+max_gpus: 1
+executables:
+  orca: /path/to/orca
+steps:
+- step: 1
+  name: uma_anion
+  engine: mlip
+  sample:
+    method: min
+    count: 0
+  on_failure: stop
+  operation: sp
+  charge: -1
+  multiplicity: 2
+  options:
+    task_name: omol
+    model_name: uma-s-1
+    device: cuda
+- step: 2
+  name: uma_neutral
+  engine: mlip
+  sample:
+    method: min
+    count: 0
+  on_failure: stop
+  operation: sp
+  charge: 0
+  multiplicity: 1
+  options:
+    task_name: omol
+    model_name: uma-s-1
+    device: cuda
+- step: 3
+  name: uma_cation
+  engine: mlip
+  sample:
+    method: min
+    count: 0
+  on_failure: stop
+  operation: sp
+  charge: 1
+  multiplicity: 2
+  options:
+    task_name: omol
+    model_name: uma-s-1
+    device: cuda
+- step: 4
+  name: dft_anion
+  engine: orca
+  sample:
+    method: min
+    count: 0
+  on_failure: stop
+  charge: -1
+  multiplicity: 2
+- step: 5
+  name: dft_neutral
+  engine: orca
+  sample:
+    method: min
+    count: 0
+  on_failure: stop
+  charge: 0
+  multiplicity: 1
+- step: 6
+  name: dft_cation
+  engine: orca
+  sample:
+    method: min
+    count: 0
+  on_failure: stop
+  charge: 1
+  multiplicity: 2

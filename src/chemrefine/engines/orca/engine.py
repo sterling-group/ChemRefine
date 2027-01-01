@@ -72,7 +72,26 @@ class OrcaEngine(JobEngine):
     """The ``operation:`` vocabulary this family interprets — the parser dispatch's own
     set (see :class:`~chemrefine.engines.api.OperationsDeclaring`), inherited by the
     ExtOpt engines, which are ORCA-driven and parse the same outputs."""
+    desktop_setup: ClassVar[dict[str, dict[str, str]]] = {
+        "orca": {
+            "title": "ORCA",
+            "provider": "FACCTs",
+            "access": "Sign in or register at FACCTs and download the build for your computer.",
+            "primary": "Sign in at FACCTs",
+            "url": "https://www.faccts.de/customer",
+            "alternative": "Academic downloads",
+            "alternative_url": "https://orcaforum.kofo.mpg.de/filebase/",
+            "guide": "https://www.faccts.de/docs/orca/6.1/tutorials/first_steps/install.html",
+            "installer": "the ORCA .run file",
+            "destination_mode": "prefix",
+            "pattern": r"(?i:orca[0-9a-z._+() -]*\.run)",
+            "hint": "Choose the folder containing orca and orca_2json.",
+        }
+    }
     desktop_programs: ClassVar[dict[str, tuple[str, ...]]] = {"orca": ("orca_2json",)}
+    desktop_folders: ClassVar[dict[str, tuple[str, ...]]] = {
+        "orca": ("orca", "Orca", "ORCA", "orca5", "orca6", "orca_6_0_0", "orca_6_1_0"),
+    }
     executable_keys: ClassVar[tuple[str, ...]] = ("orca",)
     """Satisfies :class:`~chemrefine.engines.api.ExecutablesDeclaring`: the ORCA binary,
     which the ExtOpt engines run too."""

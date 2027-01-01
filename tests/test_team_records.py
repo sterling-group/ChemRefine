@@ -31,7 +31,7 @@ _DETAILS = {"key": "local", "version": "v1", "title": "Private workflow"}
 
 def test_all_library_definitions_are_pinned_and_portable(tmp_path):
     entries = workflows.search()
-    assert len(entries) == 12
+    assert len(entries) == 162
     for entry in entries:
         workflow = bundled_workflow(entry["id"])
         assert workflow.library_id == workflow.key == entry["id"]

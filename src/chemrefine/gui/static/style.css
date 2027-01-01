@@ -841,6 +841,90 @@ body:has(.workspace:not([style*="display: none"]))::before {
   color: #536c81;
   font-variant-numeric: tabular-nums;
 }
+.paper-browser {
+  margin-bottom: 14px;
+  background: #ecf4fb;
+  border: 1px solid #d3e4f1;
+  border-radius: 12px;
+  padding: 14px 16px 16px;
+}
+.paper-heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  color: #1e506f;
+  font-size: 15px;
+}
+.paper-heading span {
+  color: #486782;
+  font-size: 13px;
+}
+.workspace .paper-browser label {
+  margin-top: 10px;
+}
+.workspace .paper-browser select {
+  text-overflow: ellipsis;
+  margin-top: 4px;
+  padding: 8px;
+}
+.workflow-list {
+  max-height: max(350px, 62vh);
+  overflow-y: auto;
+}
+.workflow-item .item-meta {
+  max-width: 32%;
+  overflow-wrap: anywhere;
+}
+.item-main .paper-case {
+  color: #247270;
+}
+.paper-citation,
+.paper-evidence {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: #445e74;
+  margin: 14px 0;
+  overflow-wrap: anywhere;
+}
+.paper-citation {
+  padding-left: 12px;
+  border-left: 3px solid #91b7d5;
+}
+.paper-evidence {
+  background: #f0f6f9;
+  padding: 12px 14px;
+  border-radius: 9px;
+  gap: 6px;
+}
+.paper-evidence details {
+  margin: 0;
+  font-size: inherit;
+  background: none;
+  border: 0;
+}
+.paper-evidence details p {
+  margin: 6px 0;
+  font-size: inherit;
+}
+.paper-evidence summary {
+  display: list-item;
+  cursor: pointer;
+  padding: 0;
+}
+.paper-citation a,
+.paper-evidence summary,
+.paper-evidence a {
+  color: #1b5c96;
+  font-weight: 580;
+}
+.paper-evidence a {
+  display: block;
+  margin: 5px 0;
+}
 .workflow-item,
 .resource {
   display: flex;
@@ -1709,22 +1793,11 @@ body:has(.workspace:not([style*="display: none"]))::before {
 .team-member select {
   margin: 0;
 }
-.team-where {
-  flex: 1;
-  color: #2e5272;
-  font-size: 13px;
-  min-width: 140px;
-  display: grid;
-}
 .team-actions {
   margin-bottom: 20px;
 }
 .team-page .result-filters select {
   grid-column: 1 / -1;
-}
-.team-page .evidence-kind[data-shared="true"] {
-  background: #dcf1ed;
-  color: #175f59;
 }
 .team-draft {
   margin-bottom: 22px;
@@ -1747,7 +1820,6 @@ body:has(.workspace:not([style*="display: none"]))::before {
   margin-top: 12px;
 }
 .team-members,
-.team-closure,
 .team-graph,
 .team-stored {
   max-height: 410px;
@@ -1780,11 +1852,6 @@ body:has(.workspace:not([style*="display: none"]))::before {
   display: flex;
   gap: 8px;
   align-items: start;
-}
-.team-review .team-closure > div {
-  margin-top: 10px;
-  border-top: 1px solid #d8e3ed;
-  padding: 10px 0 0;
 }
 .team-stored,
 .team-detail h3 {
@@ -2572,7 +2639,7 @@ button.add-role {
     flex-wrap: wrap;
     gap: 5px;
   }
-  .role-pick > span:nth-child(2) {
+  .role-pick > span:first-child {
     flex-basis: 100%;
     order: 3;
   }
@@ -3986,17 +4053,15 @@ button.add-role {
   padding: 6px 7px;
   border-top: 1px solid #e5ecf1;
 }
-.cr-atoms td:first-child,
-.cr-atoms td:last-child {
+.cr-atoms td:first-child {
   width: 70px;
 }
 .cr-atoms td:nth-child(2) {
   width: 94px;
 }
-#workspace .cr-atoms input {
-  margin: 0;
-  padding: 7px 9px;
-  min-width: 70px;
+.cr-atoms :is(td, th):nth-child(n + 3) {
+  text-align: right;
+  white-space: nowrap;
 }
 #workspace .cr-atoms button {
   padding: 5px 10px;
@@ -4891,4 +4956,358 @@ fieldset.cr-choices,
 .team-page .result-filters button.text-action {
   padding: 6px;
   font-size: 13px;
+}
+
+/* Engine setup shares the desktop's private maintenance session. */
+.engine-manager {
+  display: grid;
+  gap: 18px;
+}
+.engine-layout {
+  grid-template-columns: minmax(0, 1.12fr) minmax(350px, 1fr);
+}
+.engine-manager .engine-picks {
+  font-size: 13px;
+  gap: 10px;
+  margin: 4px 0 14px;
+  color: #465e74;
+}
+.engine-picks b {
+  margin-right: auto;
+}
+.engine-manager .tool-packages {
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  max-height: min(53vh, 590px);
+  padding: 1px 5px 1px 1px;
+}
+.engine-manager .engine-option {
+  border: 1px solid #dae4ee;
+  padding: 10px 12px;
+  margin-top: 6px;
+  border-radius: 9px;
+}
+.engine-manager .engine-option.picked {
+  border-color: #8cbbdf;
+  background: #eff7ff;
+}
+.engine-manager label.engine-check {
+  display: flex;
+  flex: 1 1 160px;
+  min-width: 0;
+  gap: 11px;
+  align-items: center;
+  margin: 0;
+  cursor: pointer;
+}
+.engine-check .tool-name {
+  gap: 2px;
+  min-width: 0;
+}
+.engine-check .tool-name small {
+  font-weight: 400;
+}
+.engine-manager .engine-check input {
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  padding: 0;
+  min-width: 17px;
+  accent-color: var(--accent);
+}
+.engine-manager .engine-machine {
+  border-top: 1px solid #e0e8f0;
+  padding: 12px 0;
+}
+.engine-source {
+  padding: 6px 0 0 28px;
+  display: grid;
+  gap: 4px;
+}
+.engine-source small,
+.engine-summary small {
+  color: #4e6581;
+  font-size: 13px;
+  display: block;
+}
+.engine-manager .engine-mode {
+  display: grid;
+  border: 0;
+  min-width: 0;
+  margin: 10px 0 0;
+  padding: 0;
+  gap: 8px;
+}
+.engine-mode legend {
+  font-size: 15px;
+  font-weight: 650;
+  color: #18314b;
+  padding: 0 0 10px;
+}
+.engine-mode .engine-check {
+  padding: 9px 12px;
+  border: 1px solid #d4e0ed;
+  border-radius: 10px;
+}
+.engine-mode .engine-check:has(input:checked) {
+  border-color: #8cbbdf;
+  background: #eff7ff;
+}
+.engine-manager label.engine-time {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 12px 0;
+  font-size: 13px;
+}
+.engine-time input,
+.program-fields input {
+  box-sizing: border-box;
+  font: inherit;
+  font-weight: 400;
+  color: var(--ink);
+  background: white;
+  border: 1px solid #bfd0df;
+  border-radius: 8px;
+  padding: 9px;
+  min-width: 0;
+  width: 100%;
+}
+.engine-time input {
+  max-width: 88px;
+}
+.engine-summary {
+  background: #f1f8f8;
+  border: 1px solid #c7e4e2;
+  border-radius: 10px;
+  padding: 14px;
+  margin-top: 16px;
+}
+.engine-summary small {
+  margin-top: 4px;
+}
+.engine-summary .desk-controls {
+  margin-top: 12px;
+}
+.engine-manager .engine-issue {
+  color: #903a15;
+}
+.engine-results .tool-line {
+  align-items: start;
+}
+.engine-manager .tool-name {
+  overflow-wrap: anywhere;
+}
+.engine-manager .program-checks .desk-controls select {
+  flex: 0 1 270px;
+}
+.program-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 12px;
+  margin: 16px 0;
+}
+.program-fields label {
+  margin: 0;
+  min-width: 0;
+}
+@media (max-width: 960px) {
+  .engine-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .engine-manager .tool-packages {
+    max-height: 42vh;
+  }
+}
+
+/* A saved installation is scoped to the computer named in the picker. */
+.program-checks .desk-controls h3,
+.program-checks .desk-controls h4 {
+  margin: 0 auto 0 0;
+}
+.program-grid,
+.program-steps {
+  display: grid;
+  gap: 12px;
+  margin-top: 14px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.program-tile,
+.program-intro,
+.program-location,
+.program-resources,
+.program-steps h5 {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.program-tile,
+.program-location,
+.program-resources {
+  flex-wrap: wrap;
+}
+.program-tile {
+  padding: 13px 16px;
+  border-radius: 10px;
+  border: 1px solid #d6e3ed;
+}
+.program-tile.chosen {
+  background: #f1f9fa;
+  border-color: #73b5b9;
+}
+.program-intro,
+.program-location > div {
+  margin-right: auto;
+}
+.program-intro .cr-icon {
+  width: 36px;
+  height: 36px;
+  padding: 8px;
+  color: #137277;
+  background: #e2f3f2;
+  border-radius: 10px;
+}
+.program-intro small {
+  display: block;
+  margin-top: 3px;
+  color: #526982;
+}
+.program-intro .connected {
+  color: #09706b;
+  font-weight: 650;
+}
+.program-guide {
+  border-top: 1px solid #d9e4ec;
+  padding-top: 18px;
+  margin-top: 18px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.program-guide h4 {
+  font-size: 17px;
+}
+#workspace .program-guide p {
+  font-size: 14px;
+  color: #526982;
+  margin: 6px 0 12px;
+}
+.program-steps {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+}
+.program-steps section {
+  min-width: 0;
+}
+.program-steps h5 {
+  gap: 8px;
+  margin: 0 0 8px;
+  font-size: 14px;
+  line-height: 1.4;
+}
+.program-steps h5 span {
+  flex: 0 0 24px;
+  text-align: center;
+  border-radius: 50%;
+  line-height: 24px;
+  color: #115f70;
+  background: #ddf1f3;
+}
+.program-resources a {
+  color: #165b8a;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.program-location {
+  border-top: 1px solid #dfe8ee;
+  margin-top: 18px;
+  padding: 16px 0;
+}
+#workspace .program-location p {
+  margin: 2px 0;
+}
+.program-found,
+.vendor-install {
+  background: #eff8f7;
+  border: 1px solid #c5e3e1;
+  padding: 16px;
+  border-radius: 10px;
+  margin-top: 12px;
+}
+.program-found > div:not(.desk-controls) {
+  display: grid;
+  grid-template-columns: minmax(62px, auto) minmax(0, 1fr);
+  gap: 12px;
+  margin-top: 8px;
+}
+.vendor-question {
+  padding: 14px;
+  background: white;
+  max-height: min(35vh, 320px);
+  overflow: auto;
+  margin-block: 14px;
+  border-radius: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.56;
+  user-select: text;
+}
+.vendor-review {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px 18px;
+}
+.vendor-review dt {
+  font-weight: 600;
+}
+.vendor-review dd {
+  margin: 0;
+  min-width: 0;
+}
+.vendor-install .desk-controls strong {
+  margin-right: auto;
+}
+.vendor-install progress {
+  width: 100%;
+  margin-top: 12px;
+}
+.vendor-reply,
+.vendor-folder {
+  display: flex;
+  gap: 12px;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.vendor-folder {
+  align-items: center;
+}
+.vendor-reply label {
+  flex: 1 1 280px;
+  min-width: 0;
+  margin: 0;
+}
+.vendor-reply input {
+  width: 100%;
+  min-width: 0;
+  margin-top: 6px;
+}
+.vendor-folder code {
+  flex: 1 1 260px;
+}
+#workspace .program-guide .program-privacy {
+  font-size: 13px;
+  margin: 16px 0 0;
+}
+.program-error {
+  color: #9c321f;
+}
+@media (max-width: 1030px) {
+  .program-grid,
+  .program-steps {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

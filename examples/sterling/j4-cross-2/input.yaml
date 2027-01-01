@@ -1,0 +1,29 @@
+# J4 | Capture crossing · sextet to doublet
+# Pal et al. (JACS 2026) | https://doi.org/10.1021/jacs.6c16304
+# Reductive activation of a gem-dibromide. Check the two spin surfaces at the archived crossing geometry. Seed: MECP-Fe3_alkylBr_rad_add-toDoublet.xyz. Data: 10.1021/jacs.6c16304.s001.
+# Coordinates and reference data adapted under CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/).
+input: ./seed.xyz
+template_dir: ./templates
+output_dir: ./outputs
+charge: 0
+multiplicity: 6
+dispatch: local
+max_cores: 4
+executables:
+  orca: /path/to/orca
+steps:
+- step: 1
+  name: sextet
+  engine: orca
+  sample:
+    method: min
+    count: 0
+  on_failure: stop
+- step: 2
+  name: lower
+  engine: orca
+  sample:
+    method: min
+    count: 0
+  on_failure: stop
+  multiplicity: 2

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from test_pyscf_calculation_recipe import worker as worker
@@ -57,12 +58,13 @@ def test_gate(session):
         headers = {"X-ChemRefine-Token": "local", **edit}
         assert s.client.post(_ROUTE, json=data, base_url=_SITE, headers=headers).status_code == 400
     assert s.client.post(_ROUTE, json=data, base_url=_SITE).status_code == 401
-    for extra in [
+    variants: list[dict[str, Any]] = [
         {"environ_overrides": {"REMOTE_ADDR": "192.0.2.1"}},
         {"query_string": "peek=1"},
         {"json": {"config_path": "x" * 8500}},
         {"data": b"blob"},
-    ]:
+    ]
+    for extra in variants:
         payload = {"json": data} if "data" not in extra else {}
         payload.update(extra)
         assert s.client.post(_ROUTE, base_url=_SITE, headers=_HEADERS, **payload).status_code == 400

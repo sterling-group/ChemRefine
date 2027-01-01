@@ -260,7 +260,12 @@ function rolePlanner() {
       return this.schema.roles?.records?.find((item) => item.id === code);
     },
     roleName(code) {
-      return this.roleInfo(code)?.name || code || "Unassigned role";
+      return this.roleInfo(code)?.name || (code ? "Unrecognized task" : "Unassigned role");
+    },
+    // Resolve task references in human-readable catalog and validation messages only.
+    // Keep IDs in saved plans, role lookups, raw records and explicit search queries.
+    roleText(text) {
+      return (text || "").replace(/\bT\d{2}\b/g, (code) => "“" + this.roleName(code) + "”");
     },
     recordName(code) {
       return this.recordInfo(code)?.name || code;
@@ -1108,6 +1113,11 @@ function desktopTools() {
       report: null,
       reports: [],
       inventory: null,
+      engine_review: "",
+      engine_batch: null,
+      program_fields: [],
+      program_guides: [],
+      program_report: null,
       suites: [],
       releases: [],
       identity: null,
@@ -1163,6 +1173,653 @@ function desktopTools() {
         d.busy = false;
       }
     },
+    engineSetup: {
+      extras: [],
+      targets: ["here"],
+      sources: {},
+      layout: "separate",
+      minutes: 60,
+      programTarget: "here",
+      paths: {},
+    },
+    setupTargets() {
+      const saved = this.compute.targets.filter(
+        (t) => t.host && (t.kind === "cluster" || !this.schedulerHost(t.host)),
+      );
+      return [{ name: "here", kind: "local", host: "" }, ...saved];
+    },
+    setupLocked() {
+      return (
+        this.vendorFlow.pending ||
+        this.vendorActive() ||
+        this.programSetup.pending ||
+        this.tools.busy ||
+        this.setupWorker.busy ||
+        this.compute.busy ||
+        this.batch.busy ||
+        this.slurm.busy ||
+        !this.desktopMode ||
+        this.staticMode
+      );
+    },
+    setupTargetLabel(target) {
+      if (!target || target.name === "here") return "This computer";
+      return this.targetName(target);
+    },
+    setupSource(target) {
+      return this.engineSetup.sources["host-" + target.name] || "auto";
+    },
+    setupSourceLabel(target) {
+      const extras = this.engineSetup.extras;
+      if (!target.host) {
+        const pinned =
+          this.tools.inventory?.packages?.filter((p) => p.pinned && extras.includes(p.extra)) || [];
+        return pinned.length && (extras.length === 1 || this.engineSetup.layout === "separate")
+          ? pinned.length === extras.length
+            ? "Verified CPU wheels"
+            : "Verified CPU wheels and PyPI"
+          : "Private environments · PyPI";
+      }
+      const source = this.setupSource(target);
+      const offline = extras.filter((e) => Object.hasOwn(this.workerCatalog, e));
+      const combined = this.engineSetup.layout === "combined" && extras.length > 1;
+      if (source === "offline")
+        return combined || offline.length !== extras.length
+          ? "No offline catalog for this selection"
+          : "Download here, install offline";
+      if (source === "online" || !this.schedulerHost(target.host)) return "Download on host";
+      if (!extras.length) return "Automatic · offline when supported";
+      if (combined || !offline.length) return "Download on host";
+      return offline.length === extras.length
+        ? "Download here, install offline"
+        : "Offline for " + offline.join(", ") + " · other downloads on host";
+    },
+    setupSelection() {
+      const d = this.engineSetup;
+      const targets = this.setupTargets().filter(
+        (t) =>
+          d.targets.includes(t.name) &&
+          (t.host ? this.supports("remote") : this.tools.inventory?.local),
+      );
+      return {
+        targets: targets.map(({ name, host, kind }) => ({
+          name,
+          host,
+          kind,
+          source: this.setupSource({ name }),
+        })),
+        extras: [...d.extras],
+        layout: d.layout,
+        timeout_minutes: targets.some((t) => t.host) ? d.minutes : 60,
+      };
+    },
+    setupReady() {
+      const s = this.setupSelection();
+      return (
+        !this.setupLocked() &&
+        s.extras.length > 0 &&
+        s.targets.length > 0 &&
+        s.targets.length === this.engineSetup.targets.length &&
+        Number.isInteger(s.timeout_minutes) &&
+        s.timeout_minutes >= 1 &&
+        s.timeout_minutes <= 180
+      );
+    },
+    setupMatches() {
+      const last = this.tools.engine_batch?.selection;
+      const s = this.setupSelection();
+      return (
+        !!last &&
+        last.layout === s.layout &&
+        last.timeout_minutes === s.timeout_minutes &&
+        last.extras.join(",") === s.extras.join(",") &&
+        last.targets.length === s.targets.length &&
+        last.targets.every((t, i) =>
+          ["name", "kind", "host", "source"].every((k) => t[k] === s.targets[i][k]),
+        )
+      );
+    },
+    setupChecked() {
+      return !!this.tools.engine_review && this.setupMatches() && this.setupReady();
+    },
+    setupCount() {
+      const s = this.setupSelection();
+      const n =
+        s.targets.length *
+        (s.layout === "combined" ? Math.min(s.extras.length, 1) : s.extras.length);
+      return n + (n === 1 ? " environment" : " environments");
+    },
+    setupPickVisible() {
+      this.engineSetup.extras = [
+        ...new Set([...this.engineSetup.extras, ...this.engineChoices().map((p) => p.extra)]),
+      ];
+    },
+    async setupFromCompute(machine) {
+      if (this.setupLocked() || !machine.host) return;
+      this.engineSetup.targets = [machine.name];
+      this.engineSetup.programTarget = machine.name;
+      this.resetProgramSetup();
+      this.tools.tab = "engines";
+      await this.showPage("tools");
+    },
+    async runEngineBatch(install) {
+      if (!this.setupReady() || this.page !== "tools" || (install && !this.setupChecked())) return;
+      const selection = this.setupSelection();
+      const sources = selection.targets.map(
+        (t) =>
+          this.setupTargetLabel(t) +
+          (t.host ? " (" + t.host + ")" : "") +
+          " · " +
+          this.setupSourceLabel(t),
+      );
+      const message = [
+        install ? "Install and verify the selected packages?" : "Check dependency compatibility?",
+        selection.extras.join(", "),
+        this.setupCount() + " · " + (selection.layout === "combined" ? "Combined" : "Separate"),
+        ...sources,
+        install
+          ? "New or matching verified environments will be selected for future work. Earlier copies stay available."
+          : "Checks may download packages and use temporary space on each selected computer. They do not install engines or submit calculations.",
+      ];
+      if (selection.targets.some((t) => t.host)) {
+        message.push(
+          "Remote setup limit per environment · " +
+            selection.timeout_minutes +
+            " minutes after upload.",
+        );
+        if (install && selection.layout === "separate" && selection.extras.length > 1)
+          message.push(
+            "The last verified environment on each remote profile becomes its default. You can switch it in Compute.",
+          );
+      }
+      if (!window.confirm(message.join("\n\n"))) return;
+      const body = {
+        action: install ? "install-engines" : "check-engines",
+        confirm: true,
+        selection,
+      };
+      if (install) body.review = this.tools.engine_review;
+      this.tools.engine_review = "";
+      this.tools.engine_batch = null;
+      await this.toolTask(body);
+    },
+    programSetup: {
+      saved: {},
+      scope: "",
+      active: "",
+      pending: false,
+      revision: 0,
+      error: "",
+    },
+    programDestination() {
+      const t = this.programChoice();
+      return t ? { name: t.name, kind: t.kind, host: t.host } : null;
+    },
+    programScope() {
+      return JSON.stringify(this.programDestination());
+    },
+    programSaved(name) {
+      const panel = this.programSetup;
+      return panel.scope === this.programScope() ? panel.saved[name] : undefined;
+    },
+    programName(name) {
+      return this.tools.program_guides?.find((item) => item.name === name)?.title || name;
+    },
+    programState(name) {
+      if (this.vendorActive() && this.vendorHere(name))
+        return this.vendorFlow.state.phase === "review" ? "Ready for review" : "Setting up";
+      const row = this.programResult(name);
+      if (this.programSaved(name)) {
+        return row && !row.available && this.programSetup.active === name
+          ? "Check setup"
+          : "Linked";
+      }
+      if (row && !row.available) return "Not found";
+      return row ? "Found" : "Not linked";
+    },
+    resetProgramSetup() {
+      const panel = this.programSetup;
+      panel.revision++;
+      Object.assign(panel, {
+        saved: {},
+        scope: "",
+        active: "",
+        pending: false,
+        error: "",
+      });
+      this.engineSetup.paths = {};
+      this.tools.program_report = null;
+    },
+    async changeProgramTarget(name) {
+      if (this.setupLocked()) return;
+      this.engineSetup.programTarget = name;
+      this.tools.message = "";
+      this.tools.error = "";
+      this.resetProgramSetup();
+      await this.programLinks("list");
+    },
+    async programLinks(action, name) {
+      const panel = this.programSetup;
+      const target = this.programDestination();
+      if (!target || panel.pending || this.page !== "tools" || !this.desktopMode || this.staticMode)
+        return;
+      const body = { action, target };
+      if (action !== "list") {
+        if (this.setupLocked()) return;
+        const row = this.programResult(name);
+        const remove = action === "forget";
+        const paths = remove ? this.programSaved(name) : row?.available && row.paths;
+        if (!paths) return;
+        const machine = this.setupTargetLabel(target);
+        const question = remove
+          ? "Unlink " +
+            this.programName(name) +
+            " on " +
+            machine +
+            "? The installed software and existing workflows stay in place."
+          : "Remember these " +
+            this.programName(name) +
+            " paths for " +
+            machine +
+            " on this desktop?\n\n" +
+            Object.entries(paths)
+              .map(([k, v]) => k + " = " + v)
+              .join("\n");
+        if (!window.confirm(question)) return;
+        Object.assign(body, { program: name, paths, confirm: true });
+      }
+      const revision = ++panel.revision;
+      panel.pending = true;
+      panel.error = "";
+      try {
+        const result = await this.privateRequest("program-links", body);
+        if (revision !== panel.revision || JSON.stringify(target) !== this.programScope()) return;
+        if (!result) {
+          panel.error = this.flash || "Could not read saved installations.";
+          return;
+        }
+        panel.saved = result.links;
+        panel.scope = JSON.stringify(target);
+        if (action === "forget") {
+          this.tools.program_report = null;
+          this.engineSetup.paths = {};
+        }
+        if (action !== "list") {
+          panel.active = "";
+          this.tools.message =
+            action === "link"
+              ? this.programName(name) + " linked on " + this.setupTargetLabel(target) + "."
+              : "Link removed. The installation is unchanged.";
+        }
+      } finally {
+        if (revision === panel.revision) panel.pending = false;
+      }
+    },
+    async toggleProgram(name) {
+      if (this.setupLocked()) return;
+      const panel = this.programSetup;
+      const open = panel.active !== name;
+      Object.assign(panel, { active: open ? name : "", error: "" });
+      this.engineSetup.paths = open ? { ...(this.programSaved(name) || {}) } : {};
+      if (
+        open &&
+        !this.programResult(name) &&
+        !this.programSaved(name) &&
+        !this.programChoice()?.host
+      )
+        await this.inspectPrograms();
+    },
+    async useSavedProgram(name) {
+      const saved = this.programSaved(name);
+      if (!saved || this.rawEdit || this.setupLocked()) return;
+      this.programSetup.active = name;
+      this.engineSetup.paths = { ...saved };
+      const scope = this.programScope();
+      if (
+        !(await this.inspectPrograms()) ||
+        this.page !== "tools" ||
+        this.tools.tab !== "engines" ||
+        this.programScope() !== scope
+      )
+        return;
+      const row = this.programResult(name);
+      if (row?.available) await this.useProgram(row);
+    },
+    async pickProgram(name, kind, path = "") {
+      const target = this.programDestination();
+      const panel = this.programSetup;
+      if (
+        kind !== "folder" ||
+        this.setupLocked() ||
+        target?.kind !== "local" ||
+        panel.active !== name ||
+        this.page !== "tools"
+      )
+        return;
+      const revision = ++panel.revision;
+      panel.pending = true;
+      panel.error = "";
+      let result;
+      try {
+        result = await this.privateRequest("program-pick", { target, program: name, kind, path });
+      } finally {
+        if (revision === panel.revision) panel.pending = false;
+      }
+      const current = () =>
+        panel.revision === revision &&
+        this.page === "tools" &&
+        this.tools.tab === "engines" &&
+        panel.active === name &&
+        this.programChoice()?.kind === "local";
+      if (!current()) return;
+      if (!result) {
+        panel.error = this.flash || "Could not open the picker.";
+        return;
+      }
+      if (result.browse) {
+        await this.openBrowse({
+          mode: "folder",
+          title: "Choose the installation folder",
+          onPick: (chosen) => {
+            if (current()) this.pickProgram(name, kind, chosen);
+          },
+        });
+      } else if (result.folder) {
+        this.engineSetup.paths = { [name]: result.folder };
+        await this.inspectPrograms();
+      }
+    },
+    vendorFlow: { state: { phase: "idle" }, pending: false, timer: null, problem: "", seen: "" },
+    vendorActive() {
+      return !["idle", "linked", "locate", "failed", "cancelled"].includes(
+        this.vendorFlow.state.phase,
+      );
+    },
+    vendorHere(name) {
+      return this.canInstallProgram() && this.vendorFlow.state.program === name;
+    },
+    vendorLicense(guide) {
+      const paths = this.programSaved(guide.name);
+      return (
+        this.canInstallProgram() &&
+        !!guide.license_name &&
+        !!paths?.[guide.name]?.includes("/ChemRefine-Programs/" + guide.name + "-")
+      );
+    },
+    async placeLicense(guide) {
+      if (this.setupLocked() || !this.vendorLicense(guide)) return;
+      if (
+        !window.confirm(
+          "Choose the license file issued for this computer. ChemRefine will place a private copy in the linked installation. Existing files will be kept.",
+        )
+      )
+        return;
+      const state = this.vendorFlow;
+      state.pending = true;
+      this.programSetup.error = "";
+      try {
+        const answer = await this.privateRequest("program-install", {
+          action: "license",
+          confirm: true,
+          target: this.programDestination(),
+          program: guide.name,
+          paths: this.programSaved(guide.name),
+        });
+        if (!answer) this.programSetup.error = this.flash || "Could not add the license file.";
+        else
+          this.tools.message = answer.placed
+            ? "License file added. License access has not been tested."
+            : "No file selected.";
+      } finally {
+        state.pending = false;
+      }
+    },
+    async vendorStep(action, name = "", field = null) {
+      const flow = this.vendorFlow;
+      const current = flow.state;
+      if (!this.desktopMode || this.staticMode || this.page !== "tools" || flow.pending) return;
+      const body = { action };
+      if (action === "prepare") {
+        if (
+          this.setupLocked() ||
+          !this.canInstallProgram() ||
+          this.programSetup.active !== name ||
+          this.programSaved(name)
+        )
+          return;
+        Object.assign(body, { program: name, target: this.programDestination(), confirm: true });
+        this.programSetup.error = "";
+        this.tools.message = "";
+        this.tools.error = "";
+      } else if (action !== "status") {
+        if (!this.vendorActive() || !this.vendorHere(current.program)) return;
+        body.id = current.id;
+        if (action === "install") {
+          if (current.phase !== "review" || !current.digest) return;
+          Object.assign(body, { digest: current.digest, confirm: true });
+        } else if (action === "stop") {
+          if (!window.confirm("Stop this setup? A partially installed folder may remain.")) return;
+          body.confirm = true;
+        } else if (action === "answer") {
+          if (current.phase !== "running" || !current.can_reply) return;
+          body.revision = current.revision;
+          if (!field) return;
+          body.answer = field.value;
+          field.value = "";
+        } else return;
+      }
+      clearTimeout(flow.timer);
+      flow.pending = true;
+      flow.problem = "";
+      try {
+        const change = await this.privateRequest("program-install", body);
+        if (!change) {
+          flow.problem =
+            this.flash || "Refresh setup to check the installer. No action will be repeated.";
+          return;
+        }
+        const changed =
+          change.id !== current.id ||
+          change.revision !== current.revision ||
+          change.phase !== current.phase;
+        if (changed && current.phase === "running") {
+          const input = document.querySelector(".vendor-reply input");
+          if (input) input.value = "";
+        }
+        flow.state = change;
+        if (this.page !== "tools" || this.tools.tab !== "engines") {
+          flow.state.prompt = "";
+          return;
+        }
+        if (this.vendorActive()) {
+          if (this.engineSetup.programTarget !== "here") {
+            this.resetProgramSetup();
+            this.engineSetup.programTarget = "here";
+          }
+          this.programSetup.active = change.program;
+          if (changed && change.phase === "running") {
+            this.$nextTick(() => {
+              const area = document.querySelector(".vendor-question");
+              if (area) area.scrollTop = area.scrollHeight;
+            });
+          }
+        }
+        if (
+          change.phase === "linked" &&
+          flow.seen !== change.id &&
+          this.programChoice()?.kind === "local"
+        ) {
+          this.engineSetup.paths = {};
+          this.tools.program_report = null;
+          await this.programLinks("list");
+          if (this.programSaved(change.program)) {
+            flow.seen = change.id;
+            this.tools.message =
+              this.programName(change.program) + " linked. License access has not been tested.";
+          }
+        }
+      } finally {
+        delete body.answer;
+        flow.pending = false;
+        if (
+          this.page === "tools" &&
+          this.tools.tab === "engines" &&
+          this.vendorActive() &&
+          !flow.problem
+        ) {
+          flow.timer = setTimeout(() => this.vendorStep("status"), 850);
+        }
+      }
+    },
+    leaveVendor() {
+      clearTimeout(this.vendorFlow.timer);
+      this.vendorFlow.state.prompt = "";
+      this.vendorFlow.state.can_reply = false;
+      const input = document.querySelector(".vendor-reply input");
+      if (input) input.value = "";
+    },
+    vendorTab(tab) {
+      this.leaveVendor();
+      this.tools.tab = tab;
+      if (tab === "engines") this.vendorStep("status");
+    },
+    openProgramGuides() {
+      return this.tools.program_guides.filter((guide) => guide.name === this.programSetup.active);
+    },
+    programFieldsFor(name) {
+      return this.programFields().filter((field) => field.program === name);
+    },
+    programPathRows(name) {
+      const row = this.programResult(name);
+      return Object.entries(
+        row?.available ? row.paths || { [name]: row.path } : this.programSaved(name) || {},
+      );
+    },
+    canInstallProgram() {
+      return (
+        this.programChoice()?.kind === "local" &&
+        /^(macos|linux)-/.test(this.tools.identity?.target || "")
+      );
+    },
+    programChoice() {
+      return this.setupTargets().find((t) => t.name === this.engineSetup.programTarget);
+    },
+    programFields() {
+      return this.tools.program_fields || [];
+    },
+    programLabel(field) {
+      return (
+        field.name +
+        " · " +
+        {
+          executable: "folder or executable",
+          root: "install folder",
+          auxiliary: "auxiliary folder",
+        }[field.kind]
+      );
+    },
+    programInput() {
+      return Object.fromEntries(
+        this.programFields()
+          .map(({ name }) => [name, (this.engineSetup.paths[name] || "").trim()])
+          .filter(([, value]) => value),
+      );
+    },
+    programRows() {
+      const result = this.tools.program_report,
+        t = this.programChoice();
+      if (
+        !result ||
+        !t ||
+        result.target.name !== t.name ||
+        result.target.kind !== t.kind ||
+        result.target.host !== t.host
+      )
+        return [];
+      const paths = this.programInput();
+      return Object.keys(paths).length === Object.keys(result.overrides).length &&
+        Object.keys(paths).every((key) => paths[key] === result.overrides[key])
+        ? result.rows
+        : [];
+    },
+    programResult(name) {
+      return this.programRows().find((r) => r.name === name);
+    },
+    async checkProgramLinks() {
+      if (this.setupLocked()) return;
+      if (!this.programSetup.active) {
+        this.engineSetup.paths =
+          this.programSetup.scope === this.programScope()
+            ? Object.assign({}, ...Object.values(this.programSetup.saved))
+            : {};
+      }
+      await this.inspectPrograms();
+    },
+    async inspectPrograms() {
+      const t = this.programChoice();
+      if (this.setupLocked() || this.page !== "tools" || !t || (t.host && !this.supports("remote")))
+        return;
+      const { name, host, kind } = t;
+      if (
+        host &&
+        !window.confirm(
+          "Check installed programs on " +
+            name +
+            " (" +
+            host +
+            ") over SSH? No scientific programs or calculations will run." +
+            Object.values(this.programInput())
+              .map((path) => "\n" + path)
+              .join(""),
+        )
+      )
+        return;
+      this.tools.program_report = null;
+      this.programSetup.error = "";
+      await this.toolTask({
+        action: "inspect-programs",
+        confirm: true,
+        target: { name, host, kind },
+        overrides: this.programInput(),
+      });
+      return this.programRows().length > 0;
+    },
+    async useProgram(row) {
+      if (
+        this.setupLocked() ||
+        this.rawEdit ||
+        !row?.available ||
+        !this.programRows().includes(row)
+      )
+        return;
+      const fields = this.programFields().filter((f) => f.program === row.name);
+      const paths = row.paths || this.programInput();
+      const entries = fields
+        .map((f) => [f.name, f.name === row.name ? row.path : paths[f.name]])
+        .filter(([, path]) => path);
+      const next = { ...(this.cfg.executables || {}) };
+      const changes = entries.map(([name, path]) => name + " = " + path);
+      for (const { name } of fields) {
+        if (Object.hasOwn(next, name) && !entries.some(([key]) => key === name)) {
+          delete next[name];
+          changes.push("Clear " + name + " from the draft");
+        }
+      }
+      if (
+        !entries.length ||
+        !window.confirm(
+          "Apply these changes to the Builder draft for " +
+            this.setupTargetLabel(this.programChoice()) +
+            "? Review the execution target before saving.\n\n" +
+            changes.join("\n"),
+        )
+      )
+        return;
+      this.cfg.executables = { ...next, ...Object.fromEntries(entries) };
+      this.syncExecRows();
+      this.syncYaml();
+      await this.showPage("builder");
+    },
     validationPasses() {
       return this.tools.report?.cases.filter((r) => r.passed).length || 0;
     },
@@ -1191,6 +1848,7 @@ function desktopTools() {
       try {
         let value = await this.privateRequest("tools", body);
         while (value?.busy) {
+          if (value.engine_batch) d.engine_batch = value.engine_batch;
           d.message = value.message;
           await new Promise((resolve) => setTimeout(resolve, 1000));
           value = await this.privateRequest("tools", { action: "status" });
@@ -1205,6 +1863,29 @@ function desktopTools() {
           mode: value.preferences?.mode ?? "manual",
           channel: value.preferences?.channel ?? "preview",
         });
+        if (
+          this.page === "tools" &&
+          value.program_guides?.length &&
+          (body.action === "status" || this.programSetup.scope !== this.programScope())
+        )
+          await this.programLinks("list");
+        if (
+          this.page === "tools" &&
+          this.tools.tab === "engines" &&
+          value.program_guides?.length &&
+          body.action === "status"
+        )
+          await this.vendorStep("status");
+        if (!d.inventory?.local && this.engineSetup.targets.includes("here"))
+          this.engineSetup.targets = this.engineSetup.targets.filter((name) => name !== "here");
+        if (
+          value.action === "install-engines" &&
+          this.page === "tools" &&
+          value.engine_batch?.selection.targets.some((t) => t.host)
+        ) {
+          this.batch.python = "";
+          await this.refreshCompute();
+        }
       } finally {
         d.busy = false;
       }
@@ -1319,14 +2000,10 @@ function projectCare() {
   return {
     care: {
       panel: "",
-      data: null,
+      backups: null,
       pinned: null,
       diff: null,
-      user: "",
-      role: "viewer",
       keep: 3,
-      limit: "",
-      saved: null,
       folder: "",
       snapshot: null,
       target: "",
@@ -1336,15 +2013,11 @@ function projectCare() {
     },
     resetCare() {
       const c = this.care;
-      if (this.$refs?.teamKey) this.$refs.teamKey.value = "";
       Object.assign(c, {
         panel: "",
-        data: null,
+        backups: null,
         pinned: null,
         diff: null,
-        user: "",
-        role: "viewer",
-        saved: null,
         folder: "",
         snapshot: null,
         target: "",
@@ -1353,7 +2026,7 @@ function projectCare() {
         epoch: c.epoch + 1,
       });
     },
-    async projectRequest(body, route = "project-tools") {
+    async projectRequest(body) {
       const t = this.team,
         c = this.care,
         epoch = c.epoch;
@@ -1363,7 +2036,7 @@ function projectCare() {
       c.note = "";
       t.error = "";
       try {
-        const result = await this.privateRequest(route, body);
+        const result = await this.privateRequest("project-tools", body);
         if (epoch !== c.epoch || this.page !== "projects") return null;
         if (!result) t.error = this.flash || "Could not complete this project action.";
         return result;
@@ -1371,101 +2044,39 @@ function projectCare() {
         if (epoch === c.epoch) c.busy = false;
       }
     },
-    async projectPanel(panel) {
-      const c = this.care;
-      if (c.panel === panel) {
-        this.resetCare();
-        return;
-      }
+    canManageBackups() {
+      return this.desktopMode && this.teamRole() === "owner";
+    },
+    async toggleRestorePoints() {
+      if (!this.canManageBackups() || this.care.busy || this.team.busy) return;
+      const open = this.care.panel === "backups";
       this.resetCare();
-      c.panel = panel;
-      if (panel === "link") {
-        const info = await this.projectRequest({ action: "status" }, "team-link");
-        if (info) c.saved = info;
-      }
-      if (panel === "manage") await this.readPolicy();
+      if (open) return;
+      this.care.panel = "backups";
+      await this.readRestorePoints();
     },
-    async readPolicy() {
-      const c = this.care,
-        t = this.team;
-      if (!this.teamManage() || !t.project) return;
-      const info = await this.teamCall("management", { project: t.project });
-      if (!info || c.panel !== "manage") return;
-      c.data = info;
-      c.limit = String(info.limit);
-      c.keep = info.backups?.keep || 0;
-    },
-    async changeLink(action) {
-      const ref = this.$refs.teamKey;
-      const value = ref?.value?.trim() || "";
-      if (ref) ref.value = "";
-      const origin =
-        action === "forget" ? this.care.saved?.origin : this.$refs.teamOrigin.value.trim();
-      if (
-        !origin ||
-        !window.confirm(
-          action === "forget"
-            ? "Forget the saved credential for " + origin + "? Membership is unchanged."
-            : "Verify this account at " +
-                origin +
-                " and store the token in this computer’s credential manager?",
-        )
-      )
-        return;
-      const result = await this.projectRequest(
-        { action, origin, confirm: true, ...(action === "link" ? { token: value } : {}) },
-        "team-link",
-      );
-      if (result) await this.connectTeam(action === "link");
-    },
-    async changePolicy(change) {
-      const c = this.care,
-        t = this.team;
-      if (t.busy || c.busy || this.teamRole() !== "owner") return;
-      const target = { project: t.project, change };
-      const plan = await this.teamCall("review", target);
-      if (
-        !plan ||
-        plan.review?.identity !== t.identity ||
-        plan.review?.actor !== t.actor ||
-        plan.review?.project !== t.project ||
-        plan.review?.kind !== change.kind ||
-        !plan.approval
-      )
-        return;
-      const r = plan.review;
-      const prompt =
-        change.kind === "limit"
-          ? "Set the reserved storage limit to " + (r.size ? r.size + " bytes" : "unlimited") + "?"
-          : "Change " +
-            r.user +
-            " from " +
-            (r.prior || "no access") +
-            " to " +
-            (r.authority || "no access") +
-            "?";
-      if (!window.confirm(t.project + " · " + prompt)) return;
-      const done = await this.teamCall("confirm", { ...target, approval: plan.approval });
-      if (done) {
-        c.note = done.backup_warning || "Project policy saved.";
-        c.user = "";
-        await this.readPolicy();
-      }
+    async readRestorePoints() {
+      if (!this.canManageBackups()) return;
+      const project = this.team.project,
+        info = await this.teamCall("management", { project });
+      if (!info?.backups || this.care.panel !== "backups" || project !== this.team.project) return;
+      this.care.backups = info.backups;
+      this.care.keep = info.backups.keep;
     },
     async backupProject() {
       const project = this.team.project;
-      if (this.team.remote || !project || this.teamRole() !== "owner") return;
+      if (!this.canManageBackups() || !project) return;
       await this.openBrowse({
         mode: "folder",
         title: "Choose a parent folder for a new private snapshot",
         onPick: async (folder) => {
           if (
             project !== this.team.project ||
-            this.team.remote ||
+            !this.canManageBackups() ||
             !window.confirm(
               "Back up " +
                 project +
-                " including its files, access history and members? Store this private snapshot safely.",
+                " including its files and project history? Store this private snapshot safely.",
             )
           )
             return;
@@ -1481,9 +2092,12 @@ function projectCare() {
       });
     },
     async retention() {
-      const keep = Number(this.care.keep);
+      const keep = this.care.keep;
       if (
-        this.team.remote ||
+        !this.canManageBackups() ||
+        !Number.isInteger(keep) ||
+        keep < 0 ||
+        keep > 30 ||
         !window.confirm(
           keep
             ? "Keep the latest " +
@@ -1501,14 +2115,12 @@ function projectCare() {
       });
       if (reply) {
         this.care.note = keep ? "Automatic backup enabled." : "Automatic backup paused.";
-        await this.readPolicy();
+        await this.readRestorePoints();
       }
     },
     async inspectBackup(path = "") {
-      if (this.team.remote) return;
       const c = this.care;
       const inspect = async (folder) => {
-        if (this.team.remote) return;
         c.snapshot = null;
         c.target = "";
         c.folder = folder;
@@ -1534,7 +2146,6 @@ function projectCare() {
         snap = c.snapshot,
         target = c.target.trim();
       if (
-        this.team.remote ||
         !snap ||
         !target ||
         !window.confirm(
@@ -1555,26 +2166,21 @@ function projectCare() {
         confirm: true,
       });
       if (reply) {
-        await this.connectTeam(false, reply.restored);
+        await this.openProjects(reply.restored);
         this.team.notice = "Restored into " + reply.restored + ". No jobs started.";
       }
     },
     async recreateStudy() {
       const t = this.team;
       if (!t.entry || t.busy || this.care.busy) return;
-      const body = { project: t.project, remote: t.remote, revision: t.entry.summary.revision };
+      const body = { project: t.project, remote: false, revision: t.entry.summary.revision };
       const review = await this.projectRequest({ ...body, action: "files" });
       if (!review || t.entry?.summary.revision !== body.revision) return;
       await this.openBrowse({
         mode: "folder",
         title: "Pick a folder for a new working copy",
         onPick: async (folder) => {
-          if (
-            t.entry?.summary.revision !== body.revision ||
-            t.project !== body.project ||
-            t.remote !== body.remote
-          )
-            return;
+          if (t.entry?.summary.revision !== body.revision || t.project !== body.project) return;
           if (
             !window.confirm(
               "Copy " +
@@ -1620,7 +2226,7 @@ function projectCare() {
       }
       const answer = await this.projectRequest({
         action: "compare",
-        remote: t.remote,
+        remote: false,
         project: t.project,
         revision: summary.revision,
         other: c.pinned.revision,
@@ -1935,6 +2541,8 @@ function desktopStart() {
       if (!row) return;
       Object.assign(this.library, {
         scope: "All",
+        paper: "",
+        caseId: "",
         query: "",
         engine: "",
         category: "",
@@ -1952,7 +2560,7 @@ function desktopStart() {
     },
     async exploreTask(id) {
       await this.openRolesFromLibrary();
-      if (this.page === "builder") this.scientific.query = id;
+      if (this.page === "builder") this.scientific.query = this.roleInfo(id)?.name || "";
     },
     async openRecent(row) {
       Object.assign(this.jobs, { kind: "", filter: "all", search: "", key: row.key });
@@ -2062,39 +2670,14 @@ function moleculeScenes() {
         x: w / 2 + x * scale,
         y: h / 2 - y * scale,
         z,
-        r,
         tint,
         size: Math.max(1.25, (0.125 + Math.min(r, 1.6) * 0.31) * scale),
       };
     });
-    // Build neighbor pairs from a spatial grid in the original coordinates, never screen space.
-    if (!entry.pairs) {
-      const groups = new Map(),
-        pairs = [];
-      const side = 6;
-      for (const a of atoms) {
-        const cell = positions[a.i].map((v) => Math.floor(v / side));
-        const [x, y, z] = cell;
-        for (let i = x - 1; i <= x + 1; i++)
-          for (let j = y - 1; j <= y + 1; j++)
-            for (let k = z - 1; k <= z + 1; k++) {
-              const neighbors = groups.get([i, j, k].join(","));
-              if (!neighbors) continue;
-              for (const b of neighbors) {
-                const d = unit(diff(positions[a.i], positions[b]));
-                if (d > 0.32 && d < 1.18 * (a.r + atoms[b].r) && pairs.length < extent * 6)
-                  pairs.push([a.i, b]);
-              }
-            }
-        const key = cell.join(",");
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(a.i);
-      }
-      entry.pairs = pairs;
-    }
+    // Only a frame with explicit connectivity can supply bonds. XYZ contains positions.
     ctx.lineCap = "round";
     const layers = atoms.map((a) => ({ z: a.z, a }));
-    for (const [i, j] of entry.pairs) {
+    for (const [i, j] of frame.bonds || []) {
       const a = atoms[i],
         b = atoms[j];
       // Draw the bond just behind the farther endpoint to preserve both atom rims.
@@ -2285,7 +2868,6 @@ function moleculeWorkbench() {
       busy: false,
       error: "",
       message: "",
-      add: "H",
       charge: 0,
       multiplicity: 1,
       output: "",
@@ -2313,6 +2895,8 @@ function moleculeWorkbench() {
         this.molecule.charge
       );
     },
+    hydrogenNotice:
+      "Hydrogens without coordinates are omitted. Check the atom list before continuing.",
     spinNotice() {
       const d = this.molecule,
         n = this.moleculeElectrons(),
@@ -2430,7 +3014,7 @@ function moleculeWorkbench() {
       const d = this.molecule;
       if (!text.trim() || d.busy || this.page !== "molecules") return;
       this.stopMolecule();
-      if (d.changed && !window.confirm("Replace the unsaved molecular edits in this tab?")) return;
+      if (d.changed && !window.confirm("Replace unsaved charge or multiplicity changes?")) return;
       d.busy = true;
       d.error = "";
       d.message = "";
@@ -2458,63 +3042,14 @@ function moleculeWorkbench() {
       d.begin = Math.floor(index / 12) * 12;
       this.renderFrame();
     },
-    rememberFrame() {
+    undoState() {
       const d = this.molecule;
+      if (!d.prior || d.busy) return;
       this.stopMolecule();
-      d.prior = JSON.stringify({
-        frame: this.currentFrame(),
-        changed: d.changed,
-        charge: d.charge,
-        multiplicity: d.multiplicity,
-      });
-      d.changed = true;
-      d.error = "";
-      d.output = "";
-      d.message = "";
-    },
-    undoFrame() {
-      const d = this.molecule;
-      if (!d.prior) return;
-      this.stopMolecule();
-      const snapshot = JSON.parse(d.prior);
-      d.frames[d.index] = snapshot.frame;
-      Object.assign(d, {
-        prior: null,
-        selected: [],
-        charge: snapshot.charge,
-        multiplicity: snapshot.multiplicity,
-        changed: snapshot.changed,
-        begin: 0,
-        error: "",
-        output: "",
-        message: "",
-      });
-      this.renderFrame(true);
-    },
-    editAtom(i, axis, input) {
-      const d = this.molecule,
-        f = this.currentFrame();
-      const value = input.value.trim();
-      if (axis < 0) {
-        const symbol = value[0]?.toUpperCase() + value.slice(1).toLowerCase();
-        if (!Object.hasOwn(this.chemistry.elements, symbol)) {
-          input.value = f.symbols[i];
-          d.error = "Use an element symbol from the periodic table.";
-          return;
-        }
-        this.rememberFrame();
-        f.symbols[i] = symbol;
-        input.value = symbol;
-      } else {
-        if (!value || !Number.isFinite(Number(value)) || Math.abs(Number(value)) > 1e5) {
-          input.value = f.positions[i][axis];
-          d.error = "Enter a finite coordinate in ångström.";
-          return;
-        }
-        this.rememberFrame();
-        f.positions[i][axis] = Number(value);
-      }
-      this.renderFrame();
+      const { field, original, value, changed } = d.prior;
+      this.currentFrame()[field] = original;
+      d[field] = value;
+      Object.assign(d, { prior: null, changed, error: "", output: "", message: "" });
     },
     editState(field, input) {
       const d = this.molecule,
@@ -2529,32 +3064,16 @@ function moleculeWorkbench() {
         d.error = "Use a whole number for charge and a positive integer for multiplicity.";
         return;
       }
-      this.rememberFrame();
+      this.stopMolecule();
+      d.prior = {
+        field,
+        original: this.currentFrame()[field],
+        value: d[field],
+        changed: d.changed,
+      };
+      Object.assign(d, { changed: true, error: "", output: "", message: "" });
       d[field] = value;
       this.currentFrame()[field] = value;
-    },
-    appendAtom() {
-      const d = this.molecule,
-        f = this.currentFrame();
-      if (!f || f.symbols.length >= 1500) return;
-      this.rememberFrame();
-      f.symbols.push(d.add);
-      const last = f.positions[d.selected.at(-1) ?? f.positions.length - 1];
-      f.positions.push([last[0] + 1.1, last[1], last[2]]);
-      d.selected = [f.symbols.length - 1];
-      d.begin = Math.floor(d.selected[0] / 12) * 12;
-      this.renderFrame(true);
-    },
-    deleteAtom(i) {
-      const d = this.molecule,
-        f = this.currentFrame();
-      if (!f || f.symbols.length <= 1) return;
-      this.rememberFrame();
-      f.symbols.splice(i, 1);
-      f.positions.splice(i, 1);
-      d.selected = [];
-      if (d.begin >= f.symbols.length) d.begin = Math.max(0, d.begin - 12);
-      this.renderFrame(true);
     },
     chooseStudyFolder() {
       return this.openBrowse({
@@ -2611,6 +3130,7 @@ function moleculeWorkbench() {
             d.charge +
             " · multiplicity " +
             d.multiplicity +
+            (frames.some((item) => item.unplaced_hydrogens) ? "\n" + this.hydrogenNotice : "") +
             "\nOnly Cartesian coordinates, elements, charge and multiplicity are copied. No calculation starts." +
             caution,
         )
@@ -2632,6 +3152,7 @@ function moleculeWorkbench() {
           return;
         }
         if (d.all || d.frames.length === 1) d.changed = false;
+        d.prior = null;
         d.output = reply.xyz || reply.path;
         d.message = "Saved · " + d.output;
         if (!study || this.page !== "molecules") return;
@@ -3143,13 +3664,13 @@ function resultExplorer() {
         r = this.resultRow();
       if (!this.desktopMode || !s || !r || d.busy) return;
       if (r.pbc?.some(Boolean) || r.cell_angstrom || r.symbols.length > 1500) {
-        this.analysis.notice = "Only isolated molecules up to 1,500 atoms can go to the editor.";
+        this.analysis.notice = "Molecules supports isolated structures up to 1,500 atoms.";
         return;
       }
       if (
         !window.confirm(
           "Copy these coordinates, elements, charge and multiplicity to Molecules? Atom IDs, isotope labels and results stay with the original record." +
-            (d.changed ? " Unsaved molecular edits will be replaced." : ""),
+            (d.changed ? " Unsaved charge or multiplicity changes will be replaced." : ""),
         )
       )
         return;
@@ -3184,6 +3705,7 @@ function builder() {
     ...cloudCare(),
     ...projectCare(),
     ...desktopTools(),
+    ...Object.assign({}, ...(window.chemrefinePanels || []).map((panel) => panel.setup())),
     token: sessionToken(),
     staticMode: false,
     serverHost: "",
@@ -3223,6 +3745,7 @@ function builder() {
     // the comparison; without it the agent reload could not tell "adopt this" from
     // "you have unsaved edits I am about to throw away".
     savedText: "",
+    savedSource: "", // Original on-disk text before the builder adds defaults.
     // A write the agent made that the form has not taken up, because taking it up would
     // have discarded unsaved edits: { path } until the user answers.
     pendingReload: null,
@@ -3236,6 +3759,9 @@ function builder() {
     // can say, before they are pressed, that they do not take one.
     runTarget: "",
     _statusTimer: null,
+    _statusGen: 0,
+    _resultGen: 0,
+    statusIssue: "",
     _chatGen: 0,
     _checkGen: 0,
     chat: {
@@ -3306,6 +3832,10 @@ function builder() {
     library: {
       rows: [],
       scope: "All",
+      paper: "",
+      caseId: "",
+      matches: [],
+      preview: null,
       role: "",
       query: "",
       engine: "",
@@ -5182,7 +5712,6 @@ function builder() {
       submitted: "",
       submittedKind: "",
       lookup: "",
-      remote: false,
       projects: [],
       project: "",
       identity: "",
@@ -5209,8 +5738,11 @@ function builder() {
     teamWrite() {
       return ["owner", "maintainer", "contributor"].includes(this.teamRole());
     },
-    teamManage() {
-      return ["owner", "maintainer"].includes(this.teamRole());
+    canSaveProjectRecord(kind) {
+      return (
+        kind === "create" ||
+        (this.teamWrite() && ["working", "workflow", "result", "dataset"].includes(kind))
+      );
     },
     teamActionTitle() {
       return {
@@ -5219,8 +5751,6 @@ function builder() {
         working: "Register a saved role workflow",
         result: "Add a local result",
         dataset: "Assemble a dataset",
-        publish: "Review publication",
-        withdraw: "Review withdrawal",
       }[this.draft.kind];
     },
     teamConfirmTitle() {
@@ -5230,23 +5760,12 @@ function builder() {
         working: "Save role workflow version",
         result: "Add result",
         dataset: "Save dataset",
-        publish: "Publish to readers",
-        withdraw: "Withdraw version",
       }[this.draft.kind];
     },
     teamConsent() {
-      if (this.draft.kind === "create") return "Create this project under the selected identity.";
-      if (this.draft.kind === "publish")
-        return "All project readers will be able to access every version listed here, including dependencies.";
-      if (this.draft.kind === "withdraw")
-        return "Withdraw this publication. Access through another publication or an existing copy can remain.";
-      const action = this.team.remote
-        ? "Transfer this version to the team service."
-        : "Save this version on this host.";
-      return (
-        action +
-        " Project owners and maintainers can inspect drafts. Publication is a separate step."
-      );
+      return this.draft.kind === "create"
+        ? "Create this project on this host."
+        : "Save this version in the local project.";
     },
     teamRevision(ref) {
       return String(ref || "").slice(0, 12);
@@ -5327,15 +5846,12 @@ function builder() {
       t.reader = reader;
       t.lookup = lookup;
       const deadline = reader
-        ? setTimeout(
-            () => {
-              if (t.generation === generation && t.reader === reader)
-                this.stopProjectRead(
-                  "Project search timed out. Check the connection and search again.",
-                );
-            },
-            t.remote ? 90000 : 20000,
-          )
+        ? setTimeout(() => {
+            if (t.generation === generation && t.reader === reader)
+              this.stopProjectRead(
+                "Project search timed out. Check the connection and search again.",
+              );
+          }, 20000)
         : null;
       t.busy = true;
       t.error = "";
@@ -5345,11 +5861,7 @@ function builder() {
         const data = await this.api(
           action === "/api/workflows" ? "GET" : "POST",
           local ? action : `/api/team/${action}`,
-          action === "/api/workflows"
-            ? undefined
-            : local
-              ? fields
-              : { remote: t.remote, ...fields },
+          action === "/api/workflows" ? undefined : local ? fields : { ...fields, remote: false },
           {
             quiet: true,
             signal: reader?.signal,
@@ -5370,7 +5882,7 @@ function builder() {
         }
       }
     },
-    async connectTeam(remote = false, preferred = "") {
+    async openProjects(preferred = "") {
       const t = this.team;
       if (this.staticMode || this.page !== "projects" || t.busy) return;
       if (this.draft.members.length && !window.confirm("Discard the current dataset selection?"))
@@ -5378,7 +5890,6 @@ function builder() {
       this.resetTeamDraft();
       this.resetCare();
       Object.assign(t, {
-        remote,
         projects: [],
         listed: false,
         project: "",
@@ -5453,7 +5964,6 @@ function builder() {
     async showTeamRecord(revision) {
       const t = this.team;
       if (!t.project || t.busy || !revision || this.staticMode || this.page !== "projects") return;
-      if (["publish", "withdraw"].includes(this.draft.kind)) this.resetTeamDraft();
       t.graph = null;
       t.entry = null;
       const record = await this.teamCall(
@@ -5490,8 +6000,7 @@ function builder() {
     async beginTeam(kind) {
       const t = this.team;
       if (this.staticMode || this.page !== "projects" || t.busy) return;
-      if (kind && kind !== "create" && !this.teamWrite()) return;
-      if (["publish", "withdraw"].includes(kind) && (!t.entry || !this.teamManage())) return;
+      if (kind && !this.canSaveProjectRecord(kind)) return;
       if (this.draft.members.length && !window.confirm("Discard the current dataset selection?"))
         return;
       this.resetTeamDraft();
@@ -5524,7 +6033,6 @@ function builder() {
         t.kind = "result";
         await this.searchTeam();
       }
-      if (["publish", "withdraw"].includes(kind)) await this.reviewTeam();
     },
     async localTeamResults(offset = 0) {
       const d = this.draft;
@@ -5626,14 +6134,18 @@ function builder() {
             split,
           })),
         });
-      else if (["publish", "withdraw"].includes(d.kind))
-        change.revision = t.entry?.summary.revision;
       return { project: d.kind === "create" ? d.name.trim() : t.project, change };
     },
     async reviewTeam() {
       const d = this.draft,
         t = this.team;
-      if (!d.kind || t.busy || this.staticMode || this.page !== "projects") return;
+      if (
+        !this.canSaveProjectRecord(d.kind) ||
+        t.busy ||
+        this.staticMode ||
+        this.page !== "projects"
+      )
+        return;
       this.resetTeamReview();
       const request = this.teamRequest(),
         key = JSON.stringify(request);
@@ -5644,7 +6156,7 @@ function builder() {
         !data.approval ||
         review?.kind !== d.kind ||
         review.project !== request.project ||
-        review.remote !== t.remote ||
+        review.remote !== false ||
         review.identity !== t.identity ||
         review.actor !== t.actor
       ) {
@@ -5658,11 +6170,19 @@ function builder() {
       const d = this.draft,
         t = this.team,
         review = d.review;
-      if (!review || !d.confirmed || t.busy || this.staticMode || this.page !== "projects") return;
+      if (
+        !review ||
+        !d.confirmed ||
+        !this.canSaveProjectRecord(d.kind) ||
+        t.busy ||
+        this.staticMode ||
+        this.page !== "projects"
+      )
+        return;
       const request = this.teamRequest();
       if (
         review.keyString !== JSON.stringify(request) ||
-        review.remote !== t.remote ||
+        review.remote !== false ||
         review.identity !== t.identity ||
         review.actor !== t.actor
       )
@@ -5672,21 +6192,22 @@ function builder() {
       if (!done || d !== this.draft) return;
       this.resetTeamDraft();
       if (d.kind === "create") {
-        await this.connectTeam(t.remote, request.project);
+        await this.openProjects(request.project);
         return;
       }
       t.kind = "";
       t.query = "";
       t.notice =
-        { publish: "Publication updated.", withdraw: "Publication withdrawn." }[d.kind] ||
-        (done.created === false
+        done.created === false
           ? "This version is already in the project."
-          : "Version saved to project.");
+          : "Version saved to project.";
       if (done.backup_warning) t.notice = done.backup_warning;
       await this.searchTeam(0, done.revision);
     },
 
     async showPage(page, archive = false) {
+      if (this.page === "tools" && page !== "tools" && this.vendorFlow.state.phase !== "idle")
+        this.leaveVendor();
       if (
         this.page === "projects" &&
         this.draft.members.length &&
@@ -5722,7 +6243,10 @@ function builder() {
       this.stopSeries();
       this.stopMolecule();
       this.molecule.revision++;
-      if (this.page !== page) this.studioLeave();
+      if (this.page !== page) {
+        this.studioLeave();
+        if (this.tabs.left === "quantum") this.showTab("left", "builder");
+      }
       this.page = page;
       if (this.desktopMode && !this.staticMode && ["home", "sketch", "orbitals"].includes(page))
         this.openWorkbench();
@@ -5733,8 +6257,7 @@ function builder() {
       if (page === "studies") await this.openStudies();
       if (page === "visuals") this.openVisuals();
       if (page === "tools") await this.toolTask();
-      if (page === "projects")
-        await this.connectTeam(false, this.team.remote ? "" : this.team.project);
+      if (page === "projects") await this.openProjects(this.team.project);
       if (page === "results") {
         if (archive) this.openArchive();
         await this.searchCatalog(0, this.catalog.selected);
@@ -5762,6 +6285,7 @@ function builder() {
       return Array.from(new Set(this.library.rows.map((entry) => entry.category))).sort();
     },
     libraryTasks(row) {
+      if (row?.step_titles?.length) return row.step_titles;
       if (row?.roles?.length && this.rolesEnabled())
         return row.roles.map((id) => this.roleName(id));
       return (row?.operations || []).map((name) => {
@@ -5780,22 +6304,120 @@ function builder() {
         .map(({ title, count }) => (count === 1 ? title : title + " × " + count))
         .join(" → ");
     },
-    workflowMatches() {
-      const { rows, engine, query, scope, category } = this.library;
-      const words = query.toLowerCase().trim().split(/\s+/);
-      return rows.filter(({ xyz: _xyz, suggested_folder: _folder, ...item }) => {
-        if (this.library.role && !item.roles?.includes(this.library.role)) return false;
-        if (category && item.category !== category) return false;
-        if (engine && !item.engines.includes(engine)) return false;
-        if (scope === "Paper examples" && !item.doi) return false;
-        if (scope === "CPU only" && item.gpu) return false;
-        const text = [...Object.values(item), ...this.libraryTasks(item)].join(" ").toLowerCase();
-        return words.every((word) => text.includes(word));
+    publicationGroups() {
+      const papers = new Map();
+      let tutorials = 0;
+      for (const entry of this.library.rows) {
+        if (!entry.paper) {
+          if (entry.doi) tutorials++;
+          continue;
+        }
+        if (!papers.has(entry.paper))
+          papers.set(entry.paper, {
+            id: entry.paper,
+            title: entry.paper_title,
+            publication: entry.publication,
+            count: 0,
+          });
+        papers.get(entry.paper).count++;
+      }
+      if (tutorials)
+        papers.set("tutorials", { id: "tutorials", title: "Original tutorials", count: tutorials });
+      return [...papers.values()];
+    },
+    publicationCases() {
+      const { rows, paper } = this.library;
+      const cases = new Map();
+      const shared = [];
+      for (const entry of rows) {
+        if (!entry.case || (paper && entry.paper !== paper)) continue;
+        if (!cases.has(entry.case))
+          cases.set(entry.case, {
+            id: entry.case,
+            title: entry.case_title,
+            paper: entry.paper,
+            count: 0,
+          });
+        cases.get(entry.case).count++;
+        shared.push(...(entry.also_in || []));
+      }
+      // A shared reactant appears in every applicable case but only once in the paper.
+      for (const id of shared) if (cases.has(id)) cases.get(id).count++;
+      return [...cases.values()];
+    },
+    publicationSummary() {
+      const rows = this.library.rows.filter((entry) => entry.paper);
+      return [
+        this.poolCount(new Set(rows.map((entry) => entry.paper)).size, "source"),
+        this.poolCount(new Set(rows.map((entry) => entry.case)).size, "case"),
+        this.poolCount(rows.length, "calculation"),
+      ].join(" · ");
+    },
+    setLibraryScope(scope) {
+      if (this.library.scope === scope) return;
+      Object.assign(this.library, { scope, paper: "", caseId: "" });
+    },
+    selectPublication(paper) {
+      Object.assign(this.library, { paper, caseId: "" });
+    },
+    selectPublicationCase(id) {
+      const item = this.publicationCases().find((row) => row.id === id);
+      if (item) this.library.paper = item.paper;
+      this.library.caseId = item?.id || "";
+    },
+    resetLibraryFilters() {
+      Object.assign(this.library, {
+        paper: "",
+        caseId: "",
+        role: "",
+        category: "",
+        engine: "",
+        query: "",
       });
     },
-    chosenWorkflow() {
-      const found = this.workflowMatches();
-      return found.find((item) => item.id === this.library.selected) || found[0];
+    workflowMatches() {
+      const { rows, engine, query, scope, category, paper, caseId, role } = this.library;
+      const normalize = (s) => s.normalize("NFKC").toLowerCase().replaceAll("ω", "w");
+      const words = normalize(query).trim().split(/\s+/).filter(Boolean);
+      const examples = scope === "Paper examples";
+      const matches = rows.filter((item) => {
+        if (examples) {
+          if (!item.doi) return false;
+          if (paper && (item.paper || "tutorials") !== paper) return false;
+          if (caseId && item.case !== caseId && !item.also_in?.includes(caseId)) return false;
+        }
+        if (role && !item.roles?.includes(role)) return false;
+        if (category && item.category !== category) return false;
+        if (engine && !item.engines.includes(engine)) return false;
+        if (scope === "CPU only" && item.gpu) return false;
+        if (!words.length) return true;
+        const { xyz: _xyz, suggested_folder: _folder, ...metadata } = item;
+        const text = normalize([...Object.values(metadata), ...this.libraryTasks(item)].join(" "));
+        return words.every((word) => text.includes(word));
+      });
+      // Keep the original DOI tutorials available after the independent reconstructions.
+      if (examples && !paper) matches.sort((a, b) => Number(!a.paper) - Number(!b.paper));
+      return matches;
+    },
+    chosenWorkflow(matches = this.workflowMatches()) {
+      return matches.find((item) => item.id === this.library.selected) || matches[0];
+    },
+    selectWorkflow(id) {
+      if (this.library.selected !== id)
+        Object.assign(this.library, { selected: id, destination: "", message: "" });
+    },
+    refreshLibrary() {
+      // One reactive pass per change, shared by the list and the entire preview.
+      const matches = this.workflowMatches();
+      const preview = this.chosenWorkflow(matches) || null;
+      if (this.library.selected !== (preview?.id || "")) {
+        this.selectWorkflow(preview?.id || "");
+        this.$refs?.workflowList?.scrollTo?.(0, 0);
+      }
+      Object.assign(this.library, { matches, preview });
+    },
+    workflowSoftware(row) {
+      return row?.engines?.map((engine) => this.softwareTitle(engine)).join(", ") || "";
     },
     async pickWorkflowParent() {
       const row = this.chosenWorkflow();
@@ -5804,6 +6426,7 @@ function builder() {
         mode: "folder",
         title: "Choose a parent folder for the new study",
         onPick: (path) => {
+          if (this.chosenWorkflow()?.id !== row.id) return;
           this.library.destination = joinPath(path, row.suggested_folder?.slice(2) || row.id);
           this.library.message = "";
         },
@@ -5855,8 +6478,7 @@ function builder() {
         this.library.copying = false;
       }
     },
-    // Non-interactive projection of the first seed. Bonds are illustrative distance
-    // hints only. The builder's 3D viewer remains the place to inspect individual frames.
+    // The workflow library provides Cartesian coordinates without connectivity.
     drawSeed(xyz) {
       if (!xyz) return;
       const canvas = this.$refs.seed;
@@ -5872,7 +6494,6 @@ function builder() {
         P: "#ed923d",
         Fe: "#ad634d",
       };
-      const radii = { H: 0.31, C: 0.76, N: 0.71, O: 0.66, Cl: 1.02, P: 1.07, Fe: 1.32, Pd: 1.39 };
       const atoms = xyz
         .split("\n")
         .slice(2)
@@ -5884,7 +6505,6 @@ function builder() {
             x: 0.8 * x + 0.6 * z,
             y: 0.6 * y + 0.8 * (0.6 * x - 0.8 * z),
             z: 0.8 * y - 0.6 * (0.6 * x - 0.8 * z),
-            radius: radii[el] || 0.8,
           };
         })
         .sort((a, b) => a.z - b.z);
@@ -5894,23 +6514,29 @@ function builder() {
         const max = Math.max(...values);
         return [(min + max) / 2, max - min + 1.1];
       };
+      // Fit collinear structures to the long axis of the preview without moving atoms.
+      if (atoms.length > 1) {
+        const dx = atoms[1].x - atoms[0].x;
+        const dy = atoms[1].y - atoms[0].y;
+        const length = Math.hypot(dx, dy);
+        if (
+          length > 0 &&
+          atoms.every((a) => Math.abs(dx * (a.y - atoms[0].y) - dy * (a.x - atoms[0].x)) < 1e-6)
+        ) {
+          for (const a of atoms) {
+            a.x = (a.x * dx + a.y * dy) / length;
+            a.y = 0;
+          }
+        }
+      }
       const [cx, w] = bounds("x");
       const [cy, h] = bounds("y");
       const scale = Math.min((width - 90) / w, (height - 24) / h);
       const px = (a) => width / 2 + (a.x - cx) * scale;
       const py = (a) => height / 2 - (a.y - cy) * scale;
-      ctx.lineCap = "round";
-      for (const [i, a] of atoms.entries()) {
-        for (const b of atoms.slice(i + 1)) {
-          if (Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) > (a.radius + b.radius) * 1.18) continue;
-          ctx.beginPath();
-          ctx.moveTo(px(a), py(a));
-          ctx.lineTo(px(b), py(b));
-          ctx.strokeStyle = "#8399ac";
-          ctx.lineWidth = scale * 0.15;
-          ctx.stroke();
-        }
-        const r = scale * (a.el === "H" ? 0.205 : 0.32);
+      for (const a of atoms) {
+        // At dissociation limits even a hydrogen can be hundreds of Å from its partners.
+        const r = Math.max(atoms.length <= 8 ? 8 : 2, scale * (a.el === "H" ? 0.205 : 0.32));
         const x = px(a),
           y = py(a);
         const surface = ctx.createRadialGradient(x - r * 0.32, y - r * 0.4, 0, x, y, r);
@@ -6010,7 +6636,19 @@ function builder() {
           this.compute.message = this.flash;
           return false;
         }
+        const previous = this.setupTargets();
         Object.assign(this.compute, reply, { checked: "", result: "" });
+        const machines = this.setupTargets();
+        for (const { name, host, kind } of previous) {
+          if (machines.some((t) => t.name === name && t.host === host && t.kind === kind)) continue;
+          const setup = this.engineSetup;
+          setup.targets = setup.targets.filter((n) => n !== name);
+          delete setup.sources["host-" + name];
+          if (setup.programTarget === name) {
+            setup.programTarget = "here";
+            this.resetProgramSetup();
+          }
+        }
         if (this.compute.selected && !reply.targets.some((t) => t.name === this.compute.selected)) {
           this.compute.selected = "";
           this.compute.message =
@@ -6173,6 +6811,7 @@ function builder() {
         this.serverHost = data.host || "";
         if (data.initial) {
           this.savedPath = data.initial.path;
+          this.savedSource = data.initial.yaml_text;
           // Through adopt(), like every other route from YAML text to a populated form.
           adopted = await this.adopt(data.initial.yaml_text);
         }
@@ -6950,15 +7589,49 @@ function builder() {
       return `${kind} ${id}${batch} · ${tasks}`;
     },
     async refreshStatus() {
-      if (!this.savedPath) return;
-      const status = await this.api("POST", "/api/status", { config_path: this.savedPath });
-      if (status) this.runStatus = status;
-      this.runFailures = await this.api("POST", "/api/failures", { config_path: this.savedPath });
+      const path = this.savedPath;
+      const generation = ++this._statusGen;
+      const current = () => generation === this._statusGen && path === this.savedPath;
       clearTimeout(this._statusTimer);
-      if (status?.running) {
-        // Poll while a driver holds the tree; stop the moment it lets go.
-        this._statusTimer = setTimeout(() => this.refreshStatus(), 5000);
+      this._statusTimer = null;
+      if (!path) return;
+      // A manual refresh or a launch can overtake a poll. Keep stale failures
+      // out of the flash as well as stale data out of the Run panel.
+      let issue;
+      const options = {
+        quiet: true,
+        onFailure: (err) => {
+          issue = err.error;
+        },
+      };
+      const body = { config_path: path };
+      const status = await this.api("POST", "/api/status", body, options);
+      if (!current()) return;
+      const active = this.runStatus?.driver && this.runStatus.running;
+      const valid = typeof status?.running === "boolean";
+      if (valid) this.runStatus = status;
+      // During startup the driver may not hold a lock yet. A failed status
+      // request is not evidence that a previously live process has finished.
+      if (this.runStatus?.running) {
+        this._statusTimer = setTimeout(() => current() && this.refreshStatus(), 5000);
       }
+      if (!valid) {
+        this.statusIssue =
+          issue ||
+          (this.runStatus?.running
+            ? "Run status unavailable. Retrying…"
+            : "Run status unavailable. Refresh to check again.");
+        return;
+      }
+      this.statusIssue = "";
+      if (status.driver && status.running) this.runResults = null;
+      if (active && status.driver?.phase === "finished" && this.resultsStep) {
+        this.loadResults(this.resultsStep);
+      }
+      const failures = await this.api("POST", "/api/failures", body, options);
+      if (!current()) return;
+      this.runFailures = failures;
+      if (!failures) this.statusIssue = issue || "Could not refresh the failure list.";
     },
     // The published playground has no server behind it, so everything that reads or writes
     // the disk stops here. One wording in one place, so every caller refuses the same fact
@@ -6999,6 +7672,9 @@ function builder() {
       if (!this.supports("run") || this.roleRunBlocked()) return;
       // Only the four that accept one, and only when a step is actually chosen.
       const target = this.takesTarget(action) && this.runTarget ? this.runTarget : null;
+      for (const panel of window.chemrefinePanels || []) {
+        if (await panel.review?.(this, action, target)) return;
+      }
       const where = target ? ` step ${target} of ` : " on ";
       const rebuild = action === "rebuild-cache" || action === "rebuild-nms";
       const profile = rebuild ? null : this.compute.selected || null;
@@ -7050,17 +7726,27 @@ function builder() {
       this.loadResults(this.resultsStep, this.runResults.offset + direction * RESULTS_PAGE);
     },
     async loadResults(step, offset = 0) {
+      const generation = ++this._resultGen;
       this.resultsStep = step;
-      if (!step) {
-        this.runResults = null;
-        return;
-      }
-      this.runResults = await this.api("POST", "/api/results", {
-        config_path: this.savedPath,
+      this.runResults = null;
+      const driver = this.runStatus?.driver;
+      if (!step || (driver && this.runStatus.running)) return;
+      const path = this.savedPath;
+      const page = await this.api("POST", "/api/results", {
+        config_path: path,
         step: Number(step),
         limit: RESULTS_PAGE,
         offset,
       });
+      // A prior step's energies must never accompany the current step's report.
+      if (
+        generation === this._resultGen &&
+        step === this.resultsStep &&
+        path === this.savedPath &&
+        driver?.pid === this.runStatus?.driver?.pid
+      ) {
+        this.runResults = page;
+      }
     },
 
     // A method, not a getter: the asset guards resolve a bare name in an expression only
@@ -7071,6 +7757,8 @@ function builder() {
 
     // ---------------- panels ----------------
     showTab(side, id) {
+      if (side === "left" && this.tabs.left !== id)
+        for (const panel of window.chemrefinePanels || []) panel.leave?.(this);
       this.tabs[side] = id;
       // Opening the agent re-probes availability. Note what this must NOT do: touch the check
       // verdict. As a tab it fires on every switch, so anything destructive in here becomes a
@@ -7269,7 +7957,7 @@ function builder() {
       if (!this._gl) return;
       this.discardLabels();
       this._gl.removeAllModels();
-      this._model = this._gl.addModel(text, "xyz");
+      this._model = this._gl.addModel(text, "xyz", { assignBonds: false });
       this._gl.setStyle({}, MODEL_STYLE);
       // The cell and any labels together — drawLabels() re-adds the cell, because clearing
       // labels clears its a/b/c corner labels with them.
@@ -7709,6 +8397,7 @@ function builder() {
       if (!data) return false; // flash explains; the form keeps what it had
       if (!(await this.adopt(data.yaml_text))) return false;
       this.savedPath = data.path;
+      this.savedSource = data.yaml_text;
       this.pendingReload = null;
       if (this.rawEdit) {
         this.rawEdit = false;
@@ -7732,13 +8421,19 @@ function builder() {
     // count and results rows on screen under the new file's name — they only refresh when
     // the Run panel is toggled — and point the viewer at a step number the new config may
     // not have.
+    clearRunView() {
+      this._statusGen++;
+      this._resultGen++;
+      clearTimeout(this._statusTimer);
+      this._statusTimer = null;
+      this.statusIssue = "";
+      this.runStatus = this.runFailures = this.runResults = null;
+      this.resultsStep = "";
+    },
     forgetPreviousWorkflow() {
       this.clearFit();
       this.clearExecutions();
-      this.runStatus = null;
-      this.runFailures = null;
-      this.runResults = null;
-      this.resultsStep = "";
+      this.clearRunView();
       this.report = null; // validation of a file that is no longer the one in the form
       this.tmpl = { open: false, step: null, path: "", text: "" };
       this.viewer = {
@@ -8022,13 +8717,20 @@ function builder() {
       }
     },
     async saveTo() {
+      if (
+        !this.methodOptionsReady() ||
+        (!this.rawEdit && this._timer !== null && !(await this.emitYaml()))
+      )
+        return;
       const path = joinPath(this.browse.path, this.browse.filename || "input.yaml");
       const yamlText = this.yamlText;
       const data = await this.api("POST", "/api/save", { path, yaml_text: yamlText });
       if (data) {
         this.clearFit();
         this.clearExecutions();
+        if (this.savedPath !== data.path || this.savedSource !== yamlText) this.clearRunView();
         this.savedPath = data.path;
+        this.savedSource = yamlText;
         // Exactly the string that was written, so dirty() is a comparison and not a guess.
         this.savedText = yamlText;
         this.browse.open = false;
@@ -8089,6 +8791,9 @@ function builder() {
         settings: JSON.stringify(example.settings, null, 2),
       });
     },
+    roleAcceptsXYZ(code) {
+      return ["T50", "T51"].includes(code);
+    },
     async importRoleRecords(event) {
       const a = this.observation;
       const file = event.target.files?.[0];
@@ -8099,7 +8804,7 @@ function builder() {
         const text = await file.text();
         let data;
         if (file.name.toLowerCase().endsWith(".xyz")) {
-          if (!["T50", "T51"].includes(a.role)) throw new Error();
+          if (!this.roleAcceptsXYZ(a.role)) throw new Error();
           const lines = text.trim().split(/\r?\n/);
           const count = Number(lines[0]);
           if (!Number.isInteger(count) || count < 1 || count > 96 || lines.length !== count + 2)

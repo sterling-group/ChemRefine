@@ -31,7 +31,13 @@ Host lab-box
 
 ## Prepare both machines
 
-Install the same ChemRefine release on both hosts. In **Execution targets**
+For multiple engine packages or computers, use
+[Tools → Engines](desktop-tools.md#manage-engines). You can check dependencies
+and choose a combined environment or separate environments per computer.
+[External programs](desktop-tools.md#orca-and-q-chem) use existing installations.
+
+For a single worker, install the same ChemRefine release on both hosts.
+In **Execution targets**
 expand **Set up worker**. Select the optional engine dependencies for this
 installation, or choose **Core only** if the site already supplies the
 programs. Confirm **Install private worker** only on a host where you are

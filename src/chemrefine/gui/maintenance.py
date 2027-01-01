@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import contextlib
 import secrets
 import threading
 import time
+from collections.abc import Callable, Iterator
 from typing import Any, Literal
 
 from pydantic import Field, ValidationError
 
 from chemrefine import desktop_updates as updates
-from chemrefine import environments, qualification
+from chemrefine import engine_programs, environments, qualification
 from chemrefine import remote_wire as wire
 from chemrefine.errors import ChemRefineError, ConfigError
-from chemrefine.gui import jobs
+from chemrefine.gui import engine_setup, jobs, program_setup
 
 Row = dict[str, Any]
 
@@ -63,6 +65,21 @@ class Session:
         self._offers: list[updates.Offer] = []
         self._report: Row | None = None
         self._reports: list[Row] = []
+        self._review: engine_setup.Review | None = None
+        self._batch: Row | None = None
+        self._programs: Row | None = None
+        self._checked: program_setup.CheckedPrograms | None = None
+
+    def connections(self, body: Row) -> Row:
+        """Serialize program links with the lookup that supplied their verified paths."""
+        with self._lock:
+            if self._view["busy"] and body.get("action") != "list":
+                raise ConfigError("Wait for the current Tools action to finish.")
+            result = program_setup.connections(body, self._checked)
+            if body.get("action") == "forget":
+                self._checked = None
+                self._programs = None
+            return result
 
     def automatic(self) -> bool:
         """Only check on startup after opt-in. A failed or absent setup never stops startup."""
@@ -81,6 +98,13 @@ class Session:
     def _snapshot(self) -> Row:
         """Return display fields only. A busy operation never tries to read a half-built engine."""
         view = self._view.copy()
+        if self._review and time.monotonic() >= self._review.expires:
+            self._review = None
+        view.update(
+            engine_batch=self._batch,
+            engine_review=self._review.token if self._review and not view["busy"] else "",
+            program_report=self._programs,
+        )
         if not view["busy"]:
             try:
                 app = updates.identity()
@@ -108,13 +132,24 @@ class Session:
                 preferences=updates.settings(app).model_dump(exclude={"offers", "revision"}),
                 releases=[updates.describe(app, v) for v in items.values()],
                 inventory=environments.inventory(),
+                program_fields=engine_programs.override_fields(),
+                program_guides=program_setup.guides(),
                 suites=qualification.suites(),
                 report=self._report,
                 reports=self._reports.copy(),
             )
         return view
 
-    def request(self, body: Row) -> Row:
+    @contextlib.contextmanager
+    def worker_change(self) -> Iterator[None]:
+        """Serialize Compute worker changes against Tools checks and installation."""
+        with self._lock:
+            if self._view["busy"] and self._view["action"] in ("check-engines", "install-engines"):
+                raise ConfigError("Wait for the engine setup in Tools to finish.")
+            self._review = None
+            yield
+
+    def request(self, body: Row, *, worker_active: Callable[[], bool] | None = None) -> Row:
         """Never replay an install or transfer on a status request."""
         with self._lock:
             if body == {"action": "status"}:
@@ -137,7 +172,21 @@ class Session:
                         self._offers = []
                         self._view.update(message="Update preferences saved.", error="")
                         return self._snapshot()
-                    if kind in ("download", "open"):
+                    if kind in ("check-engines", "install-engines"):
+                        if worker_active and worker_active():
+                            raise ConfigError("Wait for worker setup in Compute to finish.")
+                        request = engine_setup.Batch.model_validate(body)
+                        plan = engine_setup.Plan.prepare(request, self._review)
+                        self._review = None
+                        self._batch = None
+                        body = {"action": kind, "plan": plan}
+                    elif kind == "inspect-programs":
+                        query = engine_setup.ProgramCheck.model_validate(body)
+                        query.target.resolve()
+                        self._programs = None
+                        self._checked = None
+                        body = {"action": kind, "query": query}
+                    elif kind in ("download", "open"):
                         _Asset.model_validate(body)
                     elif kind == "check-local":
                         body = _LocalChecks.model_validate(body).model_dump()
@@ -145,6 +194,8 @@ class Session:
                         _Engine.model_validate(body)
                 except (ValueError, ValidationError):
                     raise ConfigError("Review and confirm this exact desktop action.") from None
+            if body["action"] in ("install", "restore", "check-local"):
+                self._review = None
             self._view = {
                 "operation": secrets.token_hex(12),
                 "busy": True,
@@ -206,10 +257,56 @@ class Session:
                 return f"{case['title']} needs review. Stopped before the next suite."
         return "All local CPU checks passed."
 
+    def _engines(self, plan: engine_setup.Plan, *, check: bool) -> str:
+        """Publish immutable progress snapshots and authorize only complete preflights."""
+
+        def publish(rows: list[Row]) -> None:
+            """Copy row dictionaries before further updates on the worker thread."""
+            with self._lock:
+                self._batch = {
+                    "selection": plan.selection.model_dump(),
+                    "checking": check,
+                    "rows": [r.copy() for r in rows],
+                }
+
+        ok = plan.execute(check=check, progress=self._progress, publish=publish)
+        if check:
+            if not ok:
+                raise ConfigError(
+                    "Check the packages and destinations below. No engines were installed."
+                )
+            with self._lock:
+                self._review = engine_setup.Review.issue(plan)
+            return "Dependencies resolved. Review the environments before installing."
+        if not ok:
+            raise ConfigError(
+                "Setup stopped. Verified environments were kept. Check the results before retrying."
+            )
+        return "Selected engines installed and verified. No calculations were started."
+
     def _perform(self, body: Row) -> str:
         """Only the signed installer handoff may ask the OS to open an executable."""
         app = updates.identity()
         action = body["action"]
+        if action in ("check-engines", "install-engines"):
+            return self._engines(body["plan"], check=action == "check-engines")
+        if action == "inspect-programs":
+            query: engine_setup.ProgramCheck = body["query"]
+            target = query.target.resolve()
+            self._progress("Checking external programs on " + (target.host or "this computer"))
+            found = engine_programs.inspect_programs(
+                target.name, target.host or "", query.overrides
+            )
+            if target != query.target.resolve():
+                raise ConfigError("Profile changed during program discovery. Check again.")
+            with self._lock:
+                self._checked = program_setup.CheckedPrograms(target, found, time.monotonic())
+                self._programs = {
+                    "target": query.target.model_dump(),
+                    "overrides": query.overrides,
+                    "rows": found,
+                }
+            return "Program lookup finished. No scientific programs were run."
         if action == "check-local":
             return self._local_checks(body)
         if action == "validate":

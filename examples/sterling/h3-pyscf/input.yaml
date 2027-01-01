@@ -1,0 +1,25 @@
+# H3 | Doublet CASSCF and both fixed-orbital cations
+# Fernando & Sterling (arXiv preprint 2026) | https://doi.org/10.48550/arXiv.2609.28711
+# Collinear H2 + H atom transfer. PySCF ROHF reference and CASSCF(3,3). Singlet and triplet H3+ CASCI(2,3) share each neutral orbital set. Read pino.json. Seed: Five collinear H3 geometries. Data: 10.48550/arXiv.2609.28711.
+# ChemRefine workflow definitions, AGPL-3.0-or-later.
+input: ./seed.xyz
+template_dir: ./templates
+output_dir: ./outputs
+charge: 0
+multiplicity: 2
+dispatch: local
+max_cores: 4
+steps:
+- step: 1
+  name: pino
+  engine: pyscf
+  sample:
+    method: min
+    count: 0
+  on_failure: stop
+  operation: sp
+  options:
+    method: hf
+    basis: aug-cc-pVTZ
+    cores: 2
+    device: cpu

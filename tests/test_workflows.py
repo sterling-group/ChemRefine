@@ -18,7 +18,7 @@ _HEADERS = {"X-ChemRefine-Token": "library-test"}
 
 def test_all_source_bundles_roundtrip_with_only_the_declared_files(tmp_path):
     rows = workflows.search()
-    assert len(rows) == len({row["id"] for row in rows}) == 12
+    assert len(rows) == len({row["id"] for row in rows}) == 162
     for row in rows:
         destination = tmp_path / row["id"]
         config = workflows.copy_workflow(row["id"], destination, version=row["version"])
@@ -56,7 +56,7 @@ def test_authenticated_gui_can_preview_and_copy_without_overwriting(tmp_path):
     assert client.post(url + "/copy", json=body).status_code == 401
     rows = client.get(url, headers=_HEADERS).get_json()["workflows"]
     previews = {row["id"]: row["xyz"] for row in rows}
-    assert len(previews) == 12
+    assert len(previews) == 162
     assert previews["redox-amines"] == ""
     frames = (_EXAMPLES / "tutorials/fairchem_finetune/waters.xyz").read_text().splitlines()
     assert previews["fairchem-training"].splitlines() == frames[:5]

@@ -101,7 +101,40 @@ class QchemEngine(JobEngine):
     set (see :class:`~chemrefine.engines.api.OperationsDeclaring`), derived rather than
     restated so the dropdown, the schema document and the t=0 check cannot disagree with
     what :func:`~chemrefine.engines.qchem.output.parse_output` accepts."""
+    desktop_setup: ClassVar[dict[str, dict[str, str]]] = {
+        "qchem": {
+            "title": "Q-Chem",
+            "provider": "Q-Chem, Inc.",
+            "access": (
+                "Have your order number and registration email ready. "
+                "ChemRefine can download the official installer for you."
+            ),
+            "primary": "View requirements",
+            "url": "https://www.q-chem.com/install/",
+            "alternative": "Request a trial",
+            "alternative_url": "https://www.q-chem.com/try/",
+            "guide": "https://www.q-chem.com/install/",
+            "installer": "qcinstall.sh",
+            "destination_mode": "prompt",
+            "terms": "https://www.q-chem.com/purchase/license/",
+            "folder_prompt": (
+                r"(?m)^ *Please specify the path of the new Q-Chem (?:installation )?directory,"
+                r" *\n *(?:or type 'x' to exit|type 'x' to exit program, <Enter> to use "
+                r"\(/usr/local/qchem\)) *\n\s*>\s*\Z"
+            ),
+            "sha256": "87c13f3950ca7d76e8c97af34f8ecfe7fefef3324c063ca193531faa06abc87d",
+            "license_name": "qchem.license.dat",
+            "download": "https://downloads.q-chem.com/qcinstall.sh",
+            "pattern": r"qcinstall\.sh",
+            "hint": "Choose the installation folder containing bin/qchem and qcaux.",
+        }
+    }
     desktop_programs: ClassVar[dict[str, tuple[str, ...]]] = {"qchem": ()}
+    desktop_folders: ClassVar[dict[str, tuple[str, ...]]] = {
+        "qchem": ("qchem", "Q-Chem", "QChem", "qchem6", "qchem7", "qchem630", "qchem700"),
+    }
+    desktop_directories: ClassVar[dict[str, tuple[str, str]]] = {"qchem": ("qc", "qcaux")}
+    """The desktop checks the executable, its installation root and the auxiliary directory."""
     executable_keys: ClassVar[tuple[str, ...]] = ("qchem", "qc", "qcaux")
     """Satisfies :class:`~chemrefine.engines.api.ExecutablesDeclaring`: the launcher, then
     the two install roots the run block exports as ``QC`` and ``QCAUX``."""

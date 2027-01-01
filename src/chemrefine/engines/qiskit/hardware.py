@@ -7,16 +7,16 @@ The offline path reads a packaged snapshot without opening an IBM account.
 from __future__ import annotations
 
 import json
-import math
 import re
 import subprocess
-from collections.abc import Mapping
 from importlib.metadata import version
 from typing import Any
 
-from chemrefine.compute_ibm import runtime_service
 from chemrefine.engines import _provision
+from chemrefine.engines.qiskit.access import bind_instance
+from chemrefine.engines.qiskit.ibm import private_sdk
 from chemrefine.engines.qiskit.registry import SAMPLERS
+from chemrefine.engines.qiskit.usage import usage_snapshot
 from chemrefine.errors import ConfigError
 
 _DISCOVERY_TIMEOUT_SECONDS = 60
@@ -42,6 +42,7 @@ def list_devices(
     account_name: str | None = None,
     instance: str | None = None,
     fake_backend: str | None = None,
+    include_binding: bool = False,
 ) -> dict[str, Any]:
     """Query the managed Runtime environment, falling back to the current interpreter.
 
@@ -55,7 +56,13 @@ def list_devices(
         raise ConfigError("the IBM Runtime sampler has no declared backend profile")
     _provision.require_backend(requirement)
     interpreter = _provision.resolve_launcher(requirement)
-    selectors = {"account_name": account_name, "instance": instance, "fake_backend": fake_backend}
+    selectors: dict[str, Any] = {
+        "account_name": account_name,
+        "instance": instance,
+        "fake_backend": fake_backend,
+    }
+    if include_binding:
+        selectors["include_binding"] = True
     program = (
         "import json, sys\n"
         "from chemrefine.engines.qiskit.hardware import discover_hardware\n"
@@ -99,47 +106,6 @@ def list_devices(
     return result
 
 
-def _seconds(value: object) -> int | float | None:
-    """Accept only nonnegative, finite usage figures with unambiguous units."""
-    if type(value) is int and value >= 0:
-        return value
-    if type(value) is float and math.isfinite(value) and value >= 0:
-        return value
-    return None
-
-
-def _usage(service: Any) -> dict[str, Any]:
-    """Read the active instance's seconds, never treating missing usage as zero."""
-    data: Mapping[str, Any] = {}
-    if service is not None:
-        try:
-            reported = service.usage()
-        except Exception:
-            # A restricted usage endpoint need not prevent listing accessible QPUs.
-            reported = None
-        if isinstance(reported, Mapping):
-            data = reported
-    allocation = _seconds(data.get("usage_allocation_seconds"))
-    limit = _seconds(data.get("usage_limit_seconds"))
-    consumed = _seconds(data.get("usage_consumed_seconds"))
-    # Runtime 0.50 may fill remaining_seconds by assuming zero consumption
-    # when the usage endpoint omitted that field. Do not report guessed capacity.
-    remaining = _seconds(data.get("usage_remaining_seconds")) if consumed is not None else None
-    reached = data.get("usage_limit_reached")
-    # Runtime 0.50 uses an instance limit in preference to the plan allocation.
-    available = limit if limit is not None else allocation
-    if remaining is None and available is not None and consumed is not None:
-        remaining = max(0, available - consumed)
-    return {
-        "scope": "offline" if service is None else "active_instance",
-        "allocation_seconds": allocation,
-        "limit_seconds": limit,
-        "consumed_seconds": consumed,
-        "remaining_seconds": remaining,
-        "limit_reached": reached if isinstance(reached, bool) else None,
-    }
-
-
 def _backend_info(backend: Any) -> dict[str, Any] | None:
     """Query status once and expose only the public device fields."""
     status = backend.status()
@@ -172,13 +138,14 @@ def discover_hardware(
     account_name: str | None = None,
     instance: str | None = None,
     fake_backend: str | None = None,
+    include_binding: bool = False,
 ) -> dict[str, Any]:
     """List operational QPUs and usage without creating a job, session or batch.
 
     Supply a saved account name and optionally an IBM instance, or a public fake
-    backend class name for offline discovery. Runtime may enumerate several
-    instances when none is specified. Usage applies only to the active instance
-    after enumeration. Unknown usage and queue values are returned as JSON null.
+    backend class name for offline discovery. Multiple instances require an unambiguous
+    choice. A managed profile is already bound to one CRN. Unknown usage and queue values
+    are returned as JSON null.
     """
     _check_selectors(account_name, instance, fake_backend)
 
@@ -190,7 +157,7 @@ def discover_hardware(
     except ImportError:
         raise ConfigError("install the qiskit-runtime backend for IBM hardware discovery") from None
 
-    service = None
+    bound = None
     if fake_backend is not None:
         factory = getattr(fake_provider, fake_backend, None)
         if not isinstance(factory, type) or not issubclass(factory, BackendV2):
@@ -200,29 +167,27 @@ def discover_hardware(
         except Exception:
             raise ConfigError("cannot load the selected local Runtime fake backend") from None
     else:
-        try:
-            service = runtime_service(QiskitRuntimeService, name=account_name, instance=instance)
-            candidates = service.backends(simulator=False)
-        except Exception:
-            # SDK exceptions can include credential, instance and connection details.
-            raise ConfigError(
-                "cannot list IBM hardware. Check the saved account, credentials, "
-                "instance access and network connection"
-            ) from None
+        bound = bind_instance(QiskitRuntimeService, account_name, instance)
+        candidates = bound.targets()
 
     backends = []
     unavailable = 0
     for backend in candidates:
         try:
-            info = _backend_info(backend)
+            with private_sdk():
+                info = _backend_info(backend)
         except Exception:
             unavailable += 1
             continue
         if info is not None:
             backends.append(info)
+    usage = bound.usage() if bound else {**usage_snapshot(None), "plan": None}
+    if include_binding and bound is not None:
+        # The identity and RU snapshot must come from the same pinned SDK client.
+        usage["instance_fingerprint"] = bound.fingerprint
     return {
         "mode": "fake" if fake_backend is not None else "hardware",
         "backends": sorted(backends, key=lambda item: item["name"]),
         "unavailable_status_count": unavailable,
-        "usage": _usage(service),
+        "usage": usage,
     }

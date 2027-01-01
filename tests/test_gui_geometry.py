@@ -7,6 +7,7 @@ import copy
 import json
 import math
 from pathlib import Path
+from typing import Any
 
 import pytest
 from catalog_samples import manifest
@@ -20,7 +21,7 @@ from chemrefine.gui.app import create_app
 
 SITE = "http://127.0.0.1:30172"
 HEAD = {"Origin": SITE, "X-ChemRefine-Token": "local"}
-H2O = {
+H2O: dict[str, Any] = {
     "symbols": ["O", "H", "H"],
     "positions": [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
     "charge": 0,
@@ -76,7 +77,7 @@ def test_desktop_gate(client):
 def test_motion_has_reviewed_order_and_does_not_create_files(client, tmp_path):
     changed = copy.deepcopy(H2O)
     changed["positions"][1] = [1.6, 0, 0]
-    raw = {"frames": [H2O, changed, H2O]}
+    raw: dict[str, Any] = {"frames": [H2O, changed, H2O]}
     post(client, "track", raw, 400)
     raw["reviewed_order"] = True
     r = post(client, "track", raw)
@@ -135,14 +136,15 @@ def test_constraint_copy_confirm_and_publication_outputs(client, tmp_path):
     assert r["frame"]["positions"] == [[0, 0, 0], [1.2, 0, 0], [0, 1, 0]]
     assert H2O["positions"][1] == [1, 0, 0]
     target = dict(new, approval=r["approval"], confirm=True, folder=str(tmp_path))
-    for change in [
+    changes: list[dict[str, Any]] = [
         {"confirm": 1},
         {"confirm": False},
         {"title": "Other"},
         {"rules": []},
         {"folder": "relative"},
         {"yaw": 0},
-    ]:
+    ]
+    for change in changes:
         post(client, "save", {**target, **change}, 400)
     assert not list(tmp_path.glob("ChemRefine-geometry-*"))
     saved = Path(post(client, "save", target)["path"])
@@ -269,7 +271,10 @@ def test_contact_table_in_unconstrained_export(client, tmp_path):
     text = (destination / "contacts.csv").read_text()
     assert "2,1,2,lost" in text and "3,1,2,gained" in text
     # Distant hydrogens and a heavy element exercise both label-space limits.
-    frame = {"symbols": ["H"] * 101 + ["Cs"], "positions": [[i * 0.42, 0, 0] for i in range(102)]}
+    frame: dict[str, Any] = {
+        "symbols": ["H"] * 101 + ["Cs"],
+        "positions": [[i * 0.42, 0, 0] for i in range(102)],
+    }
     post(client, "draft", dict(DRAFT, source={"frames": [frame]}))
     frame["positions"][-1] = [130, 0, 0]
     post(client, "draft", dict(DRAFT, source={"frames": [frame]}))

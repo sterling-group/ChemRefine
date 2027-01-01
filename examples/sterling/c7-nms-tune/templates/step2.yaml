@@ -1,0 +1,17 @@
+name: $RUN_NAME
+work_dir: $RUN_DIR
+train_file: $TRAIN_SET
+valid_file: $VALID_SET
+test_file: $TEST_SET
+device: $DEVICE
+seed: $SEED
+batch_size: 10
+valid_batch_size: 1
+optimizer: adam
+max_num_epochs: 20
+lr: 0.01
+weight_decay: 5.0e-7
+energy_weight: 1.0
+forces_weight: 100.0
+foundation_model: $FOUNDATION_MODEL
+E0s: foundation

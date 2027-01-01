@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from chemrefine import __version__, compute, io, paths, portable_files
 from chemrefine import remote_wire as wire
@@ -27,8 +27,29 @@ class Runtime(wire.Record):
     protocol: Literal["chemrefine.worker/1"] = "chemrefine.worker/1"
     version: Package = __version__
     wheel: wire.Digest | None = None
-    extra: str = Field(default="core", pattern="^[a-z][a-z0-9-]{0,63}$")
+    extra: str = Field(default="core", max_length=2079)
     generation: str = Field(default="", pattern="^([0-9a-f]{24})?$")
+
+    @field_validator("extra")
+    @classmethod
+    def canonical_engines(cls, value: str) -> str:
+        """Retain readable membership without letting it supply a path or duplicate group."""
+        names = value.split(",")
+        if (
+            len(names) > 32
+            or names != sorted(set(names))
+            or (len(names) > 1 and "core" in names)
+            or not all(re.fullmatch("[a-z][a-z0-9-]{0,63}", name) for name in names)
+        ):
+            raise ValueError("Expected a canonical engine selection.")
+        return value
+
+    @property
+    def label(self) -> str:
+        """Keep registry selectors readable to desktops that support only single names."""
+        if "," in self.extra:
+            return "set-" + hashlib.sha256(self.extra.encode()).hexdigest()[:24]
+        return self.extra
 
     @property
     def key(self) -> str:
@@ -36,7 +57,7 @@ class Runtime(wire.Record):
         if not self.wheel:
             return self.version
         tail = "-" + self.generation if self.generation else ""
-        return f"{self.version}-{self.wheel}-{self.extra}{tail}"
+        return f"{self.version}-{self.wheel}-{self.label}{tail}"
 
     @property
     def python(self) -> str:
@@ -77,6 +98,11 @@ def _load(file: Path) -> Runtime:
     runtime = wire.load(file, Runtime)
     if runtime.version != __version__:
         raise ConfigError("This worker selection belongs to a different desktop version.")
+    if runtime.wheel and re.fullmatch(r"set-[0-9a-f]{24}", runtime.extra):
+        members = wire.load(file.parent / (runtime.key + ".engines"), Runtime)
+        if "," not in members.extra or members.key != runtime.key:
+            raise ConfigError("Check the engines in this worker selection.")
+        return members
     return runtime
 
 
@@ -87,6 +113,11 @@ def remember(target: compute.Target, runtime: Runtime) -> None:
         portable_files.mkdir_private(folder, parents=True, exist_ok=True)
         if folder.resolve() != folder or not portable_files.is_private(folder, directory=True):
             raise ConfigError("Use a private worker registry without links.")
+        if "," in runtime.extra:
+            # Older clients enumerate every .json file and expect a single short extra.
+            # The membership record and short selector must identify the same interpreter.
+            wire.save(folder / (runtime.key + ".engines"), runtime)
+            runtime = runtime.model_copy(update={"extra": runtime.label})
         wire.save(folder / (runtime.key + ".json"), runtime)
         wire.save(folder / "active.json", runtime)
 

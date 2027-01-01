@@ -9,14 +9,19 @@ from __future__ import annotations
 import hashlib
 import http.client
 import importlib
+import io as streams
 import json
 import math
 import os
 import ssl
+import zipfile
 from collections.abc import Callable
+from email.parser import BytesParser
 from pathlib import Path
 from typing import BinaryIO, Literal
 
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from chemrefine import io, paths, portable_files
@@ -163,6 +168,53 @@ def prepare_local(extra: str, folder: Path, emit: Progress) -> list[str]:
         resolved.append(str(destination))
         emit(where, pos, len(files))
     return resolved
+
+
+def supported_minors(body: bytes, extras: tuple[str, ...]) -> tuple[int, ...]:
+    """Reject empty marker-gated extras that pip would otherwise silently skip.
+
+    Read the specific, verified desktop or worker wheel. Compare each extra's
+    full dependency names across supported Python versions, as the engine
+    provisioner does, independently of the other extras selected.
+    """
+    candidates = (11, 12, 13, 14)
+    try:
+        with zipfile.ZipFile(streams.BytesIO(body)) as wheel:
+            (path,) = [
+                n
+                for n in wheel.namelist()
+                if n.count("/") == 1 and n.endswith(".dist-info/METADATA")
+            ]
+            metadata = BytesParser().parsebytes(wheel.read(path))
+        offered = {canonicalize_name(x) for x in metadata.get_all("Provides-Extra", [])}
+        marked = [
+            Requirement(raw)
+            for raw in metadata.get_all("Requires-Dist", [])
+            if "extra" in raw.partition(";")[2]
+        ]
+        allowed = set(candidates)
+        for extra in extras:
+            if extra == "core":
+                continue
+            names = {}
+            for minor in candidates:
+                env = {
+                    "extra": extra,
+                    "python_version": f"3.{minor}",
+                    "python_full_version": f"3.{minor}.0",
+                }
+                names[minor] = {
+                    canonicalize_name(r.name) for r in marked if r.marker and r.marker.evaluate(env)
+                }
+            full = set().union(*names.values())
+            if extra not in offered or not full:
+                raise ConfigError(
+                    "The selected engine is missing from this build's package metadata."
+                )
+            allowed.intersection_update(n for n in candidates if names[n] == full)
+        return tuple(sorted(allowed))
+    except (ValueError, KeyError, OSError, zipfile.BadZipFile):
+        raise ConfigError("Invalid bundled package metadata. Repair the desktop.") from None
 
 
 def verify_backend(extra: str) -> None:

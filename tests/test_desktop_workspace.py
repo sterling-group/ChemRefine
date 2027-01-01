@@ -6,6 +6,7 @@ import json
 
 import pytest
 from test_cluster_builder import _run
+from test_gui_assets import INDEX
 
 from chemrefine import roles
 from chemrefine.gui.molecules import display_data
@@ -14,6 +15,7 @@ from chemrefine.quantities import HARTREE_TO_KCALMOL
 
 def test_start_routes_to_science_without_issuing_a_run():
     result = _run("""
+      b.schema.roles={roles:[{id:"T34",name:"Localize orbitals and extract integrals"}]};
       b.waterReference={id:"reference"};
       b.library.rows=[{id:"reference",system:"Water",engines:["fake"]}];
       b.showPage=async page=>{calls.push(page);b.page=page;};
@@ -26,14 +28,18 @@ def test_start_routes_to_science_without_issuing_a_run():
     """)
     assert result == {
         "calls": ["molecules", "molecules", "builder", "library"],
-        "query": "T34",
+        "query": "Localize orbitals and extract integrals",
         "goal": "screen",
         "selected": "reference",
         "prompts": [],
     }
 
 
-def test_two_water_bonds_use_real_3d_distances_and_edits_are_undoable():
+def test_molecule_inspection_uses_supplied_bonds_and_keeps_atom_rows_read_only():
+    table = INDEX.read_text().split('<table class="cr-atoms">')[1].split("</table>")[0]
+    assert "<input" not in table and "<select" not in table
+    assert "pickAtom(coordinate.idx)" in table
+    assert 'x-text="coordinate.symbol"' in table and 'x-text="coord"' in table
     out = _run(
         "b.chemistry="
         + json.dumps(display_data())
@@ -47,26 +53,59 @@ def test_two_water_bonds_use_real_3d_distances_and_edits_are_undoable():
       const c=new Proxy({createLinearGradient(){links++;return gradient;},
         createRadialGradient:()=>gradient},{get:(obj,prop)=>obj[prop]||(()=>{})});
       b.$refs={molImage:{getBoundingClientRect:()=>({width:500,height:300}),getContext:()=>c}};
-      b.drawMolecule("molImage",frame,true);
+      const counts=[];
+      for(const bonds of [undefined,[],[[0,1]],[[0,1],[0,2]]]) {
+        links=0;
+        b.drawMolecule("molImage",{...frame,bonds},true);
+        counts.push(links);
+      }
       const before=[b.frameFormula(),b.moleculeElectrons(),b.spinNotice()];
       [1,0,2].forEach(i=>b.pickAtom(i));
       const angle=b.measureSelection(),distance=b.measureAtoms(frame.positions.slice(0,2));
       const torsion=b.measureAtoms([[1,0,0],[0,0,0],[0,1,0],[0,1,1]]);
-      b.editAtom(0,0,{value:"0.25"});const after=frame.positions[0][0];
-      b.undoFrame();b.editAtom(0,-1,{value:"?"});const rejected=b.molecule.error;
-      b.appendAtom();const large=b.frameFormula();b.deleteAtom(3);
+      const frozen=["editAtom","appendAtom","deleteAtom"].every(name=>!(name in b));
       b.editState("charge",{value:"1"});const issue=b.spinNotice();
-      send({links,angle,distance,torsion,before,after,rejected,large,issue,
-        end:b.currentFrame().positions[0][0],count:b.currentFrame().symbols.length});
+      b.undoState();
+      send({counts,angle,distance,torsion,before,frozen,issue,charge:b.molecule.charge,
+        end:b.currentFrame().positions,count:b.currentFrame().symbols.length});
     """
     )
-    assert out["links"] == 2 and out["count"] == 3
-    assert out["before"][:2] == ["H2O", 10] and out["large"] == "H3O"
-    assert out["after"] == 0.25 and out["end"] == 0 and out["rejected"]
-    assert "Check" in out["issue"]
+    assert out["counts"] == [0, 0, 1, 2] and out["count"] == 3
+    assert out["before"][:2] == ["H2O", 10]
+    assert out["frozen"]
+    assert out["end"] == [[0, 0, 0.1173], [0, 0.7572, -0.4692], [0, -0.7572, -0.4692]]
+    assert "Check" in out["issue"] and out["charge"] == 0
     assert float(out["angle"].strip("°")) == pytest.approx(104.48, abs=0.08)
     assert float(out["distance"].split()[0]) == pytest.approx(0.958, abs=0.001)
     assert abs(float(out["torsion"].strip("°"))) == 90
+
+
+def test_library_xyz_preview_does_not_draw_links_for_close_atoms():
+    out = _run(r"""
+      const gradient={addColorStop(){}};
+      let links=0, atoms=0;
+      const ctx={clearRect(){},createRadialGradient(){return gradient;},
+        moveTo(){},lineTo(){links++},beginPath(){},stroke(){},arc(){atoms++},fill(){}};
+      b.$refs={seed:{width:500,height:300,getContext:()=>ctx}};
+      b.drawSeed("2\nclose\nO 0 0 0\nH 0.96 0 0");
+      send({links,atoms});
+    """)
+    assert out == {"links": 0, "atoms": 2}
+
+
+def test_bond_annotations_do_not_change_xyz_export():
+    out = _run("""
+      b.page="molecules";allow=true;
+      const frame={symbols:["H","H"],positions:[[0,0,0],[0,0,4]],
+        bonds:[[0,1]],unplaced_hydrogens:true};
+      b.acceptFrames([frame],"pair.mol");
+      b.privateRequest=async (route,body)=>{calls.push(body.frames);return {xyz:"file"};};
+      await b.writeMolecule("export");
+      send({calls,prompts,bonds:b.currentFrame().bonds});
+    """)
+    assert out["bonds"] == [[0, 1]]
+    assert "without coordinates" in out["prompts"][0]
+    assert out["calls"] == [[{"symbols": ["H", "H"], "positions": [[0, 0, 0], [0, 0, 4]]}]]
 
 
 def test_no_write_on_cancel_or_mixed_state_and_preserve_source_label():

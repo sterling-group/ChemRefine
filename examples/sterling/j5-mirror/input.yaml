@@ -1,0 +1,35 @@
+# J5 | 3r mirror control
+# Pal et al. (JACS 2026) | https://doi.org/10.1021/jacs.6c16304
+# Spirocycle 3r circular dichroism. S49 prints r2scan-2c. This runnable version assumes r2SCAN-3c. Apply a −0.40 eV shift and 0.20 eV Gaussian FWHM. Seed: 3r.xyz reflected through x=0. Data: 10.1021/jacs.6c16304.s001.
+# Coordinates and reference data adapted under CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/).
+input: ./seed.xyz
+template_dir: ./templates
+output_dir: ./outputs
+charge: 0
+multiplicity: 1
+dispatch: local
+max_cores: 4
+executables:
+  orca: /path/to/orca
+steps:
+- step: 1
+  name: goat
+  engine: orca
+  sample:
+    method: min
+    count: 1
+  on_failure: stop
+- step: 2
+  name: relax
+  engine: orca
+  sample:
+    method: min
+    count: 0
+  on_failure: stop
+- step: 3
+  name: cd
+  engine: orca
+  sample:
+    method: min
+    count: 0
+  on_failure: stop

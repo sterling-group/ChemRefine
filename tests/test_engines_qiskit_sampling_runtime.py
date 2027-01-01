@@ -11,6 +11,7 @@ from qiskit import QuantumCircuit
 from qiskit.primitives import StatevectorSampler
 from qiskit.providers.basic_provider import BasicSimulator
 from qiskit.quantum_info import SparsePauliOp
+from qiskit_billing_stub import offline_binding
 
 from chemrefine.engines.qiskit.context import SamplerResource
 from chemrefine.engines.qiskit.journal import RequestJournal, read_journal
@@ -81,13 +82,16 @@ def _install_adapter(monkeypatch, directory):
             retrieved.append(identifier)
             return jobs[identifier]
 
+        backend.name = "offline"
+        bound = offline_binding(monkeypatch, backend, job=retrieve)
         adapter = RuntimePrimitive(
-            SimpleNamespace(run=submit),
+            SimpleNamespace(run=submit, backend=lambda: backend, mode=None),
             options,
             RequestJournal(directory),
             kind="sampler",
             backend=backend,
-            service=SimpleNamespace(job=retrieve),
+            service=bound.service,
+            binding=bound,
         )
         built.append(adapter)
         return SamplerResource(adapter, close=lambda: closed.append(True))

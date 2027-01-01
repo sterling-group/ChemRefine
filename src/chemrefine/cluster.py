@@ -528,6 +528,10 @@ def launch(
     resource, target, review = _review(job, source, run_id)
     if not secrets.compare_digest(review["approval"], approve):
         raise ConfigError("The workflow, target or allocation changed. Review a fresh Slurm plan.")
+    selected = worker_registry.current(target)
+    if selected.python != job.python:
+        # The operator can explicitly choose a different interpreter for this allocation.
+        selected = worker_registry.legacy(job.python)
     root = wire.directory("cluster-client", run_id, create=True)
     with io.user_write(root), (root / "update").open("xb") as lock:
         portable_files.lock(lock.fileno())
@@ -543,7 +547,6 @@ def launch(
         )
         if workspace and workspace.payload != ticket.payload:
             raise ConfigError("Staged data changed after the desktop review.")
-        selected = worker_registry.Runtime()
         run = _Run(
             ticket=ticket,
             workspace=workspace,

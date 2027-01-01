@@ -1,0 +1,60 @@
+# C6 | Chloride docking and stepwise hydration
+# Migliaro, Weiss & Sterling (JCTC 2026) | https://doi.org/10.1021/acs.jctc.5c01881
+# Chloride docking and microsolvation. Keep the host neutral during docking. All complexes are anionic. Keep every hydration size and analyze successive free energies. Seed: Iodinated host and chloride. Data: 10.1021/acs.jctc.5c01881.s002.
+# Coordinates and reference data adapted under CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/).
+input: ./seed.xyz
+template_dir: ./templates
+output_dir: ./outputs
+charge: 0
+multiplicity: 1
+dispatch: local
+max_cores: 4
+max_gpus: 1
+executables:
+  orca: /path/to/orca
+steps:
+- step: 1
+  name: dock
+  engine: orca
+  sample:
+    method: min
+    count: 5
+  on_failure: stop
+  operation: docker
+- step: 2
+  name: uma
+  engine: mlip-extopt
+  sample:
+    method: min
+    window_kcalmol: 10
+  on_failure: stop
+  charge: -1
+  options:
+    task_name: omol
+    model_name: uma-s-1
+    device: cuda
+- step: 3
+  name: complex
+  engine: orca
+  sample:
+    method: min
+    count: 1
+  on_failure: stop
+  charge: -1
+- step: 4
+  name: hydrate
+  engine: orca
+  sample:
+    method: min
+    count: 0
+  on_failure: stop
+  operation: solvator
+  charge: -1
+- step: 5
+  name: cluster_g
+  engine: orca
+  sample:
+    method: min
+    count: 0
+  on_failure: stop
+  charge: -1

@@ -264,6 +264,7 @@ def runtime_service(factory: Any, **options: Any) -> Any:
     with suppress(Exception):
         if (
             options.keys() - {"name", "channel", "instance"}
+            or os.environ.get("SSLKEYLOGFILE")
             or os.environ.get("IAM_URL")
             not in (None, "", "https://iam.cloud.ibm.com", "https://iam.cloud.ibm.com/")
             or os.environ.get("QISKIT_FUNCTIONS_EXPERIMENTAL")

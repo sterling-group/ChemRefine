@@ -1,0 +1,44 @@
+# EDA | BF3 example · preTS_bf3-prop2enal
+# Weiss & Sterling (ChemRxiv preprint 2026) | https://doi.org/10.26434/chemrxiv.15013226/v1
+# Lewis acid–carbonyl catalysis. New Diels–Alder seed. Verify the Q-Chem stationary point and use PyA3EDA for the fragment decomposition. Seed: preTS_bf3-prop2enal.xyz. Data: 10.5281/zenodo.22738497.
+# Example data adapted from PyA3EDA, GPL-3.0 (see external/PyA3EDA/LICENSE).
+input: ./seed.xyz
+template_dir: ./templates
+output_dir: ./outputs
+charge: 0
+multiplicity: 1
+dispatch: local
+max_cores: 4
+executables:
+  qchem: qchem
+steps:
+- step: 1
+  name: relax
+  engine: qchem
+  sample:
+    method: min
+    count: 0
+  on_failure: stop
+  options:
+    cores: 2
+    save: true
+- step: 2
+  name: hessian
+  engine: qchem
+  sample:
+    method: min
+    count: 0
+  on_failure: stop
+  options:
+    cores: 2
+    save: true
+- step: 3
+  name: energy
+  engine: qchem
+  sample:
+    method: min
+    count: 0
+  on_failure: stop
+  options:
+    cores: 2
+    save: true

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import shutil
 import tomllib
+from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -39,6 +40,36 @@ class _Bundle(BaseModel):
     files: list[_Relative]
 
 
+class _PaperBundle(_Bundle):
+    """One independently reconstructed calculation in a cited scientific case."""
+
+    step_titles: list[str] = Field(min_length=1)
+    paper: _Relative
+    paper_title: str
+    publication: str
+    case: _Relative
+    case_title: str
+    also_in: list[_Relative]
+    purpose: str
+    formula: str
+    method: str
+    mode: str
+    validation: str
+    data_doi: str
+    authors: str
+    doi: str
+    charge: int
+    multiplicity: int = Field(ge=1)
+    frames: int = Field(ge=1)
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+@lru_cache(maxsize=1)
+def _aliases(text: str) -> dict[str, str]:
+    """Reuse validation for the same installed index. Changed bytes are always rechecked."""
+    return TypeAdapter(dict[_Relative, _Relative]).validate_json(text)
+
+
 def _read(path: Path) -> str:
     """Read a regular library file, rejecting symlinks in any component."""
     try:
@@ -57,10 +88,7 @@ def _asset(folder: str, name: str) -> str:
             # Follow just one relative catalog alias. The build and release
             # checks verify that both originals have exactly the same bytes.
             try:
-                aliases = TypeAdapter(dict[_Relative, _Relative]).validate_json(
-                    _read(_BUNDLED / "aliases.txt")
-                )
-                key = aliases[key]
+                key = _aliases(_read(_BUNDLED / "aliases.txt"))[key]
             except (KeyError, ValueError):
                 raise ConfigError("Invalid workflow asset index. Reinstall ChemRefine.") from None
         return _read(_BUNDLED / (key + ".txt"))
@@ -71,9 +99,20 @@ def _asset(folder: str, name: str) -> str:
 
 def _catalog() -> list[_Bundle]:
     """Validate the manifest before using any folder, filename or revision."""
+    return _parse_catalog(_read(_DATA / "workflows.toml"))
+
+
+@lru_cache(maxsize=1)
+def _parse_catalog(text: str) -> list[_Bundle]:
+    """Cache by content. Only model dumps, never the parsed models, leave this module."""
     try:
-        catalog = tomllib.loads(_read(_DATA / "workflows.toml"))
-        rows = [_Bundle.model_validate(row) for row in catalog["workflow"]]
+        catalog = tomllib.loads(text)
+        rows = [
+            (_PaperBundle if isinstance(row, dict) and "paper" in row else _Bundle).model_validate(
+                row
+            )
+            for row in catalog["workflow"]
+        ]
         if not rows or len({row.id for row in rows}) != len(rows):
             raise ValueError
         for row in rows:
@@ -84,16 +123,17 @@ def _catalog() -> list[_Bundle]:
     return rows
 
 
-def _describe(bundle: _Bundle) -> dict[str, Any]:
+def _describe(bundle: _Bundle, *, preview: bool = False) -> dict[str, Any]:
     """Derive run requirements without resolving executables or opening external inputs."""
     try:
-        config = Config.model_validate(yaml.safe_load(_asset(bundle.folder, "input.yaml")))
+        raw = yaml.safe_load(_asset(bundle.folder, "input.yaml"))
+        config = Config.model_validate(raw)
     except (ValueError, yaml.YAMLError) as exc:
         raise ConfigError(f"Invalid input.yaml for workflow {bundle.id}.") from exc
     seed = str(config.input)
     if seed not in bundle.files or not seed.endswith((".xyz", ".csv")):
         raise ConfigError(f"Missing or invalid seed in workflow {bundle.id}.")
-    return {
+    row = {
         **bundle.model_dump(exclude_none=True),
         "engines": list(dict.fromkeys(step.engine for step in config.steps)),
         "operations": [step.operation or step.engine for step in config.steps],
@@ -104,6 +144,20 @@ def _describe(bundle: _Bundle) -> dict[str, Any]:
         ),
         "input": seed,
     }
+    if preview:
+        from chemrefine.role_bridge import role_ids
+
+        row.update(
+            xyz=_first_xyz(row),
+            roles=role_ids(raw),
+            suggested_folder=suggested_folder(bundle.id),
+        )
+    return row
+
+
+def previews() -> list[dict[str, Any]]:
+    """Build the Desktop library once per request without reading every template."""
+    return [_describe(bundle, preview=True) for bundle in _catalog()]
 
 
 def search(query: str = "") -> list[dict[str, Any]]:
@@ -193,6 +247,11 @@ def preview_xyz(row: dict[str, Any]) -> str:
     saved = load(row.get("id", ""), version=row.get("version"))
     if saved["input"] != row.get("input") or saved["folder"] != row.get("folder"):
         raise ConfigError("Workflow inputs changed. Refresh the library.")
+    return _first_xyz(saved)
+
+
+def _first_xyz(saved: dict[str, Any]) -> str:
+    """Project just the first frame of a validated catalog input."""
     if not saved["input"].endswith(".xyz"):
         return ""
     lines = _asset(saved["folder"], saved["input"]).splitlines()

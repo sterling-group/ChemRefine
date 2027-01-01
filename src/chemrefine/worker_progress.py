@@ -29,6 +29,8 @@ MESSAGES = {
     "unpacking": "Writing packages to the private environment",
     "checking": "Checking dependency consistency",
     "verifying": "Checking worker version and imports",
+    "preview": "Resolving dependencies without installing engines",
+    "compatible": "Dependencies resolved. No worker was installed.",
     "reusing": "Verifying the existing worker",
     "ready": "Remote installation verified",
     "heartbeat": "Remote setup active",
@@ -52,8 +54,11 @@ ERRORS = {
     51: "The remote Python or platform changed. Recheck the host before setup.",
     52: "Package download failed. Check network and TLS access or use offline setup.",
     53: "Permission denied or read-only storage on the remote host.",
-    54: "No compatible distribution or conflicting requirements for this Python.",
+    54: "No compatible binary distribution on the selected index for this Python or platform.",
     55: "Remote filesystem or process error. Inspect the last recorded stage.",
+    56: "Dependency conflict. Try separate environments or choose compatible packages.",
+    57: "Dependency check failed. Check the remote Python, pip and package source.",
+    58: "No compatible binary distribution for one or more engines on this Python version.",
 }
 
 
@@ -95,6 +100,8 @@ class Journal:
         text = MESSAGES[stage]
         if stage == "failed":
             text = self._reason
+        elif stage == "complete" and self.layout == "check":
+            text = MESSAGES["compatible"]
         elif stage == "runtime":
             text = f"Remote Python 3.{current} · {total} minute limit"
         elif total:

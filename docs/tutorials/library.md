@@ -14,6 +14,31 @@ opens the full directory in Builder, including roles without a bundled example.
 Results and project versions also show role details where the stored records
 identify them. Reviewing a contract does not run a job or modify a saved version.
 
+## Sterling Lab papers and preprints
+
+Under **Paper examples**, choose a paper or preprint and a scientific case.
+Select one calculation to inspect its starting structure, method, charge, spin,
+required software, citation and verification notes. **Original tutorials**
+returns to the three earlier examples. The 150 added calculations span
+15 cases from four papers and two preprints. The sulfur cases use two shared
+reference inputs, each counted once for the paper.
+
+To try a CPU example, search for `h3-pyscf` and select **Copy and open in builder**.
+The copy contains five geometries and its templates. Opening a copy creates
+files only. Recheck electronic states, software, executable paths and resource
+requirements before choosing to run. Some detailed steps are defined directly
+by the templates. Their display names do not configure a new operation.
+
+These inputs are independent reconstructions. A dry run checks preparation,
+not numerical agreement. Specific historical comparisons and their limits
+are recorded in the [verification notes](https://github.com/quac88/ChemRefine/blob/21cd2a763252e7c6ff90f4a8f7fb4b506b095cf9/publications/sterling/VALIDATION.md).
+For multi-calculation comparisons see the
+[study collection](https://github.com/quac88/ChemRefine/tree/21cd2a763252e7c6ff90f4a8f7fb4b506b095cf9/publications/sterling).
+The [attribution and reuse notes](https://github.com/quac88/ChemRefine/blob/21cd2a763252e7c6ff90f4a8f7fb4b506b095cf9/publications/sterling/NOTICE.md)
+include terms for ACS-derived data and the PyA3EDA example. The desktop
+bundle includes these notes and the corresponding licenses under
+`chemrefine/data/sterling`. Engine installations and model weights are separate.
+
 ## Find and copy a workflow
 
 For a single-point energy of water, search for PySCF and copy the matching workflow.

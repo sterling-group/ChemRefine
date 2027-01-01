@@ -1,0 +1,41 @@
+# C1 | Dimethylaniline · DFT only
+# Migliaro, Weiss & Sterling (JCTC 2026) | https://doi.org/10.1021/acs.jctc.5c01881
+# Amine oxidation and reduction. CPU-only redox check. Score the anion, neutral and cation on the same input geometry. Seed: N,N-dimethylaniline, panel frame 0-0. Data: 10.1021/acs.jctc.5c01881.s002.
+# Coordinates and reference data adapted under CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/).
+input: ./seed.xyz
+template_dir: ./templates
+output_dir: ./outputs
+charge: 0
+multiplicity: 1
+dispatch: local
+max_cores: 4
+executables:
+  orca: /path/to/orca
+steps:
+- step: 1
+  name: dft_anion
+  engine: orca
+  sample:
+    method: min
+    count: 0
+  on_failure: stop
+  charge: -1
+  multiplicity: 2
+- step: 2
+  name: dft_neutral
+  engine: orca
+  sample:
+    method: min
+    count: 0
+  on_failure: stop
+  charge: 0
+  multiplicity: 1
+- step: 3
+  name: dft_cation
+  engine: orca
+  sample:
+    method: min
+    count: 0
+  on_failure: stop
+  charge: 1
+  multiplicity: 2

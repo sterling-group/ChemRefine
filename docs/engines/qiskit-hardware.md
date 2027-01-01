@@ -227,8 +227,8 @@ For other configurations, worker counts can be upper bounds until filters
 run. Optimizer iterations and provider expansion can leave counts unknown.
 `max_jobs` and `max_nominal_shots` apply per Runtime adapter, and
 `max_execution_time` applies per provider job. Retries and mitigation can
-increase total work. These counts cannot establish queue time, billed
-seconds or monetary cost. For algorithmic gate and physical-qubit models,
+increase total work. These counts cannot establish queue time, resource
+unit consumption or monetary cost. For algorithmic gate and physical-qubit models,
 use the separate [resource estimation methods](qiskit-resources.md).
 
 ## Check devices and allocation
@@ -242,26 +242,67 @@ otherwise the current interpreter. Choose one of these read-only paths.
 | `chemrefine qiskit devices --account-name SAVED_ACCOUNT` | An explicit IBM query for accessible operational QPUs, qubit counts, status, pending jobs and instance usage. |
 | `chemrefine qiskit estimate CONFIG --account-name SAVED_ACCOUNT` | The local estimate plus a read-only IBM usage lookup. The account in YAML alone never triggers this query. |
 
-For either IBM query, supply the **name of an existing saved account**.
-Add `--instance INSTANCE` to select a service name or Cloud Resource Name
-(CRN). Usage applies only to the active instance after discovery. When an
-account spans multiple instances, select the intended one explicitly.
-`internal` means the device can accept jobs while processing is paused.
-Queue depth is an SDK snapshot. A zero may also indicate missing queue data.
+Use the same named account and instance as the saved workflow. `estimate`
+checks active devices and plan eligibility for new requests. If a provider
+step sets an instance, the estimate inherits it and rejects a conflicting
+`--instance`. An account with several instances must identify one unambiguously.
+Prefer the exact IBM Cloud Resource Name (CRN). A status of `internal`
+indicates paused processing. Reported queue depth is a snapshot.
 
-All three Qiskit subcommands accept `--json`. For `devices` and `estimate`,
-inspect `usage` for allocation, limit, consumed and remaining time in
-seconds. Missing values appear as
-`null`. Check `limit_reached` separately. Neither an unknown limit nor a
-positive balance guarantees access. A shared plan limit can prevent execution
-even if the instance shows remaining time. Discovery never submits a job.
+### Connect an account
+
+Use **Compute** or the [Qiskit workspace](../tutorials/qiskit-gui.md) in
+ChemRefine Desktop. Alternatively, use a private terminal on the machine
+that runs ChemRefine. With the `qiskit-runtime` extra installed and the
+operating system keyring unlocked, run these commands separately.
+
+```bash
+chemrefine qiskit connect lab
+chemrefine qiskit devices --account-name chemrefine:lab
+```
+
+The first command prompts privately for an IBM Cloud API key, offers the
+instances accessible to that key and verifies the selected instance. It
+creates a managed profile in the same store as **Compute**. The key stays
+in the OS credential manager. The second command queries devices and usage.
+Only use `chemrefine:lab` as the workflow account selector. The key
+must never appear in YAML, command arguments or history.
+
+Use `chemrefine qiskit instances` for an explicit discovery prompt without
+saving a connection. To forget the managed profile and remove its key
+locally, use `chemrefine qiskit disconnect lab`. That affects both workspaces.
+Existing named Runtime SDK accounts also work by their saved names and stay
+in SDK storage. Reusing a profile name does not overwrite it.
+
+### Read resource units
+
+IBM reports [resource units](https://quantum.cloud.ibm.com/docs/en/guides/migrate-to-resource-units)
+(RU). In `devices --json` and an explicit online `estimate --json`, read
+`usage.allocation_ru`, `limit_ru`, `consumed_ru` and `remaining_ru`. These
+replace the earlier seconds fields. Unknown amounts appear as `null`.
+Treat the `plan` and `limit_reached` fields separately. An allocation alone
+cannot verify the hard limit. A shared plan can be exhausted even when
+an individual balance appears positive. Discovery does not submit a job.
 
 ## Authorize a specific QPU
 
-!!! warning "Real submissions can consume paid time"
-    Real hardware execution is disabled by default. Review the target,
-    instance, workload and billing terms before granting access. Keep API
-    keys and tokens in IBM's account storage, outside YAML and shell history.
+The default `free_only: true` requires a verified Open Plan instance,
+an explicit clear usage-limit flag and a verified positive balance.
+An unavailable balance, a changed account binding or an inactive device
+blocks new work. Refresh older managed Runtime workers that cannot report
+the binding or usage in RU.
+
+The GUI supports Open Plan job or batch mode on one named account and
+backend, with local dispatch and `refuse_unresolved`. After a live review
+the hardware ticket lasts two minutes and can be used only once. A
+desktop launch also checks the reviewed workflow and input files.
+The worker checks the instance again before execution. After any
+uncertain launch, inspect the logs and provider journal before retrying.
+
+!!! warning "Non-Open plans can incur charges"
+    The CLI and Python API require an explicit `free_only: false` setting,
+    named account, exact instance CRN and hardware permission to use a
+    verified non-Open plan. A job time limit does not cap billed RU.
 
 1. Choose the file matching your local benchmark. For the sampler, replace
    the backend and saved account placeholders in step 5 of `hardware.yaml`.

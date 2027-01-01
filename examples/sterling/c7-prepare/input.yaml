@@ -1,0 +1,24 @@
+# C7 | Decane equilibrium geometries and normal modes
+# Migliaro, Weiss & Sterling (JCTC 2026) | https://doi.org/10.1021/acs.jctc.5c01881
+# Decane model training and dynamics. Retain all optimized modes. Use the preparation command to form the three datasets from these DFT results. Seed: 470 deposited decane conformers. Data: 10.1021/acs.jctc.5c01881.s002.
+# Coordinates and reference data adapted under CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/).
+input: ./seed.xyz
+template_dir: ./templates
+output_dir: ./outputs
+charge: 0
+multiplicity: 1
+dispatch: local
+max_cores: 4
+executables:
+  orca: /path/to/orca
+steps:
+- step: 1
+  name: minima
+  engine: orca
+  sample:
+    method: min
+    count: 0
+  on_failure: stop
+  options:
+    target: minimum
+  nms: true

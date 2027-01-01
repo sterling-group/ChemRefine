@@ -39,7 +39,7 @@ def _with_workers(data: dict[str, Any]) -> dict[str, Any]:
                     {
                         "key": item.key,
                         "label": (
-                            f"{item.extra} · {item.version} · "
+                            f"{item.extra.replace(',', ' + ')} · {item.version} · "
                             f"{item.generation[:8] or item.wheel[:8]}"
                             if item.wheel
                             else f"Original location · {item.version}"
@@ -56,7 +56,10 @@ def select_worker() -> dict[str, bool]:
     body = _private_body()
     if body.keys() != {"name", "host", "key"} or not all(isinstance(v, str) for v in body.values()):
         raise ConfigError("Choose a saved worker.")
-    worker_registry.choose(body["name"], body["host"], body["key"])
+    with current_app.extensions["desktop_tools"].worker_change():
+        if current_app.extensions["worker_setup"].running():
+            raise ConfigError("Wait for worker setup in Compute to finish.")
+        worker_registry.choose(body["name"], body["host"], body["key"])
     return {"ok": True}
 
 
@@ -292,14 +295,15 @@ def start_worker() -> dict[str, Any]:
         or not all(isinstance(body[key], str) for key in ("name", "host", "extra", "mode"))
     ):
         raise ConfigError("Confirm the target, package source and setup options.")
-    reply: dict[str, Any] = current_app.extensions["worker_setup"].start(
-        body["name"],
-        body["host"],
-        body["extra"],
-        body["mode"],
-        body["timeout_minutes"],
-        repair=body.get("repair", False),
-    )
+    with current_app.extensions["desktop_tools"].worker_change():
+        reply: dict[str, Any] = current_app.extensions["worker_setup"].start(
+            body["name"],
+            body["host"],
+            body["extra"],
+            body["mode"],
+            body["timeout_minutes"],
+            repair=body.get("repair", False),
+        )
     return reply
 
 
@@ -325,7 +329,10 @@ def install_worker() -> dict[str, str]:
         or not isinstance(body["extra"], str)
     ):
         raise ConfigError("Confirm the worker installation and choose its packages.")
-    return install(body["name"], confirm=True, extra=body["extra"], isolated=False)
+    with current_app.extensions["desktop_tools"].worker_change():
+        if current_app.extensions["worker_setup"].running():
+            raise ConfigError("Wait for worker setup in Compute to finish.")
+        return install(body["name"], confirm=True, extra=body["extra"], isolated=False)
 
 
 @routes.post("/jobs")
@@ -336,11 +343,36 @@ def job_overview() -> dict[str, Any]:
     return jobs.handle(_private_body())
 
 
+@routes.post("/program-pick")
+def program_pick() -> dict[str, Any]:
+    """Pick a local folder or preview a vendor installation step without executing it."""
+    from chemrefine.gui import program_setup
+
+    return program_setup.choose(_private_body())
+
+
+@routes.post("/program-install")
+def program_install() -> dict[str, Any]:
+    """Keep installer questions on the authenticated desktop, separate from routine status."""
+    body = _private_body()
+    result: dict[str, Any] = current_app.extensions["vendor_setup"].handle(body)
+    return result
+
+
+@routes.post("/program-links")
+def program_links() -> dict[str, Any]:
+    """List or change the desktop's private installation links for a saved computer."""
+    result: dict[str, Any] = current_app.extensions["desktop_tools"].connections(_private_body())
+    return result
+
+
 @routes.post("/tools")
 def desktop_tools() -> dict[str, Any]:
     """Do not expose local maintenance to forwarded browsers or unauthenticated pages."""
     body = _private_body()
-    result: dict[str, Any] = current_app.extensions["desktop_tools"].request(body)
+    result: dict[str, Any] = current_app.extensions["desktop_tools"].request(
+        body, worker_active=current_app.extensions["worker_setup"].running
+    )
     return result
 
 

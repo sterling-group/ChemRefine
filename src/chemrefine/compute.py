@@ -356,7 +356,9 @@ def inventory() -> dict[str, Any]:
     return _inventory(_read(_path()))
 
 
-def _update(name: str, entry: list[_Profile] | None) -> dict[str, Any]:
+def _update(
+    name: str, entry: list[_Profile] | None, *, expected: Service | None = None
+) -> dict[str, Any]:
     """Serialize edits across processes on a stable lock file, then replace atomically."""
     if name == _RESERVED:
         raise ConfigError("The built-in target cannot be changed.")
@@ -369,6 +371,8 @@ def _update(name: str, entry: list[_Profile] | None) -> dict[str, Any]:
                 portable_files.lock(lock.fileno())
                 profiles = _read(path)
                 if entry is None:
+                    if expected is not None and profiles.get(name) != expected:
+                        raise ConfigError("IBM connection changed. Check the account again.")
                     removed = profiles.pop(name, None)
                     if removed is None:
                         raise ConfigError("Unknown compute profile. Refresh the list.")
@@ -427,6 +431,13 @@ def connect_ibm(name: str, key: str, instance: str) -> dict[str, Any]:
         credential_store.delete("ibm", account)
         raise
     return {"name": name, "backends": devices}
+
+
+def disconnect_ibm(profile: Service) -> None:
+    """Remove only this exact managed service while holding the profile store lock."""
+    if not managed_account(profile.account):
+        raise ConfigError("Use Compute to unlink a named SDK account.")
+    _update(profile.name, None, expected=profile)
 
 
 def remove(name: str) -> dict[str, Any]:

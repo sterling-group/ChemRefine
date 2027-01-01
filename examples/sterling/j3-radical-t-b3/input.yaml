@@ -1,0 +1,35 @@
+# J3 | Transfer · radical t b3
+# Pal et al. (JACS 2026) | https://doi.org/10.1021/jacs.6c16304
+# Styrene cyclopropanation. Check for a minimum. Compare table and prose basis choices separately. Seed: INT-Fe3_alkyl_BnRad-triplet-B3LYP.xyz. Data: 10.1021/jacs.6c16304.s001.
+# Coordinates and reference data adapted under CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/).
+input: ./seed.xyz
+template_dir: ./templates
+output_dir: ./outputs
+charge: 0
+multiplicity: 3
+dispatch: local
+max_cores: 4
+executables:
+  orca: /path/to/orca
+steps:
+- step: 1
+  name: geometry
+  engine: orca
+  sample:
+    method: min
+    count: 0
+  on_failure: stop
+- step: 2
+  name: table_sp
+  engine: orca
+  sample:
+    method: min
+    count: 0
+  on_failure: stop
+- step: 3
+  name: methods_sp
+  engine: orca
+  sample:
+    method: min
+    count: 0
+  on_failure: stop

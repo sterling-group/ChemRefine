@@ -17,26 +17,27 @@ creating a study does not run a calculation.
    **Recent jobs** reads this device's saved receipts. Its display can lag a
    scheduler. Use [Jobs](desktop-tools.md) to reconnect to a known run.
 
-## Edit a molecule
+## Inspect a molecule
 
 Choose **Molecules → Load water** for a small example. For your own input use
 **File**, **SMILES** or **Paste XYZ**. The import accepts UTF-8 XYZ, extended XYZ,
-MOL and SDF files up to 4 MiB. The editor supports isolated molecules with at
+MOL and SDF files up to 4 MiB. The viewer supports isolated molecules with at
 most 1,500 atoms per frame, 500 frames and 25,000 atoms in total. Use your
 original data in Builder for periodic systems.
 
-- SMILES generates a three-dimensional starting geometry with explicit
-  hydrogens. A two-dimensional MOL or SDF drawing is embedded before editing.
-  Three-dimensional MOL and SDF records retain their supplied coordinates
-  and can gain hydrogen atoms. Check the count and geometry before use.
+- SMILES and two-dimensional MOL or SDF drawings generate a 3D starting
+  geometry with explicit hydrogens. Three-dimensional MOL and SDF files
+  keep the atoms and coordinates supplied. Check that all required hydrogens
+  are present before starting a calculation.
+- The viewer draws connections from MOL, SDF or SMILES. XYZ and extended
+  XYZ show atoms only. Neither distances nor the visible connections set
+  bond orders for a calculation.
 - Drag to rotate. Use **Labels**, **+**, **−** and **Fit** to inspect crowded
-  regions. Display bonds are distance-based guides. Select atoms in sequence
-  in the view or the table to measure a distance, angle or signed dihedral.
-  Coordinates and distances are in ångströms. Angles are in degrees.
-- Change a symbol or coordinate in the table. An added atom starts near the
-  last selected atom. Edit its position before use. **Undo edit** restores
-  the previous edit in the current frame. Moving to another frame resets undo.
-- Set the total charge and multiplicity. Where absent, the editor suggests
+  regions. Select atoms in sequence in the view or the read-only table to
+  measure a distance, angle or signed dihedral. Coordinates and distances
+  are in ångströms. Angles are in degrees. To change a structure, import
+  another file, paste revised XYZ or enter a new SMILES string.
+- Set the total charge and multiplicity. Where absent, the viewer suggests
   the lowest multiplicity consistent with electron parity. Determine the
   physical state independently. Check any new geometry and all frames for
   clashes and the appropriate electronic state.
@@ -50,6 +51,10 @@ charge and multiplicity. Preserve the original file for atom identities,
 bond orders, masses, isotope labels and other annotations.
 
 ## Inspect the workflow map
+
+Find tasks by scientific name, such as **Single-point energy** or
+**Localize orbitals and extract integrals**. A workflow can use the same
+task more than once. Saved YAML retains the task identifiers for compatibility.
 
 Open **Builder → Workflow map**. Node numbers show workflow order. Arrows
 represent actual record links. Separate nodes may have no shared record.

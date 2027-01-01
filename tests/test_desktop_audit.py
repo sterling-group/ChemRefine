@@ -12,6 +12,23 @@ import pytest
 AUDIT = Path(__file__).parents[1] / "packaging" / "desktop" / "audit.py"
 
 
+def test_fork_build_numbers_are_scoped_to_the_sterling_source(monkeypatch):
+    """Number manual previews separately without changing the verified worker pin."""
+    release = runpy.run_path(str(AUDIT.with_name("portable_worker.py")))["release"]
+    monkeypatch.delenv("QUAC_STERLING_SOURCE", raising=False)
+    normal = release("main")
+    monkeypatch.setenv("QUAC_DESKTOP_BUILD_NUMBER", "47")
+    assert release("main") == normal
+    monkeypatch.setenv("QUAC_STERLING_SOURCE", "1")
+    assert release("main") == {**normal, "build": normal["build"].split("-r")[0] + "-r1047"}
+    with pytest.raises(ValueError, match="numbered"):
+        release("python")
+    for invalid in ("0", "-1", "1.2", "12\n", "x"):
+        monkeypatch.setenv("QUAC_DESKTOP_BUILD_NUMBER", invalid)
+        with pytest.raises(ValueError, match="numbered"):
+            release("main")
+
+
 def test_disjoint_groups_cover_every_desktop_and_offline_worker_distribution():
     module = runpy.run_path(str(AUDIT))
     entries = module["inventory"]()

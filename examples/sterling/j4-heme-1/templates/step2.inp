@@ -1,0 +1,10 @@
+! SP RKS B3LYP D4 def2-TZVP TightSCF
+%cpcm
+ epsilon 4.0
+end
+%basis
+ NewGTO Fe "def2-TZVPP" end
+ NewGTO N "def2-TZVPP" end
+end
+%pal nprocs 4 end
+%maxcore 2000

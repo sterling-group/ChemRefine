@@ -438,15 +438,17 @@ def create_app(
     app = Flask("chemrefine-gui", static_folder=str(STATIC_DIR), static_url_path="/static")
     app.config["PROPAGATE_EXCEPTIONS"] = True
     app.config["CHEMREFINE_DESKTOP"] = desktop
+    app.config["CHEMREFINE_NATIVE"] = desktop and heartbeat is None
     app.extensions["catalog_review_key"] = secrets.token_bytes(32)
     app.extensions["team_review_key"] = secrets.token_bytes(32)
     if desktop:
-        from chemrefine.gui import diagnostics, electronic_jobs, maintenance, trust
+        from chemrefine.gui import diagnostics, electronic_jobs, maintenance, trust, vendor_setup
         from chemrefine.gui.slurm import Session
         from chemrefine.worker_setup import DesktopSetup
 
         tools = maintenance.Session()
         app.extensions["desktop_tools"] = tools
+        app.extensions["vendor_setup"] = vendor_setup.Session()
         app.extensions["diagnostics"] = diagnostics.Session()
         app.extensions["launch_reviews"] = trust.Reviews()
         app.config["DESKTOP_UPDATE_CHECKS"] = tools.automatic()
@@ -474,6 +476,26 @@ def create_app(
     app.register_blueprint(study_routes)
     app.register_blueprint(telemetry_routes)
     app.register_blueprint(visual_routes)
+
+    # Only installed engine code can contribute fragments. Keep these scripts
+    # off the static playground, and load them from this origin under desktop CSP.
+    from chemrefine.engines.api import ENGINES
+
+    page = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    panel_assets: dict[str, Path] = {}
+    execution_routes = _EXECUTION_ROUTES.copy()
+    for name, cls in sorted(ENGINES.items()):
+        module = getattr(cls, "gui_module", None)
+        if module is None:
+            continue
+        plugin = importlib.import_module(module)
+        for slot, fragment in plugin.register(app).items():
+            marker = f"<!-- engine-{slot} -->"
+            page = page.replace(marker, fragment + marker)
+        assets = Path(inspect.getfile(plugin)).parent / "panel"
+        for asset in ("gui.css", "gui.js"):
+            panel_assets[f"/static/{name}-panel/{asset}"] = assets / asset
+        execution_routes[f"/api/{name}/launch"] = "run"
 
     deadline = time.monotonic() + 120
     launch_lock = threading.Lock()
@@ -503,15 +525,18 @@ def create_app(
     @app.get("/")
     def index() -> Any:
         """The single page; everything after this is fetch calls from its JS."""
-        return send_from_directory(str(STATIC_DIR), "index.html")
+        return page
 
     @app.before_request
     def gate() -> Any:
         """Reject unauthorized ``/api/*`` requests before any handler runs."""
+        if request.endpoint == "static" and request.path in panel_assets:
+            file = panel_assets[request.path]
+            return send_from_directory(file.parent, file.name)
         if request.path.startswith("/api/"):
             if not _authorized():
                 return jsonify({"error": "unauthorized"}), 401
-            if feature := _EXECUTION_ROUTES.get(request.path):
+            if feature := execution_routes.get(request.path):
                 host = platforms.capabilities()
                 if not host[feature]:
                     raise ConfigError(
@@ -772,7 +797,10 @@ def create_app(
     def status() -> Any:
         """Where the tree stands — lock holder, per-step progress, log tail."""
         body = _read(_StatusRequest, _body())
-        return jsonify(agent_tools.run_status(body.config_path, log_tail_lines=body.log_tail_lines))
+        report = agent_tools.run_status(body.config_path, log_tail_lines=body.log_tail_lines)
+        for observe in app.extensions.get("chemrefine_status", ()):
+            observe(report)
+        return jsonify(report)
 
     @app.post("/api/executions")
     def executions() -> Any:
@@ -1033,14 +1061,7 @@ def create_app(
     @app.get("/api/workflows")
     def library() -> Any:
         """Preview installed examples without opening a user's workflow."""
-        from chemrefine.role_bridge import role_ids
-
-        rows = workflows.search()
-        for row in rows:
-            row["xyz"] = workflows.preview_xyz(row)
-            row["roles"] = role_ids(yaml.safe_load(workflows.files(row["id"])["input.yaml"]))
-            row["suggested_folder"] = workflows.suggested_folder(row["id"])
-        return jsonify({"workflows": rows})
+        return jsonify({"workflows": workflows.previews()})
 
     @app.post("/api/workflows/copy")
     def copy_from_library() -> Any:

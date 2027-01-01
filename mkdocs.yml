@@ -146,6 +146,7 @@ nav:
       - Host-guest docking: tutorials/host_guest.md
       - Training a potential: tutorials/mlip_training.md
       - Qiskit energies and measurements: tutorials/qiskit.md
+      - Qiskit workspace and IBM Quantum: tutorials/qiskit-gui.md
       - Redox properties: tutorials/redox.md
       - Spin states: tutorials/spin.md
   - Writing a workflow:

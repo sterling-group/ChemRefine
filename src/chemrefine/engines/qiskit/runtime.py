@@ -19,9 +19,14 @@ from typing import Any, Literal
 from uuid import NAMESPACE_URL, uuid5
 
 from chemrefine import ids, io
-from chemrefine.compute_ibm import runtime_service
+from chemrefine.engines.qiskit.access import BoundInstance, bind_instance, provider_check
 from chemrefine.engines.qiskit.context import EstimatorResource, SamplerResource
-from chemrefine.engines.qiskit.journal import JournaledJob, RequestJournal, RequestSummary
+from chemrefine.engines.qiskit.ibm import private_sdk, runtime_service
+from chemrefine.engines.qiskit.journal import (
+    JournaledJob,
+    RequestJournal,
+    RequestSummary,
+)
 from chemrefine.engines.qiskit.runtime_options import (
     RuntimeEstimatorOptions,
     RuntimeSamplerOptions,
@@ -163,6 +168,7 @@ class RuntimeBatchJob:
         """Expose every real provider ID, avoiding a synthetic identifier that resembles one."""
         return tuple(job.job_id() for job in self.jobs)
 
+    @private_sdk()
     def result(self) -> Any:
         """Gather PUB results in submission order and retain the provider metadata per job."""
         from qiskit.primitives.containers import PrimitiveResult
@@ -202,18 +208,23 @@ class RuntimePrimitive:
         backend: Any,
         service: Any = None,
         mode: Any = None,
+        binding: BoundInstance | None = None,
     ) -> None:
         """Bind one owned primitive and resource budget to one provider resource lifetime."""
         if (kind == "estimator") != isinstance(options, RuntimeEstimatorOptions):
             raise ConfigError("Runtime primitive kind and typed options do not match")
         self.primitive, self.options, self.journal = primitive, options, journal
         self.kind, self.backend, self.service, self.mode = kind, backend, service, mode
+        self.binding = binding
         self.submissions = 0
         self.nominal_shots = 0
         self.retrieval_index = 0
         self.target_fingerprint = _backend_fingerprint(backend)
 
-    def _submit(self, digest: str, summary: RequestSummary, operation: Any) -> JournaledJob:
+    @private_sdk()
+    def _submit(
+        self, digest: str, summary: RequestSummary, operation: Any, *, learner: Any = None
+    ) -> JournaledJob:
         """Never retry a create call implicitly, and never submit when replay IDs are exhausted."""
         if self.submissions >= self.options.max_jobs:
             raise ConfigError("Runtime exceeds max_jobs")
@@ -230,7 +241,17 @@ class RuntimePrimitive:
                 raise ConfigError("Runtime retrieval requires a remote service")
             return JournaledJob(self.service.job(identifier), self.journal, record)
         if self.options.backend_name:
-            require_hardware(self.options.backend_name, worker=True)
+            expected = require_hardware(self.options.backend_name, worker=True)
+            if self.binding is None or self.service is not self.binding.service:
+                raise ConfigError("A verified IBM instance is required for new hardware work.")
+            self.binding.check_review(expected)
+            _check_submission(
+                self.binding,
+                self.options,
+                self.backend,
+                self.mode,
+                self.primitive if learner is None else learner,
+            )
         return self.journal.submit(
             digest, summary, operation, resubmission_policy=self.options.resubmission_policy
         )
@@ -248,6 +269,7 @@ class RuntimePrimitive:
             max_execution_time=self.options.max_execution_time,
         )
 
+    @private_sdk()
     def _learn_noise(self, pubs: list[Any], summary: RequestSummary) -> str | None:
         """Journal executor calibration and match each learned model to its actual layer."""
         options = self.options
@@ -290,7 +312,7 @@ class RuntimePrimitive:
             self.primitive.options.resilience.layer_noise_model = []
             return digest
         learner = NoiseLearnerV3(mode=self.mode or self.backend, options=settings)
-        job = self._submit(digest, learning_summary, lambda: learner.run(layers))
+        job = self._submit(digest, learning_summary, lambda: learner.run(layers), learner=learner)
         models = job.result().to_pauli_lindblad_maps()
         if len(models) != len(layers) or any(
             model.num_qubits != len(layer.qubits)
@@ -428,6 +450,47 @@ def _runtime_journal(options: PrimitiveOptions) -> RequestJournal:
     )
 
 
+def _check_submission(
+    bound: BoundInstance, options: PrimitiveOptions, backend: Any, mode: Any, primitive: Any
+) -> None:
+    """Check the effective SDK route before any journal intent, including calibration jobs."""
+    with provider_check():
+        from qiskit_ibm_runtime.utils.default_session import get_cm_session
+
+        # Executor constructs another primitive on every run. An ambient session
+        # could capture a backend-only request after the resource was built.
+        if mode is None and get_cm_session() is not None:
+            raise ConfigError(
+                "Leave the ambient IBM session or batch before submitting in job mode."
+            )
+        if primitive.mode is not mode or (mode is None) != (options.mode == "job"):
+            raise ConfigError("IBM Runtime changed the requested execution mode.")
+        if mode is not None:
+            bound.check_binding(mode)
+        actual = primitive.backend()
+        bound.check_binding(actual)
+        if actual.name != options.backend_name or actual.name != backend.name:
+            raise ConfigError("The IBM primitive changed its target backend.")
+        bound.authorize(free_only=options.free_only, mode=options.mode, instance=options.instance)
+
+
+def _hardware_backend(bound: BoundInstance, options: PrimitiveOptions) -> Any:
+    """Select exactly one active physical backend from the pinned instance."""
+    devices = bound.targets(options.backend_name)
+    with provider_check():
+        if len(devices) != 1 or devices[0].name != options.backend_name:
+            raise ConfigError("Runtime service returned a different hardware target or no match.")
+        backend = devices[0]
+        if backend.configuration().simulator is not False:
+            raise ConfigError("Runtime hardware target must be a physical QPU")
+        status = backend.status()
+        if status.operational is not True or str(status.status_msg).lower() != "active":
+            raise ConfigError("The selected IBM hardware target is not active.")
+        bound.authorize(free_only=options.free_only, mode=options.mode, instance=options.instance)
+        return backend
+
+
+@private_sdk()
 def build_runtime_resource(
     options: PrimitiveOptions,
     *,
@@ -439,8 +502,9 @@ def build_runtime_resource(
         raise ConfigError("IBM Runtime is a remote/local provider; device must be cpu")
     if (kind == "estimator") != isinstance(options, RuntimeEstimatorOptions):
         raise ConfigError("Runtime primitive kind and typed options do not match")
+    expected = None
     if options.backend_name and not options.retrieve_job_ids:
-        require_hardware(options.backend_name, worker=True)
+        expected = require_hardware(options.backend_name, worker=True)
     journal = _runtime_journal(options)
     if not version("qiskit-ibm-runtime").startswith("0.50."):
         raise ConfigError(
@@ -450,6 +514,7 @@ def build_runtime_resource(
     from qiskit_ibm_runtime import Batch, QiskitRuntimeService, Session
 
     service = None
+    binding = None
     if options.fake_backend:
         from qiskit.providers import BackendV2
         from qiskit_ibm_runtime import fake_provider
@@ -458,30 +523,33 @@ def build_runtime_resource(
         if not isinstance(factory, type) or not issubclass(factory, BackendV2):
             raise ConfigError(f"unknown public Runtime fake backend {options.fake_backend!r}")
         backend = factory()
+    elif options.retrieve_job_ids:
+        # A digest-checked read cannot create a mode or fall back to submission.
+        with provider_check():
+            service = runtime_service(
+                QiskitRuntimeService,
+                name=options.account_name,
+                channel=options.channel,
+                instance=options.instance,
+            )
+            backend = service.backend(options.backend_name)
+            if (
+                backend.name != options.backend_name
+                or backend.configuration().simulator is not False
+            ):
+                raise ConfigError("Runtime retrieval requires the original physical target.")
     else:
-        service = runtime_service(
-            QiskitRuntimeService,
-            **{
-                key: value
-                for key, value in {
-                    "name": options.account_name,
-                    "channel": options.channel,
-                    "instance": options.instance,
-                }.items()
-                if value is not None
-            },
-        )
-        backend = service.backend(options.backend_name)
-        if backend.name != options.backend_name:
-            raise ConfigError("Runtime service returned a different hardware target")
-        if backend.configuration().simulator is not False:
-            raise ConfigError("Runtime hardware target must be a physical QPU")
+        binding = bind_instance(QiskitRuntimeService, options.account_name, options.instance)
+        binding.check_review(expected)
+        service = binding.service
+        backend = _hardware_backend(binding, options)
     mode = None
     try:
         if options.mode != "job":
             mode_cls = Session if options.mode == "session" else Batch
             if options.mode_id:
-                mode = mode_cls.from_id(options.mode_id, service=service)
+                with provider_check():
+                    mode = mode_cls.from_id(options.mode_id, service=service)
                 if mode.backend() != options.backend_name:
                     raise ConfigError(
                         "existing Runtime mode belongs to a different hardware target"
@@ -507,6 +575,7 @@ def build_runtime_resource(
                     backend=backend.name,
                     max_execution_time=options.max_execution_time,
                 )
+                # No SDK calls intervened since the active target and balance check.
                 record = journal.begin(
                     digest, summary, resubmission_policy=options.resubmission_policy
                 )
@@ -525,6 +594,10 @@ def build_runtime_resource(
                     raise ConfigError(
                         f"Runtime mode {identifier!r} created but journal update failed"
                     ) from exc
+            if binding is not None:
+                with provider_check():
+                    binding.check_active()
+                    binding.check_binding(mode)
         if options.implementation == "executor":
             if kind == "estimator":
                 from qiskit_ibm_runtime.executor_estimator import Estimator as Primitive
@@ -552,11 +625,20 @@ def build_runtime_resource(
 
         adapter = JournalEstimator if kind == "estimator" else JournalSampler
         wrapped = adapter(
-            primitive, options, journal, kind=kind, backend=backend, service=service, mode=mode
+            primitive,
+            options,
+            journal,
+            kind=kind,
+            backend=backend,
+            service=service,
+            mode=mode,
+            binding=binding,
         )
         resource = resource_type(
             wrapped,
-            close=mode.close if mode is not None and options.close_mode else lambda: None,
+            close=private_sdk()(mode.close)
+            if mode is not None and options.close_mode
+            else lambda: None,
             transpiler=transpiler,
         )
         if isinstance(resource, SamplerResource) and options.fake_backend:

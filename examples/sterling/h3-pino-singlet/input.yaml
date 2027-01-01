@@ -1,0 +1,24 @@
+# H3 | PINO ionization · singlet
+# Fernando & Sterling (arXiv preprint 2026) | https://doi.org/10.48550/arXiv.2609.28711
+# Collinear H2 + H atom transfer. Keep both linked jobs together. Audit the read orbitals and extract neutral and ionic energies separately from Q-Chem. Seed: Neutral-path H3 geometries. Data: 10.48550/arXiv.2609.28711.
+# ChemRefine workflow definitions, AGPL-3.0-or-later.
+input: ./seed.xyz
+template_dir: ./templates
+output_dir: ./outputs
+charge: 0
+multiplicity: 2
+dispatch: local
+max_cores: 4
+executables:
+  qchem: qchem
+steps:
+- step: 1
+  name: ionize
+  engine: qchem
+  sample:
+    method: min
+    count: 0
+  on_failure: stop
+  options:
+    cores: 2
+    save: true

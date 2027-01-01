@@ -135,12 +135,29 @@ def test_inference_does_not_rebind_steps_or_create_implicit_calculations():
         )["nodes"][0]["role"]
         == "T46"
     )
+    defaults = {
+        binding["engine"]
+        for task in roles.catalog()["roles"]
+        for binding in task["bindings"]
+        if binding["default"]
+    }
     for row in workflows.search():
         cfg = yaml.safe_load(workflows.files(row["id"])["input.yaml"])
         plan = roles.infer(cfg)
         assert sum("step" in n for n in plan["nodes"]) >= len(cfg["steps"])
-        if row["id"] != "first-run":
-            report = roles.review({**cfg, "role_plan": plan})
+        # A template can specify the calculation without a corresponding YAML operation.
+        # The role editor must leave those steps unassigned until the user chooses a role.
+        unbound = {
+            step["step"]
+            for step in cfg["steps"]
+            if not step.get("operation") and step["engine"] not in defaults
+        }
+        assert {n["step"] for n in plan["nodes"] if not n["role"]} == unbound
+        report = roles.review({**cfg, "role_plan": plan})
+        if unbound:
+            assert row["id"] == "first-run" or row.get("paper")
+            assert not report["ready"], report
+        else:
             assert report["ready"], report
     cfg = {"steps": [_step(nms=True, options={"target": "ts"}, operation="opt_sp"), _step(2)]}
     assert roles.infer(cfg)["nodes"][1]["role"] == "T25"

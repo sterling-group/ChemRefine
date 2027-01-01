@@ -1,9 +1,7 @@
-"""Bounded, in-memory structure editing for guided desktop studies. No execution."""
+"""Bounded, in-memory structure import for guided desktop studies. No execution."""
 
 from __future__ import annotations
 
-import csv
-import io as streams
 import math
 import os
 import re
@@ -54,7 +52,7 @@ class _Import(wire.Record):
 
 
 class _Frame(wire.Record):
-    """Editable Cartesian data. No source metadata is silently used in a different structure."""
+    """Imported Cartesian data. No source metadata is silently used in a different structure."""
 
     symbols: list[str] = Field(min_length=1, max_length=_MAX_ATOMS)
     positions: list[Annotated[list[Coordinate], Field(min_length=3, max_length=3)]] = Field(
@@ -62,7 +60,7 @@ class _Frame(wire.Record):
     )
 
     def xyz(self, charge: int, multiplicity: int) -> str:
-        """Validate edits, atom identities and spin parity before rendering plain XYZ."""
+        """Validate coordinates, atom identities and spin parity before rendering plain XYZ."""
         if len(self.symbols) != len(self.positions) or not all(
             atomic_numbers.get(x) for x in self.symbols
         ):
@@ -91,6 +89,23 @@ class _Save(wire.Record):
     confirm: bool
 
 
+def _graph_frame(mol: Any, original_count: int, *, embedded: bool) -> Row:
+    """Read atom rows and zero-based bond endpoints from the very same RDKit graph."""
+    from rdkit import Chem
+
+    return {
+        "symbols": [atom.GetSymbol() for atom in mol.GetAtoms()],
+        "positions": mol.GetConformer().GetPositions().tolist(),
+        "bonds": [[bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()] for bond in mol.GetBonds()],
+        "charge": Chem.GetFormalCharge(mol),
+        "multiplicity": None,
+        "embedded": embedded,
+        "unplaced_hydrogens": any(atom.GetTotalNumHs() for atom in mol.GetAtoms()),
+        "hydrogens": mol.GetNumAtoms() - original_count,
+        "annotated": True,
+    }
+
+
 def _mdl(text: str) -> Iterator[Row]:
     """Retain explicit 3D coordinates. Embed two-dimensional drawings with explicit hydrogens."""
     from rdkit import Chem
@@ -103,21 +118,12 @@ def _mdl(text: str) -> Iterator[Row]:
         if mol is None or not mol.GetNumAtoms() or mol.GetNumAtoms() > _MAX_ATOMS:
             raise ValueError("Invalid structure.")
         embed = not mol.GetConformer().Is3D()
-        hydrogens = mol.GetNumAtoms()
-        mol = Chem.AddHs(mol, addCoords=not embed)
-        if embed and (
-            mol.GetNumAtoms() > 256 or EmbedMolecule(mol, randomSeed=42, maxAttempts=10) != 0
-        ):
-            raise ValueError("Cannot embed this 2D structure.")
-        yield {
-            "symbols": [atom.GetSymbol() for atom in mol.GetAtoms()],
-            "positions": mol.GetConformer().GetPositions().tolist(),
-            "charge": Chem.GetFormalCharge(mol),
-            "multiplicity": None,
-            "embedded": embed,
-            "hydrogens": mol.GetNumAtoms() - hydrogens,
-            "annotated": True,
-        }
+        original_count = mol.GetNumAtoms()
+        if embed:
+            mol = Chem.AddHs(mol)
+            if mol.GetNumAtoms() > 256 or EmbedMolecule(mol, randomSeed=42, maxAttempts=10) != 0:
+                raise ValueError("Cannot embed this 2D structure.")
+        yield _graph_frame(mol, original_count, embedded=embed)
 
 
 def _coordinates(req: _Import) -> Iterator[Row]:
@@ -128,30 +134,33 @@ def _coordinates(req: _Import) -> Iterator[Row]:
     if req.format in ("mol", "sdf"):
         yield from _mdl(text)
         return
-    name = "geometry.xyz"
     if req.format == "smiles":
         if not re.fullmatch(r"[!-~]{1,256}", text.strip()):
             raise ConfigError("Enter one SMILES string of at most 256 characters.")
-        buffer = streams.StringIO()
-        csv.writer(buffer).writerows([["smiles"], [text.strip()]])
-        text = buffer.getvalue()
-        name = "molecule.csv"
-    for frame in iter_frames(name, text.encode()):
+        mol, original_count = io.embed_smiles_molecule(text.strip(), preserve_explicit_h=True)
+        # Match the scientific reader's atom-map check for SMILES with explicit labels.
+        labels = [a.GetAtomMapNum() for a in mol.GetAtoms() if a.GetAtomMapNum()]
+        if len(set(labels)) != len(labels) or any(label < 0 for label in labels):
+            raise ValueError("Atom map numbers must be unique and positive.")
+        yield _graph_frame(mol, original_count, embedded=True)
+        return
+    for frame in iter_frames("geometry.xyz", text.encode()):
         if any(frame.pbc) or frame.cell_angstrom is not None:
             raise ConfigError("Use isolated molecules here. Open periodic structures in Builder.")
         yield {
             "symbols": list(frame.symbols),
             "positions": [list(p) for p in frame.positions_angstrom],
+            "bonds": [],
             "charge": frame.charge,
             "multiplicity": frame.multiplicity,
-            "embedded": frame.source_format == "smiles",
-            "hydrogens": sum(frame.added_hydrogens or ()),
+            "embedded": False,
+            "hydrogens": 0,
             "annotated": frame.source_format != "xyz",
         }
 
 
 def _read(req: _Import) -> Row:
-    """Bound edit and rendering work across a multi-structure file."""
+    """Bound import and rendering work across a multi-structure file."""
     from rdkit import rdBase
 
     frames: list[Row] = []

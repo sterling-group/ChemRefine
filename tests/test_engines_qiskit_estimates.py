@@ -278,10 +278,11 @@ def _devices(*, fake=False, remaining=0):
         "unavailable_status_count": 0,
         "usage": {
             "scope": "offline" if fake else "active_instance",
-            "allocation_seconds": None,
-            "limit_seconds": 120,
-            "consumed_seconds": 120,
-            "remaining_seconds": remaining,
+            "plan": None if fake else "open",
+            "allocation_ru": None,
+            "limit_ru": 10.0,
+            "consumed_ru": 10.0 - remaining if remaining is not None else None,
+            "remaining_ru": remaining,
             "limit_reached": remaining == 0,
         },
     }
@@ -301,7 +302,8 @@ def test_devices_cli_formats_fake_and_explicit_account_queries(discovery):
         account_name="mock-account", instance="mock-instance", fake_backend=None
     )
     assert "IBM Quantum hardware" in text and "queue=0" in text
-    assert "allocation=—" in text and "remaining=0.00" in text and "limit reached" in text
+    assert "allocation=unknown" in text and "remaining=0" in text and "limit reached" in text
+    assert "resource units (RU)" in text and "seconds" not in text and "plan=open" in text
     assert json.loads(_cli("devices", "--account-name", "mock-account", "--json")) == _devices()
     discovery.return_value = {
         **_devices(remaining=None),
@@ -318,11 +320,13 @@ def test_estimate_account_usage_is_explicit_and_separate_from_workload(tmp_path,
     discovery.side_effect = None
     discovery.return_value = _devices()
     output = _cli("estimate", path, "--account-name", "mock-account", "--instance", "mock-instance")
-    discovery.assert_called_once_with(account_name="mock-account", instance="mock-instance")
-    assert "remaining seconds: 0" in output and "usage limit reached" in output
-    discovery.return_value = _devices(remaining=60)
+    discovery.assert_called_once_with(
+        account_name="mock-account", instance="mock-instance", include_binding=False
+    )
+    assert "remaining=0" in output and "usage limit reached" in output
+    discovery.return_value = _devices(remaining=3.85217)
     text = _cli("estimate", path, "--account-name", "mock-account")
-    assert "remaining seconds: 60" in text and "usage limit reached" not in text
+    assert "remaining=3.85217" in text and "usage limit reached" not in text
     discovery.return_value = _devices()
     assert "mock-account" not in output and "mock-instance" not in output
     result = json.loads(_cli("estimate", path, "--account-name", "mock-account", "--json"))
@@ -357,3 +361,82 @@ def test_refuse_partial_shadow_acquisition(tmp_path, limit, value):
     )
     with pytest.raises(ConfigError, match=limit):
         estimates.estimate_work(load_config(_workflow(tmp_path, shadow)))
+
+
+def test_live_estimate_matches_named_target_and_inherits_configured_instance(tmp_path, discovery):
+    """Use the exact account/instance requested by the step without publishing selectors."""
+    remote = _runtime(backend_name="ibm_test", account_name="lab", instance="selected-instance")
+    path = _workflow(tmp_path, _measurement(1, {"Z": 1}, remote))
+    discovery.side_effect = None
+    discovery.return_value = _devices(remaining=3.85217)
+    text = _cli("estimate", path, "--account-name", "lab")
+    discovery.assert_called_once_with(
+        account_name="lab", instance="selected-instance", include_binding=False
+    )
+    assert "Open Plan only" in text and "remaining=3.85217" in text
+    assert "selected-instance" not in text
+    data = json.loads(
+        _cli("estimate", path, "--account-name", "lab", "--instance", "selected-instance", "--json")
+    )
+    assert data["usage"]["limit_ru"] == 10 and data["usage"]["remaining_ru"] == 3.85217
+    assert data["rows"][0]["providers"][0]["free_only"] is True
+
+
+@pytest.mark.parametrize(
+    "mismatch", ["account", "instance", "mixed", "no-account", "no-yaml-account"]
+)
+def test_disagreeing_estimate_refuses_before_provider_lookup(tmp_path, discovery, mismatch):
+    account = None if mismatch == "no-yaml-account" else "configured-A"
+    providers = [_runtime(backend_name="ibm_test", account_name=account, instance="selected")]
+    if mismatch == "mixed":
+        providers.append(
+            _runtime(backend_name="ibm_test", account_name=account, instance="different")
+        )
+    path = _workflow(tmp_path, *[_measurement(i, {"Z": 1}, p) for i, p in enumerate(providers, 1)])
+    args = (
+        []
+        if mismatch == "no-account"
+        else ["--account-name", "configured-B" if mismatch == "account" else "configured-A"]
+    )
+    result = CliRunner().invoke(
+        app,
+        [
+            "qiskit",
+            "estimate",
+            str(path),
+            *args,
+            "--instance",
+            "different" if mismatch == "instance" else "selected",
+        ],
+    )
+    assert result.exit_code == ConfigError.exit_code
+    assert "same" in result.output and "configured-" not in result.output
+    discovery.assert_not_called()
+
+
+@pytest.mark.parametrize("problem", ["backend", "paused", "exhausted", "unknown", "paid"])
+def test_estimate_never_implies_unavailable_hardware_is_eligible(tmp_path, discovery, problem):
+    remote = _runtime(backend_name="ibm_test", account_name="lab")
+    path = _workflow(tmp_path, _step(1, algorithm="vqe", estimator=remote))
+    discovery.side_effect = None
+    data = _devices(remaining=0 if problem == "exhausted" else 1)
+    if problem == "backend":
+        data["backends"] = []
+    if problem == "paused":
+        data["backends"][0]["status"] = "internal"
+    if problem == "unknown":
+        data["usage"]["remaining_ru"] = None
+    if problem == "paid":
+        data["usage"]["plan"] = "non-open"
+    discovery.return_value = data
+    result = CliRunner().invoke(app, ["qiskit", "estimate", str(path), "--account-name", "lab"])
+    assert result.exit_code == ConfigError.exit_code and "remaining=" not in result.output
+
+
+def test_paid_plan_opt_out_visible_in_workload_and_dry_run(tmp_path):
+    from chemrefine.engines.api import preview_work
+
+    control = _runtime(backend_name="ibm_test", account_name="lab", free_only=False)
+    workflow = load_config(_workflow(tmp_path, _step(1, algorithm="vqe", estimator=control)))
+    assert "paid plans permitted" in preview_work(workflow)[1]
+    assert "paid plans permitted" in estimates.format_estimate(estimates.estimate_work(workflow))

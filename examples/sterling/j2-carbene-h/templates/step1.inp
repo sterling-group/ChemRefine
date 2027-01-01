@@ -1,0 +1,15 @@
+! Opt Freq UKS GuessMix B3LYP D3BJ def2-SVP TightSCF
+%cpcm
+ epsilon 4.0
+end
+%basis
+ NewGTO Fe "def2-TZVP" end
+end
+
+%freq
+ Temp 298.0
+ QuasiRRHO true
+ QRRHORefFreq 100
+end
+%pal nprocs 4 end
+%maxcore 2000

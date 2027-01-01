@@ -83,6 +83,11 @@ def _command(cluster: bool, script: str, *args: str) -> str:
     return "bash -lc " + shlex.quote(cmd)
 
 
+def probe_command(cluster: bool, script: str) -> str:
+    """Share the installer's interpreter selection with trusted engine_programs probes."""
+    return _command(cluster, script)
+
+
 def _platform(host: str, cluster: bool) -> str:
     """Resolve the remote ABI before downloading anything on the desktop."""
     result = subprocess.run(  # noqa: S603 - fixed SSH probe and a saved target
@@ -113,7 +118,7 @@ def _read(stream: BinaryIO, log: Journal) -> bool:
             stage = event[2].decode()
             if stage in MESSAGES and stage not in {"complete", "failed"}:
                 log.emit(stage, int(event[3]), int(event[4]))
-                ready = stage == "ready"
+                ready = stage == ("compatible" if log.layout == "check" else "ready")
         if ready and line.strip() == f"chemrefine-worker {__version__}".encode():
             return True
     return False
@@ -157,29 +162,52 @@ def _transfer(host: str, command: str, data: bytes | BinaryIO, log: Journal) -> 
         raise ConfigError("Missing worker acknowledgement. Check the host before retrying.")
 
 
-def _send(host: str, cluster: bool, log: Journal) -> None:
+def _send(host: str, cluster: bool, log: Journal, reviewed: compute.Target | None = None) -> None:
     """Verify the complete local transfer before opening the installer connection."""
+
+    def check_target() -> None:
+        """Revalidate the saved target after possible waits for wheel downloads."""
+        if reviewed is not None and compute.get_target(log.name) != reviewed:
+            raise ConfigError("The profile changed during setup. Review the destination again.")
+
     body, digest = _wheel()
     args = (__version__, digest, log.extra, str(log.minutes), log.attempt, str(len(body)))
     script = SCRIPT.read_text("utf-8")
     layout = [log.layout] if log.layout else []
+    if log.layout in {"check", "engines"}:
+        from chemrefine import environments
+
+        extras = tuple(log.extra.split(","))
+        probes = environments.probes()
+        modules = sorted({m for name in extras if name != "core" for m in probes[name]})
+        minors = worker_wheels.supported_minors(body, extras)
+        layout.extend([",".join(modules), ",".join(map(str, minors))])
     if log.mode == "offline":
         log.emit("detecting")
+        check_target()
         abi = _platform(host, cluster)
         with tempfile.TemporaryFile() as packet:
             packet.write(body)
             proof = worker_wheels.assemble(abi, log.extra, packet, log.emit)
             packet.seek(0)
+            check_target()
             _transfer(host, _command(cluster, script, *args, proof, *layout), packet, log)
     else:
+        check_target()
         _transfer(host, _command(cluster, script, *args, "-", *layout), body, log)
     if log.layout:
+        profile = compute.get_target(log.name)
+        if (
+            profile.host != host
+            or (profile.kind == "cluster") != cluster
+            or (reviewed is not None and reviewed != profile)
+        ):
+            raise ConfigError("The profile changed during setup. The new worker was not selected.")
+        if log.layout == "check":
+            return
         selected = worker_registry.Runtime(
             wheel=digest, extra=log.extra, generation=log.attempt if log.layout == "repair" else ""
         )
-        profile = compute.get_target(log.name)
-        if profile.host != host or (profile.kind == "cluster") != cluster:
-            raise ConfigError("The profile changed during setup. The new worker was not selected.")
         worker_registry.remember(profile, selected)
         log.worker = selected.python
 
@@ -202,8 +230,13 @@ class Installation:
 
         if confirm is not True:
             raise ConfigError("Confirm the private worker installation first.")
-        if extra != "core" and extra not in known_backend_extras():
-            raise ConfigError("Choose one registered backend or just the core worker.")
+        names = extra.split(",") if layout in {"check", "engines"} else [extra]
+        if extra != "core" and not (
+            1 <= len(names) <= 32
+            and names == sorted(set(names))
+            and set(names) <= known_backend_extras()
+        ):
+            raise ConfigError("Choose registered engine packages or just the core worker.")
         if (
             mode not in ("online", "offline")
             or type(timeout_minutes) is not int
@@ -216,6 +249,7 @@ class Installation:
         if not target.host:
             raise ConfigError("Choose a saved SSH or Remote Slurm target.")
         self.host = target.host
+        self.target = target
         self.cluster = target.kind == "cluster"
         try:
             self.log = Journal(name, extra, mode, timeout_minutes, notify)
@@ -229,7 +263,10 @@ class Installation:
         """Stop on any failure. Never retry an installation automatically."""
         message = ""
         try:
-            _send(self.host, self.cluster, self.log)
+            if self.log.layout in {"check", "engines"}:
+                _send(self.host, self.cluster, self.log, self.target)
+            else:
+                _send(self.host, self.cluster, self.log)
         except ConfigError as exc:
             message = str(exc)
         except subprocess.TimeoutExpired:
@@ -245,7 +282,7 @@ class Installation:
     def snapshot(self) -> dict[str, Any]:
         """Return the log and advertise the worker path only after a verified acknowledgement."""
         state = self.log.snapshot()
-        if state["state"] == "complete":
+        if state["state"] == "complete" and self.log.layout != "check":
             state.update(python=self.log.worker or worker_python(), version=__version__)
             if self.log.worker:
                 key = self.log.worker.split("/")[-3]
@@ -254,6 +291,45 @@ class Installation:
                     "label": f"{self.log.extra} · {__version__} · {key.split('-')[-1][:8]}",
                 }
         return state
+
+
+def manage_set(
+    name: str,
+    host: str,
+    extras: tuple[str, ...],
+    mode: str,
+    timeout_minutes: int,
+    progress: Callable[[str], None],
+    *,
+    check: bool,
+) -> str:
+    """Resolve or install a reviewed group for one saved SSH or Slurm profile."""
+    if (
+        type(check) is not bool
+        or not isinstance(extras, tuple)
+        or not 1 <= len(extras) <= 32
+        or any(
+            not isinstance(item, str) or not re.fullmatch("[a-z][a-z0-9-]{0,63}", item)
+            for item in extras
+        )
+    ):
+        raise ConfigError("Choose registered engine packages and a setup action.")
+    task = Installation(
+        name,
+        confirm=True,
+        extra=",".join(extras),
+        mode=mode,
+        timeout_minutes=timeout_minutes,
+        layout="check" if check else "engines",
+        notify=progress,
+    )
+    if task.host != host:
+        raise ConfigError("The saved SSH alias changed. Refresh the target first.")
+    task.run()
+    result = task.snapshot()
+    if result["state"] != "complete":
+        raise ConfigError(result["message"])
+    return "" if check else str(result["python"])
 
 
 def install(
@@ -289,6 +365,11 @@ class DesktopSetup:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._task: Installation | None = None
+
+    def running(self) -> bool:
+        """Check for an active Compute installer before starting a Tools batch."""
+        with self._lock:
+            return self._task is not None and self._task.snapshot()["state"] == "running"
 
     def start(
         self,

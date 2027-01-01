@@ -176,6 +176,8 @@ mlip = ["chemrefine[mlip-fairchem]"]
 # path also needs the server, so cross-reference `[server]`.
 pyscf = [
     "pyscf>=2.6",
+    # 2.15.1 has no Apple Silicon wheel. Its source build lacks libxcfun.patch.
+    "pyscf!=2.15.1; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "chemrefine[server]",
 ]
 # GPU SCF path (`run_dft(..., want_gpu=True)` in pyscf/_runtime). The bare
@@ -372,6 +374,7 @@ include = [
     "/pyproject.toml",
     "/hatch_build.py",
     "/packaging/desktop/sign_release.py",
+    "/packaging/desktop/portable_worker.py",
     "/packaging/desktop/audit.py",
     "/packaging/desktop/locks",
     "/packaging/desktop/python.json",

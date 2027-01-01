@@ -1,0 +1,9 @@
+! TightOpt DefGrid3 Freq wB97X-D4 def2-SVP CPCM(acetonitrile) TightSCF
+
+%freq
+ Temp 298.15
+ QuasiRRHO true
+ QRRHORefFreq 100
+end
+%pal nprocs 4 end
+%maxcore 2000

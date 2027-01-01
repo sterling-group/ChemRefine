@@ -47,6 +47,14 @@ keeps the same workflow features and removes the native planner and build toolin
 
 ## Download ChemRefine Desktop
 
+For this branch, look for **QUAC Desktop** in the
+[fork's releases](https://github.com/quac88/ChemRefine/releases).
+Open the assets and choose an installer for your system. Verify the Sterling
+commit in the release notes. A build-only run leaves installers in the
+fork's Actions tab under **QUAC Desktop**
+without creating a release. The standalone build includes the engine manager
+and update checks. Preview installers are unsigned and lack Apple notarization.
+
 To open this branch in its own window without the standalone installer,
 use [uv](https://docs.astral.sh/uv/getting-started/installation/) to install
 the GUI once, then run `chemrefine gui`.
@@ -62,15 +70,18 @@ for the same desktop in a browser tab. On an SSH host, use
 
 | In ChemRefine Desktop | Start here |
 | --- | --- |
+| [Paper examples](docs/tutorials/library.md) | Browse six papers and preprints, 15 cases and 150 reconstructed calculations. |
+| [Qiskit](docs/tutorials/qiskit-gui.md) | Prepare a local quantum calculation or review a saved IBM Quantum workflow. |
+| [Electronic structure](docs/running/electronic-workspace.md) | Optimize a structure, compare spin states and fit magnetic exchange. |
 | [Monitor](docs/running/monitor.md) | Follow a saved optimization, inspect convergence and review recovery options. |
 | [Studies](docs/running/desktop-studies.md) | Prepare a parameter sweep, compare signed errors, cluster conformers and prepare supporting information. |
 | [Geometry](docs/running/geometry.md) | Track atoms and changing contacts, preview constraints and export molecular drawings. |
 | [Visuals](docs/running/desktop-visuals.md) | Inspect orbital and density cubes or plot IR, Raman and UV-Vis data. |
 
-[Download the desktop preview](https://github.com/quac88/ChemRefine/releases) for Windows x64,
-Apple silicon or Intel macOS, and Ubuntu x64. Choose **main** for the default edition
-or **python** for the Python-only planner. The installers include Python and the desktop
-libraries. Preview builds lack Windows publisher signatures and Apple notarization.
+Installers include Python and the desktop libraries for Windows x64,
+Apple silicon or Intel macOS, and Ubuntu x64. The word **main** in the QUAC
+installer filename identifies the package edition. The application source
+comes from Sterling's `feat/quac-desktop` branch.
 See [installation and removal instructions](packaging/desktop/README.md).
 
 ### Run from source

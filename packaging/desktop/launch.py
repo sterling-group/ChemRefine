@@ -122,6 +122,22 @@ def self_test(exe: Path, workspace: Path) -> None:
 
     identity = desktop_updates.identity()
     check(identity.build == info["desktop_build"], "Wrong updater identity")
+    studies = [row for row in workflows.search() if row.get("paper")]
+    check(len(studies) == 150, "Missing Sterling study records")
+    for row in studies:
+        inputs = workflows.files(row["id"], version=row["version"])
+        check(set(inputs) == set(row["files"]), "Missing Sterling study inputs")
+    panel = Path(chemrefine.__file__).parent / "engines/qiskit/panel"
+    for name in (
+        "gui.js",
+        "gui.css",
+        "workflow.html",
+        "step.html",
+        "results.html",
+        "nav.html",
+        "tab.html",
+    ):
+        check((panel / name).is_file(), f"Missing quantum panel asset {name}")
     check(qualification.run("core", lambda _: None)["passed"], "Scientific contract check failed")
     child = subprocess.run(  # noqa: S603 - bundled executable, fixed offline probe
         [exe, "-I", "-B", "-X", "utf8", "-m", "chemrefine", "engines", "--json"],

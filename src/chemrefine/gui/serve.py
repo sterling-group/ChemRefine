@@ -192,6 +192,7 @@ def desktop_session(
         try:
             yield _url(port, code), pulse
         finally:
+            app.extensions["vendor_setup"].close()
             stop.set()
             thread.join()
             app.extensions["electronic_jobs"].close()

@@ -176,6 +176,7 @@ def stage(args: argparse.Namespace) -> None:
         raise ValueError(
             "Signed channels require a trusted update key. Stable requires a final version."
         )
+    owner = "sterling-group" if os.environ.get("QUAC_STERLING_SOURCE") == "1" else "quac88"
     manifest = {
         "channel": channel,
         "update_public_key": public if channel != "preview" else None,
@@ -185,7 +186,7 @@ def stage(args: argparse.Namespace) -> None:
         "edition": edition,
         "version": VERSION,
         "revision": args.revision,
-        "source": f"https://github.com/quac88/ChemRefine/tree/{args.revision}",
+        "source": f"https://github.com/{owner}/ChemRefine/tree/{args.revision}",
         "target": target,
         "native_planner": native,
         "python": runtime,

@@ -229,6 +229,9 @@ _CORE_MAY_NAME: dict[str, str] = {
     "which is naming them",
     "data/workflows.toml": "catalog titles and descriptions identify the engines taught by "
     "the bundled examples",
+    "data/sterling/METHODS.md": "publication protocols identify required software and options",
+    "data/sterling/NOTICE.md": "attribution names the original programs and their license terms",
+    "data/sterling/VALIDATION.md": "numerical comparisons identify the engines actually tested",
     "data/agent_guide.md": "tells an agent which shipped engine serves which job, which it "
     "cannot do without their names",
 }

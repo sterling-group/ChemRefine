@@ -113,7 +113,7 @@ def main() -> None:
                                         select("Jobs")
                                         wait_for("Refresh jobs")
                                         select("Tools")
-                                        wait_for("View checks")
+                                        wait_for("Engine packages")
                                         select("Validation")
                                         wait_for("Scientific contracts")
                                         select("Run checks")

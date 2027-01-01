@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from qiskit_billing_stub import offline_binding
 
 from chemrefine.engines.qiskit.journal import read_journal
 from chemrefine.engines.qiskit.runtime import build_runtime_resource
@@ -227,7 +228,7 @@ def test_real_executor_known_noise_correction_preserves_signed_normalization(
     randomizations = 1024 if protocol == "pec" else 4096
     nominal_shots = randomizations * 16
     options = RuntimeEstimatorOptions(
-        backend_name="synthetic_calibration",
+        backend_name=backend.name,
         trex=False,
         noise_learning={"enabled": True},
         default_shots=nominal_shots,
@@ -251,6 +252,11 @@ def test_real_executor_known_noise_correction_preserves_signed_normalization(
     estimator.options.simulator.layer_noise_model = [(layers[0], noise)]
 
     class KnownCalibration:
+        mode = None
+
+        def backend(self):
+            return backend
+
         def __init__(self, **kwargs):
             assert kwargs["mode"] is backend
 
@@ -263,12 +269,19 @@ def test_real_executor_known_noise_correction_preserves_signed_normalization(
             )
 
     monkeypatch.setattr(noise_learner_v3, "NoiseLearnerV3", KnownCalibration)
+    bound = offline_binding(monkeypatch, backend)
     adapter = RuntimePrimitive(
-        estimator, options, RequestJournal(tmp_path), kind="estimator", backend=backend
+        estimator,
+        options,
+        RequestJournal(tmp_path),
+        kind="estimator",
+        backend=backend,
+        service=bound.service,
+        binding=bound,
     )
     from chemrefine.hardware_access import allow_hardware
 
-    with allow_hardware("synthetic_calibration"):
+    with allow_hardware(backend.name):
         job = adapter.run([pub])
     result = job.result()[0]
     # The public PrimitiveJob base returns the same completed local execution's

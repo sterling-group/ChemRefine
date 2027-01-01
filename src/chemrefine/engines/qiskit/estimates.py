@@ -52,6 +52,7 @@ def _target(kind: str, controls: RuntimeOptions) -> dict[str, Any]:
     """Expose budget and placement only. Exclude account selectors, tokens and job IDs."""
     return {
         "primitive": kind,
+        "free_only": controls.free_only,
         "backend": controls.backend_name or controls.fake_backend,
         "mode": controls.mode,
         "placement": "retrieve"
@@ -247,6 +248,70 @@ def estimate_work(config: Config) -> dict[str, Any]:
     }
 
 
+def estimate_usage(
+    config: Config,
+    account_name: str | None,
+    instance: str | None,
+    *,
+    first_step: int = 1,
+    include_binding: bool = False,
+) -> dict[str, Any]:
+    """Use the configuration's exact targets for explicit read-only balance checks."""
+    from chemrefine.engines.qiskit.hardware import list_devices
+
+    targets = [
+        control
+        for step in plan_inputs(config).steps
+        if step.engine == "qiskit" and step.step >= first_step
+        for control in runtime_controls(step).values()
+        if control.backend_name and not control.retrieve_job_ids
+    ]
+    if not account_name or any(t.account_name != account_name for t in targets):
+        raise ConfigError(
+            "The estimate requires the same explicit saved account as every new IBM job."
+        )
+    if targets:
+        configured = targets[0].instance
+        if any(t.instance != configured for t in targets) or (
+            instance is not None and instance != configured
+        ):
+            raise ConfigError("The estimate must use the same instance as every new IBM job.")
+        instance = configured
+    inventory = list_devices(
+        account_name=account_name, instance=instance, include_binding=include_binding
+    )
+    available = {
+        row["name"]
+        for row in inventory["backends"]
+        if row["operational"] and row["status"] == "active"
+    }
+    if any(t.backend_name not in available for t in targets):
+        raise ConfigError(
+            "A requested IBM backend is not active on the selected account and instance."
+        )
+    usage: dict[str, Any] = inventory["usage"]
+    if targets:
+        from chemrefine.engines.qiskit.access import check_policy
+
+        for target in targets:
+            check_policy(
+                usage, free_only=target.free_only, mode=target.mode, instance=target.instance
+            )
+    return usage
+
+
+def format_usage(usage: Mapping[str, Any]) -> str:
+    """Display native provider units without implying a fixed time conversion."""
+    amounts = "  ".join(
+        f"{key}=" + ("unknown" if usage[key + "_ru"] is None else str(usage[key + "_ru"]))
+        for key in ("allocation", "limit", "consumed", "remaining")
+    )
+    text = f"Active instance · plan={usage['plan']} · resource units (RU)\n{amounts}"
+    if usage["limit_reached"]:
+        text += "\nIBM reports a usage limit reached. The shared plan may be exhausted."
+    return text
+
+
 def format_estimate(data: Mapping[str, Any]) -> str:
     """Distinguish provider requests, local work, unknown counts and authorization."""
 
@@ -268,6 +333,12 @@ def format_estimate(data: Mapping[str, Any]) -> str:
                 f"{provider['max_nominal_shots']} nominal shots, "
                 f"{provider['max_execution_time_seconds_per_job']} s/job"
             )
+            if provider["placement"] == "hardware":
+                lines.append(
+                    "    Open Plan only"
+                    if provider["free_only"]
+                    else "    WARNING: paid plans permitted"
+                )
     total = data["hardware"]
     lines.append(
         f"Real QPU · estimated jobs={show(total['runtime_jobs'])} · "
@@ -284,8 +355,6 @@ def format_estimate(data: Mapping[str, Any]) -> str:
             "Allocation not queried. Use --account-name for an explicit read-only IBM query."
         )
     else:
-        lines.append(f"Active instance remaining seconds: {show(usage['remaining_seconds'])}")
-        if usage["limit_reached"]:
-            lines.append("IBM reports a usage limit reached. The shared plan may be exhausted.")
+        lines.append(format_usage(usage))
     lines.append("No jobs submitted. Nominal shots are not a cost or physical shot guarantee.")
     return "\n".join(lines)

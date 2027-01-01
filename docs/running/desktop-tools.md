@@ -5,6 +5,12 @@ The standalone application includes two views for operations that cross workflow
 installation and runs local reference calculations. Both use the desktop's
 authenticated local session.
 
+For engine installation and update checks, open a standalone **QUAC Desktop**
+package. See the [desktop installation guide](../get-started/install.md#install-the-desktop-preview).
+A source or wheel installation provides diagnostics in Tools. It lacks the
+bundled application and worker checksums needed to install or switch engines.
+Install the desired Python extras in that environment directly if using a wheel.
+
 ## Find work after a restart
 
 Open **Jobs** and search by profile, run ID, destination, or job number. Filter by
@@ -31,20 +37,99 @@ A disconnected request may have reached the scheduler. Never launch a second
 job to retrieve the first. Keep the local run directory and the original SSH
 profile. If a receipt is unreadable, preserve it before attempting a repair.
 
-## Manage an engine
+## Manage engines
 
-1. Open **Tools → Engines**. Search for the engine or optional component.
-2. On a supported Mac or Linux computer choose **Install**. The desktop
-   creates a private environment, checks dependencies and imports the
-   engine's declared libraries. Allow enough space for a second copy during
-   repair. Some machine learning packages are several gigabytes.
-3. Choose **Verify** to retest imports. Use **Repair** to build a separate
-   copy. The previous choice stays active if the new copy fails. Under
-   **Previous copies**, verify and switch back to an earlier copy made by
-   this build.
-4. Confirm the method, license, model weights, accelerator and data
-   requirements of the actual workflow. The executable list checks PATH.
-   Configure separately licensed applications using Builder.
+1. Save each remote computer in **Compute**. Use an SSH profile for QUAC and a
+   **Remote Slurm** profile for Ganymede 2. On your Mac, **This computer** is local.
+2. Open **Tools → Engines** and check the engine packages you want. Under
+   **Install on**, select one or more computers. Check the package source
+   shown for each. **Automatic** uses the offline catalog for supported
+   individual selections on recognized G2 hosts. A combined set of multiple
+   packages needs a host with package index access. Choosing offline explicitly
+   stops setup if the selection is unsupported.
+3. Choose **Separate environments** for one isolated environment per package on
+   each machine. Choose **Combined environment** to share dependencies on each
+   machine. For instance, PySCF and Qiskit on three machines create six
+   separate environments or three combined ones.
+4. Choose **Check compatibility**. Each selected computer checks the requested
+   dependencies in a temporary environment. This can download large wheels,
+   take time and use temporary disk space. A combined conflict blocks installation.
+   Try separate environments or reduce the selection and check again.
+5. Review the results and choose **Install selected** within 30 minutes. Keep
+   the app open. Setup proceeds one environment at a time. A failure stops
+   remaining installs, and earlier verified environments remain available.
+   Changing a destination, package, source or layout requires a matching check.
+6. For local packages, **Verify** retests the imports. **Repair** builds a new
+   copy. Under **Previous copies**, verify and switch back to a saved copy.
+   For SSH and Slurm, the last verified environment on each profile becomes
+   its default. Switch under **Compute → Set up worker → Environment for new jobs**
+   and test the connection before use. For the pinned Slurm water check, use a
+   separate offline CPU PySCF worker.
+
+Compatibility checks cover Python, wheel availability and dependency resolution.
+Installation checks the resulting packages and imports. Confirm the actual
+workflow's license, model weights, hardware and data requirements separately.
+
+### ORCA and Q-Chem
+
+In **Tools → Engines → External programs**, choose **This computer**, a
+saved SSH server or a **Remote Slurm** profile. Select **Set up ORCA** or
+**Set up Q-Chem**. ChemRefine looks for a local installation automatically.
+For a server, choose **Find installation** and confirm the connection.
+
+**Already installed?** Review the discovered paths. On your Mac you can
+also choose the installation folder. On a server, enter an absolute folder
+or executable path on that host and choose **Check paths**. If multiple
+versions are detected, select the one you want.
+
+- ORCA needs `orca` and `orca_2json` together.
+- For Q-Chem, choose the folder containing `bin/qchem` and `qcaux`.
+  You can specify the launcher, installation root (`qc`) and auxiliary
+  folder (`qcaux`) individually for a nonstandard layout.
+
+**Install on this computer** from the native Mac or Linux desktop.
+Choose **This computer** and follow the appropriate flow.
+
+- **ORCA** — sign in or register at [FACCTs](https://www.faccts.de/customer)
+  or the [academic ORCA portal](https://orcaforum.kofo.mpg.de/filebase/).
+  Download the correct `.run` installer for your processor. Select
+  **Choose installer** and pick that file. Use only a trusted original
+  download. ChemRefine checks its format, platform and permissions and
+  binds the selection to its checksum. It cannot verify the publisher.
+- **Q-Chem** — select **Get installer**. ChemRefine downloads the
+  [official installer](https://www.q-chem.com/install/) and checks its
+  SHA-256 against this build. If it has changed, setup stops. Have your
+  registration email and order number ready or use the trial link.
+
+Review the new location and select **Install and link**. Your approval
+applies once to the displayed file. The installer runs with your user
+permissions and may download more files or update your account settings.
+ChemRefine supplies a fresh installation folder under `~/ChemRefine-Programs`
+and checks it before linking. Answer the vendor’s questions in Tools. You
+decide whether to accept the terms. Sign in only on the vendor’s site and
+never enter a password into an installer question. The desktop keeps the
+current question in memory. The vendor may create logs or transmit registration
+information as explained in its [guide](https://www.q-chem.com/install/linux-macos/).
+
+Keep the app open. **Stop setup** can leave partial files. Refreshing Tools
+reads the current installer state without launching another copy. If you
+chose another location, use **Choose folder** to link it. If the vendor
+emails a node-locked Q-Chem license, open **Manage → Add license file**
+for the new installation and select `qchem.license.dat`. The existing
+file, if any, stays in place. A linked installation still needs valid
+license access.
+
+For SSH and Remote Slurm, find and link an installation already provided
+on that computer. This control never deploys installers or licenses to servers.
+
+**Link** saves verified paths on your desktop for the selected computer.
+**Use in Builder** rechecks a saved link and shows what will change in your
+draft. Select the corresponding execution target before running. **Manage →
+Unlink** removes the shortcut while leaving existing workflows and installed
+files alone. The lookup checks files only. On Slurm it sees the login
+environment, so compute nodes may need different modules or license access.
+
+### Local installation
 
 For the CPU water example, choose `pyscf`. The supported Linux x86-64
 desktop reuses the verified wheel catalog. Other local installs use the
@@ -74,7 +159,7 @@ See [Apple's application security guidance](https://support.apple.com/en-us/1024
 
 ## Remote environments
 
-Use **Compute → Set up worker** on the intended target. A new installation
+For one target, **Compute → Set up worker** also offers individual installation. A new installation
 uses the package version, exact worker checksum and engine extra to select
 a folder. **Repair in a new folder** uses an additional unique ID. Only a
 verified setup changes the selection. Keep the original worker while a

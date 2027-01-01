@@ -22,11 +22,19 @@ session behavior on the service or billing. See the
 
 Select `fake_backend` for a local noisy fake backend. It requires neither an IBM
 account nor network access.
-To target hardware, replace `fake_backend` with `backend_name` and select an
-existing saved account using `account_name`, `channel` and/or `instance`. Credentials
-belong in IBM's account storage, never in ChemRefine YAML or job journals. Hardware
-jobs consume provider resources; this adapter does not submit during configuration
-validation, catalog inspection or result parsing.
+To target hardware, replace `fake_backend` with `backend_name` and give
+an explicit `account_name`. Supply an unambiguous `instance` selector if
+the account can reach multiple instances. Use `chemrefine:NAME` to reuse
+a saved Compute connection, or the exact name of a saved Runtime SDK
+account. Keep credentials in their respective stores and out of YAML
+and job journals. Configuration validation and result parsing stay offline.
+
+`free_only` defaults to `true`. Review the
+[Open Plan and resource unit checks](qiskit-hardware.md#authorize-a-specific-qpu)
+before attempting hardware execution. The GUI only supports Open Plan
+job or batch mode. A non-Open request through the CLI or Python API
+requires `free_only: false`, a named account, an exact instance CRN
+and a separate hardware grant.
 
 ## Configure a local provider
 
@@ -77,7 +85,7 @@ controls plus `default_shots`; estimator-only `resilience_level`, `trex`, `zne`,
 shots in the consuming workflow override `default_shots`.
 
 For hardware, remove `fake_backend` **and** `seed_simulator`, choose
-`backend_name`, and use the existing saved account selectors as needed. Exactly
+`backend_name`, and specify the saved account. Exactly
 one of `fake_backend` and `backend_name` is required. `device` describes the local
 worker allocation; Runtime components use `device: cpu`, including when they
 submit to a quantum device. Configuration validation does not contact that
@@ -93,7 +101,9 @@ Standalone callers must pass ISA circuits and apply their layout to observables.
 `seed_simulator` applies only to fake backends. The legacy local SDK ignores seed
 zero, so that combination is rejected.
 
-`mode` selects `job`, `session` or `batch`. New remote sessions and batches have their
+`mode` selects `job`, `session` or `batch`. Open Plan cannot create or reuse
+sessions. Exit any ambient Runtime mode before using job mode.
+New remote sessions and batches have their
 own journal records. `max_time` bounds a newly created mode, and `max_execution_time`
 sets the provider's per-job execution-time limit. Local fake backends do not enforce
 remote execution-time limits. `mode_id` reuses a caller-owned mode and requires

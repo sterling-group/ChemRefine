@@ -1,0 +1,47 @@
+# C4 | Two-coordinate cycloaddition saddle search
+# Migliaro, Weiss & Sterling (JCTC 2026) | https://doi.org/10.1021/acs.jctc.5c01881
+# Phenyl azide and norbornene cycloaddition. Relax the five highest points. Reoptimize and check three candidates. Inspect both C–N distances in the imaginary mode. Final energy follows the manuscript. Seed: Phenyl azide + norbornene, deposited saddle. Data: 10.1021/acs.jctc.5c01881.s002.
+# Coordinates and reference data adapted under CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/).
+input: ./seed.xyz
+template_dir: ./templates
+output_dir: ./outputs
+charge: 0
+multiplicity: 1
+dispatch: local
+max_cores: 4
+executables:
+  orca: /path/to/orca
+steps:
+- step: 1
+  name: scan
+  engine: orca
+  sample:
+    method: max
+    count: 5
+  on_failure: stop
+  operation: pes
+- step: 2
+  name: saddles
+  engine: orca
+  sample:
+    method: min
+    count: 3
+  on_failure: stop
+- step: 3
+  name: verify
+  engine: orca
+  sample:
+    method: min
+    count: 0
+  on_failure: stop
+  options:
+    target: ts
+    displacement_value: 1.0
+  nms: true
+- step: 4
+  name: refine
+  engine: orca
+  sample:
+    method: min
+    count: 1
+  on_failure: stop

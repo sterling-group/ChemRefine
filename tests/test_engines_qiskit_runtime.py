@@ -6,9 +6,14 @@ from typing import Any
 import numpy as np
 import pytest
 from pydantic import ValidationError
+from qiskit_billing_stub import INSTANCE, offline_binding
 
 from chemrefine.engines.qiskit.journal import RequestJournal, read_journal
-from chemrefine.engines.qiskit.runtime import RuntimePrimitive, fingerprint_pubs, sdk_options
+from chemrefine.engines.qiskit.runtime import (
+    RuntimePrimitive,
+    fingerprint_pubs,
+    sdk_options,
+)
 from chemrefine.engines.qiskit.runtime_options import (
     NoiseLearningOptions,
     PECOptions,
@@ -369,10 +374,13 @@ def mocked_runtime_sdk(monkeypatch):
     backend = BasicSimulator()
     backend.name = "ibm_a"
     backend.configuration = lambda: SimpleNamespace(simulator=False)
+    backend.status = lambda: SimpleNamespace(operational=True, status_msg="active")
 
     class Mode:
         def __init__(self, backend, max_time):
             self.session_id = "mode_id"
+            self.service = getattr(backend, "service", None)
+            self._instance = getattr(backend, "_instance", None)
             events.append(("mode", backend, max_time))
 
         def backend(self):
@@ -386,10 +394,33 @@ def mocked_runtime_sdk(monkeypatch):
             events.append(("existing", identifier, service))
             instance = object.__new__(cls)
             instance.session_id = identifier
+            instance.service = service
+            instance._instance = INSTANCE
             return instance
 
     class Service:
+        plan = "open"
+
+        def active_instance(self):
+            return INSTANCE
+
+        def instances(self):
+            return [{"crn": INSTANCE, "plan": self.plan, "name": "instance_name"}]
+
+        def usage(self):
+            return {"usage_limit_ru": 10, "usage_consumed_ru": 1, "usage_limit_reached": False}
+
+        def backends(self, *, name, instance, simulator):
+            assert instance == INSTANCE and simulator is False
+            value = self.backend(name)
+            value.service = self
+            value._instance = instance
+            return [value]
+
         def __init__(self, **kwargs):
+            self._account = SimpleNamespace(
+                instance=kwargs.get("instance"), list_instances=self.instances
+            )
             events.append(("service", kwargs))
 
         def backend(self, name):
@@ -397,14 +428,25 @@ def mocked_runtime_sdk(monkeypatch):
             return backend
 
     class Estimator:
-        def __init__(self, **kwargs):
-            events.append(("estimator", kwargs))
+        label = "estimator"
 
-    class Sampler:
         def __init__(self, **kwargs):
-            events.append(("sampler", kwargs))
+            self.mode = kwargs["mode"] if isinstance(kwargs["mode"], Mode) else None
+            events.append((self.label, kwargs))
+
+        def backend(self):
+            return backend
+
+        def run(self, pubs):
+            events.append(("run", len(pubs)))
+            return SimpleNamespace(job_id=lambda: "job-id")
+
+    class Sampler(Estimator):
+        label = "sampler"
 
     root = ModuleType("qiskit_ibm_runtime")
+    root.session = SimpleNamespace(get_cm_session=lambda: None)
+    monkeypatch.setitem(sys.modules, "qiskit_ibm_runtime.utils.default_session", root.session)
     root.Session = Mode
     root.Batch = Mode
     root.QiskitRuntimeService = Service
@@ -459,11 +501,14 @@ def test_remote_mode_creation_records_id_and_closes_owned_resource(
 ):
     from chemrefine.engines.qiskit.runtime import build_runtime_resource
 
+    if mode == "session":
+        mocked_runtime_sdk[1].QiskitRuntimeService.plan = "premium"
     settings = RuntimeEstimatorOptions(
         backend_name="ibm_a",
         account_name="saved_name",
         channel="ibm_quantum_platform",
-        instance="instance_name",
+        free_only=mode != "session",
+        instance=INSTANCE,
         mode=mode,
         journal_dir=str(tmp_path),
     )
@@ -481,9 +526,13 @@ def test_existing_mode_remains_caller_owned_and_factory_failure_closes_new_mode(
 ):
     from chemrefine.engines.qiskit import runtime
 
-    events, _ = mocked_runtime_sdk
+    events, sdk = mocked_runtime_sdk
+    sdk.QiskitRuntimeService.plan = "premium"
     settings = RuntimeEstimatorOptions(
         backend_name="ibm_a",
+        account_name="saved",
+        instance=INSTANCE,
+        free_only=False,
         mode="session",
         mode_id="existing",
         close_mode=False,
@@ -512,7 +561,7 @@ def test_factory_requires_durable_journal_and_supported_release_before_provider(
     from chemrefine.engines.qiskit import runtime
 
     monkeypatch.delenv("CHEMREFINE_PROVIDER_JOURNAL_DIR", raising=False)
-    settings = RuntimeEstimatorOptions(backend_name="ibm_a")
+    settings = RuntimeEstimatorOptions(backend_name="ibm_a", account_name="saved")
     with pytest.raises(ConfigError, match="journal_dir"):
         runtime.build_runtime_resource(settings, kind="estimator", device="cpu")
     with pytest.raises(ConfigError, match="device"):
@@ -571,6 +620,11 @@ def calibration_boundary(tmp_path, monkeypatch):
             return SimpleNamespace(model_dump_json=lambda: value.name + str(value.data))
 
     class Learner:
+        mode = None
+
+        def backend(self):
+            return backend
+
         def __init__(self, **kwargs):
             state.settings = kwargs
 
@@ -595,13 +649,25 @@ def calibration_boundary(tmp_path, monkeypatch):
         backend_name="ibm_test", pec={"enable": True}, noise_learning={"enabled": True}
     )
     ideal = StatevectorEstimator(seed=10)
+    backend = BasicSimulator()
+    backend.name = "ibm_test"
+    bound = offline_binding(monkeypatch, backend)
+    state.usage = bound.service.usage
     primitive = SimpleNamespace(
+        mode=None,
+        backend=lambda: backend,
         options=SimpleNamespace(resilience=SimpleNamespace(layer_noise_model=None)),
         find_unique_layers=lambda pubs, types: state.layers,
         run=ideal.run,
     )
     adapter = RuntimePrimitive(
-        primitive, settings, RequestJournal(tmp_path), kind="estimator", backend=BasicSimulator()
+        primitive,
+        settings,
+        RequestJournal(tmp_path),
+        kind="estimator",
+        backend=backend,
+        service=bound.service,
+        binding=bound,
     )
     from chemrefine.hardware_access import allow_hardware
 
@@ -679,6 +745,7 @@ def test_remote_mode_failure_retains_recovery_state(
     from chemrefine.engines.qiskit import runtime
 
     events, root = mocked_runtime_sdk
+    root.QiskitRuntimeService.plan = "premium"
     error: type[Exception]
 
     if failure == "create":
@@ -708,7 +775,12 @@ def test_remote_mode_failure_retains_recovery_state(
     with pytest.raises(error, match=match):
         runtime.build_runtime_resource(
             RuntimeEstimatorOptions(
-                backend_name="ibm_a", mode="session", journal_dir=str(tmp_path)
+                backend_name="ibm_a",
+                account_name="saved",
+                instance=INSTANCE,
+                free_only=False,
+                mode="session",
+                journal_dir=str(tmp_path),
             ),
             kind="estimator",
             device="cpu",
@@ -752,7 +824,14 @@ def test_runtime_rejects_different_backend_and_mode_before_primitive_creation(
     from chemrefine.engines.qiskit.runtime import build_runtime_resource
 
     events, sdk = mocked_runtime_sdk
-    settings = RuntimeEstimatorOptions(backend_name="ibm_a", journal_dir=str(tmp_path))
+    sdk.QiskitRuntimeService.plan = "premium"
+    settings = RuntimeEstimatorOptions(
+        backend_name="ibm_a",
+        account_name="saved",
+        instance=INSTANCE,
+        free_only=False,
+        journal_dir=str(tmp_path),
+    )
     with monkeypatch.context() as patch:
         patch.setattr(
             sdk.QiskitRuntimeService, "backend", lambda self, name: SimpleNamespace(name="other")
@@ -774,3 +853,228 @@ def test_runtime_rejects_different_backend_and_mode_before_primitive_creation(
         build_runtime_resource(existing, kind="estimator", device="cpu")
     assert not any(isinstance(e, tuple) and e[0] == "estimator" for e in events)
     assert not read_journal(tmp_path)
+
+
+def _remote(tmp_path, **settings):
+    """Construct an active job-mode estimator with mocked IBM transport."""
+    from chemrefine.engines.qiskit.runtime import build_runtime_resource
+
+    fields = {
+        "backend_name": "ibm_a",
+        "account_name": "saved",
+        "instance": INSTANCE,
+        "journal_dir": str(tmp_path),
+    }
+    return build_runtime_resource(
+        RuntimeEstimatorOptions(**(fields | settings)), kind="estimator", device="cpu"
+    )
+
+
+@pytest.mark.parametrize("value", ["false", "0", 0, 1, None])
+def test_free_only_is_a_real_boolean(value):
+    for typ in (RuntimeEstimatorOptions, RuntimeSamplerOptions):
+        with pytest.raises(ValidationError, match="free_only"):
+            typ(backend_name="ibm_a", free_only=value)
+        settings = typ(backend_name="ibm_a")
+        assert settings.free_only is True
+        assert "free_only" not in sdk_options(settings)
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["unnamed", "plan", "no-usage", "exhausted", "session", "missing", "paused", "non-operational"],
+)
+def test_block_before_creating_remote_work_or_journal(tmp_path, mocked_runtime_sdk, reason):
+    events, sdk = mocked_runtime_sdk
+    service = sdk.QiskitRuntimeService
+    config: dict[str, object] = {"mode": "batch"}
+    if reason == "unnamed":
+        config["account_name"] = None
+    if reason == "plan":
+        service.plan = "pay-as-you-go"
+    if reason == "no-usage":
+        service.usage = lambda self: {"usage_remaining_seconds": 600}
+    if reason == "exhausted":
+        service.usage = lambda self: {
+            "usage_limit_ru": 10,
+            "usage_consumed_ru": 10,
+            "usage_limit_reached": False,
+        }
+    if reason == "session":
+        config["mode"] = "session"
+    if reason == "missing":
+        service.backends = lambda self, **kw: []
+    if reason in {"paused", "non-operational"}:
+        backend = service().backend("ibm_a")
+        backend.status = lambda: SimpleNamespace(
+            operational=reason == "paused",
+            status_msg="internal" if reason == "paused" else "active",
+        )
+    with pytest.raises(ConfigError):
+        _remote(tmp_path, **config)
+    assert not read_journal(tmp_path)
+    assert all(event[0] in {"backend", "service"} for event in events)
+    if reason == "unnamed":
+        assert not events
+
+
+def test_guard_per_chunk_including_no_routing_switch(tmp_path, mocked_runtime_sdk):
+    events, _sdk = mocked_runtime_sdk
+    with _remote(tmp_path, max_pubs_per_job=1) as r:
+        remaining = iter((1, 0))
+        r.service.usage = lambda: {
+            "usage_limit_ru": 10,
+            "usage_consumed_ru": 10 - next(remaining),
+            "usage_limit_reached": False,
+        }
+        with pytest.raises(ConfigError, match="No resource units"):
+            r.run([(QuantumCircuit(1), {"Z": 1})] * 2)
+    assert events.count(("run", 1)) == 1
+    (record,) = read_journal(tmp_path)
+    assert record.state == "submitted" and record.job_id == "job-id"
+    assert INSTANCE not in next(tmp_path.glob("*.json")).read_text()
+
+
+@pytest.mark.parametrize(
+    "cause",
+    [
+        "ambient",
+        "switch",
+        "backend",
+        "no-binding",
+        "foreign-service",
+        "changed-mode",
+        "wrong-batch",
+    ],
+)
+def test_active_session_and_instance_are_rechecked_at_submission(
+    tmp_path, mocked_runtime_sdk, cause
+):
+    events, sdk = mocked_runtime_sdk
+    with _remote(tmp_path, mode="batch" if cause == "wrong-batch" else "job") as r:
+        before = read_journal(tmp_path)
+        if cause == "ambient":
+            sdk.session.get_cm_session = lambda: object()
+        if cause == "switch":
+            r.service.active_instance = lambda: "wrong"
+        if cause == "backend":
+            r.backend.name = "different"
+        if cause == "no-binding":
+            r.binding = None
+        if cause == "foreign-service":
+            r.service = object()
+        if cause == "changed-mode":
+            r.primitive.mode = object()
+        if cause == "wrong-batch":
+            r.mode._instance = "different"
+        with pytest.raises(ConfigError):
+            r.run([(QuantumCircuit(1), {"Z": 1})])
+        assert read_journal(tmp_path) == before
+    assert not any(event[0] == "run" for event in events)
+
+
+def test_after_calibration_exhaustion_refuses_energy(tmp_path, calibration_boundary):
+    adapter, state = calibration_boundary
+    state.usage.side_effect = [
+        {"usage_limit_ru": 10, "usage_consumed_ru": 1, "usage_limit_reached": False},
+        {"usage_limit_ru": 10, "usage_consumed_ru": 10, "usage_limit_reached": True},
+    ]
+    with pytest.raises(ConfigError, match="limit"):
+        adapter.run([(QuantumCircuit(1), {"Z": 1})])
+    (rec,) = read_journal(tmp_path)
+    assert rec.state == "completed" and rec.summary.kind == "noise_learner"
+    assert state.usage.call_count == 2
+
+
+def test_no_implicit_spend_when_retrieving_an_existing_job(
+    tmp_path, mocked_runtime_sdk, monkeypatch
+):
+    from chemrefine.hardware_access import allow_hardware
+
+    events, sdk = mocked_runtime_sdk
+    circuit = (QuantumCircuit(1), {"Z": 1})
+    with _remote(tmp_path) as r:
+        ids = r.run([circuit]).job_ids
+    sdk.QiskitRuntimeService.plan = "premium"
+    sdk.QiskitRuntimeService.usage = lambda self: pytest.fail("usage lookup on replay")
+    sdk.QiskitRuntimeService.job = lambda self, identifier: SimpleNamespace(
+        job_id=lambda: identifier
+    )
+    with allow_hardware(None), _remote(tmp_path, retrieve_job_ids=ids) as r:
+        assert r.run([circuit]).job_ids == ids
+        with pytest.raises(ConfigError, match="exhausted"):
+            r.run([circuit])
+    assert events.count(("run", 1)) == 1
+    assert len(read_journal(tmp_path)) == 1
+    monkeypatch.setattr(
+        sdk.QiskitRuntimeService, "backend", lambda *a: SimpleNamespace(name="other")
+    )
+    with pytest.raises(ConfigError, match="original physical"):
+        _remote(tmp_path, retrieve_job_ids=ids)
+
+
+def test_managed_profile_does_not_silently_change_channels():
+    with pytest.raises(ValidationError, match="ibm_quantum_platform"):
+        RuntimeSamplerOptions(
+            backend_name="ibm_a", account_name="chemrefine:lab", channel="ibm_cloud"
+        )
+
+
+def test_new_hardware_job_and_batch_use_checked_bindings(tmp_path, mocked_runtime_sdk):
+    events, _ = mocked_runtime_sdk
+    with _remote(tmp_path, mode="batch") as r:
+        assert r.run([(QuantumCircuit(1), {"Z": 1})]).job_ids == ("job-id",)
+    assert sorted(r.summary.kind for r in read_journal(tmp_path)) == ["batch", "estimator"]
+    assert events.count(("run", 1)) == 1
+
+
+def test_session_rechecks_plan_against_live_listing_before_energy(tmp_path, mocked_runtime_sdk):
+    events, _ = mocked_runtime_sdk
+    with _remote(tmp_path, mode="batch") as r:
+        r.service._account.list_instances = lambda: [{"crn": INSTANCE, "plan": "premium"}]
+        with pytest.raises(ConfigError, match="plan changed"):
+            r.run([(QuantumCircuit(1), {"Z": 1})])
+    assert events.count(("run", 1)) == 0
+    (rec,) = read_journal(tmp_path)
+    assert rec.summary.kind == "batch"
+
+
+def test_scoped_approval_rechecked_before_batch_and_submission(tmp_path, mocked_runtime_sdk):
+    """A later alias resolution or different service cannot borrow a reviewed grant."""
+    import hashlib
+
+    from chemrefine.hardware_access import allow_hardware
+
+    events, _ = mocked_runtime_sdk
+    expected = hashlib.sha256(INSTANCE.encode()).hexdigest()
+    wrong = hashlib.sha256(b"another-open-instance").hexdigest()
+    with (
+        allow_hardware("ibm_a", binding=wrong),
+        pytest.raises(ConfigError, match="instance changed"),
+    ):
+        _remote(tmp_path, mode="batch")
+    assert all(event[0] == "service" for event in events)
+    with allow_hardware("ibm_a", binding=expected), _remote(tmp_path) as resource:
+        with (
+            allow_hardware("ibm_a", binding=wrong),
+            pytest.raises(ConfigError, match="instance changed"),
+        ):
+            resource.run([(QuantumCircuit(1), {"Z": 1})])
+        assert not read_journal(tmp_path)
+        assert not any(event[0] == "run" for event in events)
+        resource.run([(QuantumCircuit(1), {"Z": 1})])
+    assert events.count(("run", 1)) == 1
+    assert expected not in next(tmp_path.glob("*.json")).read_text()
+
+
+def test_scoped_approval_also_covers_noise_learning(tmp_path, calibration_boundary):
+    """Refuse a mismatched calibration before journaling intent or contacting the learner."""
+    from chemrefine.hardware_access import allow_hardware
+
+    adapter, state = calibration_boundary
+    with (
+        allow_hardware("ibm_test", binding="0" * 64),
+        pytest.raises(ConfigError, match="instance changed"),
+    ):
+        adapter.run([(QuantumCircuit(1), {"Z": 1}, None, 0.1)])
+    assert not state.submissions and not read_journal(tmp_path)

@@ -1,0 +1,24 @@
+# H3 | Doublet surface · wB97M-V
+# Fernando & Sterling (arXiv preprint 2026) | https://doi.org/10.48550/arXiv.2609.28711
+# Collinear H2 + H atom transfer. Use the method-specific final energy in the raw output. The generic Q-Chem energy may be the SCF reference. Refine both the asymptote and saddle. Seed: Five symmetric-path samples. Data: 10.48550/arXiv.2609.28711.
+# ChemRefine workflow definitions, AGPL-3.0-or-later.
+input: ./seed.xyz
+template_dir: ./templates
+output_dir: ./outputs
+charge: 0
+multiplicity: 2
+dispatch: local
+max_cores: 4
+executables:
+  qchem: qchem
+steps:
+- step: 1
+  name: surface
+  engine: qchem
+  sample:
+    method: min
+    count: 0
+  on_failure: stop
+  options:
+    cores: 2
+    save: true

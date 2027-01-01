@@ -283,16 +283,55 @@ def test_the_template_driven_starters_render_the_real_geometry(tmp_path: Path):
 def _hands_the_species_to_its_code(template: str) -> bool:
     """Whether a step's charge and multiplicity reach what a script template *runs*.
 
-    Rendered with two numbers nothing else would put there, both must be constants of the
-    parsed program. A placeholder named in a comment is no part of it, and neither is one
-    inside a string.
+    Render with two numbers nothing else would put there. Also recognize the archived
+    templates' explicit integer conversions in calculator arguments. A comment or a bare
+    string never supplies a species.
     """
     charge, multiplicity = 97, 89
     values = {"CHARGE": charge, "MULTIPLICITY": multiplicity}
     script = Template(template)
     rendered = script.safe_substitute({n: values.get(n, 0) for n in script.get_identifiers()})
-    constants = [n.value for n in ast.walk(ast.parse(rendered)) if isinstance(n, ast.Constant)]
-    return charge in constants and multiplicity in constants
+    tree = ast.parse(rendered)
+    constants = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant)]
+    if charge in constants and multiplicity in constants:
+        return True
+
+    def converted(value: int) -> str:
+        """Match only int("digits") with exactly one argument."""
+        return ast.dump(ast.parse(f'int("{value}")', mode="eval").body)
+
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call):
+            continue
+        args = {k.arg: ast.dump(k.value) for k in call.keywords}
+        if args.get("charge") != converted(charge):
+            continue
+        if ast.unparse(call.func) == "MlipCalculator" and args.get("multiplicity") == converted(
+            multiplicity
+        ):
+            return True
+        if ast.unparse(call.func) == "gto.M" and args.get("spin") == ast.dump(
+            ast.parse(f'int("{multiplicity}") - 1', mode="eval").body
+        ):
+            return True
+    return False
+
+
+def test_archived_species_conversion_requires_the_calculator_arguments():
+    """Printed placeholders, strings, swapped fields and wrong spin offsets do not count."""
+    ml = 'MlipCalculator(charge=int("$CHARGE"), multiplicity=int("$MULTIPLICITY"))'
+    qc = 'gto.M(charge=int("$CHARGE"), spin=int("$MULTIPLICITY") - 1)'
+    assert _hands_the_species_to_its_code(ml)
+    assert _hands_the_species_to_its_code(qc)
+    for wrong in (
+        "# " + ml,
+        ml.replace("MlipCalculator", "print"),
+        ml.replace("multiplicity=", "other="),
+        ml.replace('int("$CHARGE")', '"$CHARGE"'),
+        qc.replace(" - 1", ""),
+        qc.replace("$MULTIPLICITY", "$CHARGE"),
+    ):
+        assert not _hands_the_species_to_its_code(wrong)
 
 
 def test_every_script_template_chemrefine_ships_hands_the_species_to_its_code(

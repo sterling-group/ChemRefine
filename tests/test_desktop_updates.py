@@ -112,6 +112,36 @@ def test_channel_edition_and_semantic_version_selection(app, monkeypatch):
         u.discover(app, pref)
 
 
+def test_quac_preview_links_the_sterling_source_to_its_installer_only(app):
+    """Fork builds may tag a controller revision only with one matching source record."""
+    item = offer(app)
+    entry = catalog(app, item)
+    entry["target_commitish"] = "c" * 40
+    assert u._candidate(app, "preview", entry) is None
+    name = f"sterling-source-{item.revision}.json"
+    marker = {
+        "name": name,
+        "state": "uploaded",
+        "browser_download_url": item.url(app).rsplit("/", 1)[0] + "/" + name,
+    }
+    assets = entry["assets"]
+    entry["assets"] = [*assets, marker]
+    assert u._candidate(app, "preview", entry) == item
+    for override in [
+        {"name": "sterling-source-short.json"},
+        {"name": name.replace(item.revision, "d" * 40)},
+        {"state": "starter"},
+        {"browser_download_url": "https://example.invalid/" + name},
+    ]:
+        assert (
+            u._candidate(app, "preview", {**entry, "assets": [*assets, marker | override]}) is None
+        )
+    assert u._candidate(app, "preview", {**entry, "assets": [*assets, marker, marker]}) is None
+    assert u._candidate(app, "preview", {**entry, "tag_name": "desktop-main-other"}) is None
+    assert u._candidate(app.model_copy(update={"edition": "python"}), "preview", entry) is None
+    assert u._candidate(app, "beta", entry) is None
+
+
 def test_verify_signed_assets_and_reject_bad_or_mismatched_proof(app, monkeypatch):
     signer = SigningKey.generate()
     target = app.model_copy(

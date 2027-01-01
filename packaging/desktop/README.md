@@ -1,6 +1,13 @@
 # Install ChemRefine Desktop
 
-Open [the fork's releases](https://github.com/quac88/ChemRefine/releases) and choose a **ChemRefine Desktop** preview. Expand **Assets** and download one file for your computer. The automatic source archives are for developers.
+Open [the fork's releases](https://github.com/quac88/ChemRefine/releases) and choose a **QUAC Desktop** preview with the desired Sterling revision. Expand **Assets** and download one file for your computer. The automatic source archives correspond to the fork's build instructions. The release notes link to the application source.
+
+The [manual workflow on the fork](https://github.com/quac88/ChemRefine/actions/workflows/quac-desktop.yml)
+builds Sterling's `feat/quac-desktop` branch. Its default is a build with downloadable
+artifacts. Enable publication only for a prerelease. See the
+[release guide](https://github.com/quac88/ChemRefine/blob/main/.github/quac/README.md)
+for the branch and revision controls. QUAC builds use the main edition and numbered
+refreshes starting at r1001. An older installer may require a manual first upgrade.
 
 Choose **main** for most installations. **python** is the edition from the integrated Python branch. It omits ChemRefine's Rust planner and toolchain. Only the main Linux x64 installer includes the compiled planner. Both editions bundle their own Python 3.12 runtime, desktop libraries and example workflows. Neither requires a separate Python installation, pip, Docker or a cloud account.
 
@@ -18,7 +25,7 @@ Desktop sessions use a private local webview. Windows uses WebView2 and macOS us
 
 ## Try it
 
-Desktop **2.0.0.dev4-r7** opens on **Home**. Choose **Single-point energy →
+Desktop **2.0.0.dev4-r9** opens on **Home**. Choose **Single-point energy →
 Prepare molecule → Load water**. Use the coordinates table to select the two
 hydrogens and the oxygen for a measurement. Choose an unused study folder,
 then **Create and open in Builder → Workflow map**. Inspect the roles and
@@ -63,6 +70,17 @@ duplicate protection, recovery and optional transfer to a saved workstation.
 
 ## Desktop refreshes
 
+Refresh 9 adds 150 Sterling Lab calculations under **Workflow library →
+Paper examples**. Choose one of six papers and preprints, then select a
+scientific case and a calculation. Read the method, citation and verification
+notes before opening a new study. The three original tutorials remain
+available through the publication selector.
+
+Refresh 8 uses scientific names in the task lists and keeps Projects local.
+Molecules displays imported atoms and uses connectivity from MOL, SDF and
+SMILES. XYZ previews show atoms only. The coordinates table is read-only.
+The pool form retains budgets and limits without a speed or cost selector.
+
 Refresh 7 links each Mac engine to the installed application’s bundled
 Python and verifies the destination before setting up pip. In Projects,
 Search reads the submitted fields directly. **Clear filters** resets them.
@@ -86,8 +104,7 @@ allows 180 seconds. Worker setup and submission are separate actions.
 
 ## Project recovery and cloud safety
 
-Use **Projects → Access & storage** for membership, storage accounting and
-restore points. Check a manual backup in a new project before relying on it.
+Use **Projects → Restore points** to manage local snapshots. Check a manual backup in a new project before relying on it.
 See [Projects](../../docs/running/team-gui.md). Use **Cloud → Review limits**
 before enabling any paid work. Read the [provider qualification guide](../../docs/running/cloud.md)
 for launch-host prerequisites, billing limits and recovery.

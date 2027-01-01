@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -31,8 +32,14 @@ def release(edition: str) -> dict[str, str]:
         and re.fullmatch(r"r[0-9]+", entry["build"])
     ):
         raise ValueError("Invalid worker release metadata")
+    label = entry["build"]
+    if os.environ.get("QUAC_STERLING_SOURCE") == "1":
+        run = os.environ.get("QUAC_DESKTOP_BUILD_NUMBER", "")
+        if edition != "main" or not re.fullmatch(r"[1-9][0-9]{0,11}", run):
+            raise ValueError("Expected a numbered QUAC desktop build of the main edition.")
+        label = f"r{1000 + int(run)}"
     return {
-        "build": VERSION + "-" + entry["build"],
+        "build": VERSION + "-" + label,
         "revision": pin["revision"],
         "sha256": pin["sha256"],
     }

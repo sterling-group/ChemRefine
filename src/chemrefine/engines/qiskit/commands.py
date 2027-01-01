@@ -1,4 +1,4 @@
-"""Read-only command group. Only explicit device discovery can query IBM."""
+"""Qiskit planning, offline verification and explicit IBM account management."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from typing import Annotated, Any, Never
 import typer
 
 from chemrefine.config import load_config
-from chemrefine.errors import ChemRefineError, refusal_text
+from chemrefine.errors import ChemRefineError, ConfigError, refusal_text
 
 app = typer.Typer(no_args_is_help=True)
 ConfigFile = Annotated[Path, typer.Argument(exists=True, dir_okay=False, readable=True)]
@@ -62,15 +62,9 @@ def devices(
         typer.echo(f"Unavailable status for {data['unavailable_status_count']} device(s).")
     usage = data["usage"]
     if usage["scope"] == "active_instance":
-        typer.echo("Active instance (seconds, — = unknown)")
-        typer.echo(
-            "  ".join(
-                f"{key}={_format(usage[key + '_seconds'], 2)}"
-                for key in ("allocation", "limit", "consumed", "remaining")
-            )
-        )
-        if usage["limit_reached"]:
-            typer.echo("Instance usage limit reached.")
+        from chemrefine.engines.qiskit.estimates import format_usage
+
+        typer.echo(format_usage(usage))
 
 
 @app.command()
@@ -85,14 +79,13 @@ def estimate(
     ] = None,
 ) -> None:
     """Estimate circuits, Runtime submissions and shots. Offline unless an account is specified."""
-    from chemrefine.engines.qiskit.estimates import estimate_work, format_estimate
+    from chemrefine.engines.qiskit.estimates import estimate_usage, estimate_work, format_estimate
 
     try:
-        data = estimate_work(load_config(config))
+        workflow = load_config(config)
+        data = estimate_work(workflow)
         if account_name is not None or instance is not None:
-            from chemrefine.engines.qiskit.hardware import list_devices
-
-            data["usage"] = list_devices(account_name=account_name, instance=instance)["usage"]
+            data["usage"] = estimate_usage(workflow, account_name, instance)
     except ChemRefineError as exc:
         _fail(exc)
     typer.echo(json.dumps(data, indent=2, allow_nan=False) if as_json else format_estimate(data))
@@ -146,3 +139,87 @@ def report(config: ConfigFile, as_json: Json = False) -> None:
                 )
             typer.echo("  " + " · ".join(details))
     typer.echo("SE is the standard error when available (— otherwise). Fake jobs run locally.")
+
+
+def _key() -> str:
+    """Read an IBM Cloud API key without an argument, shell history or echo fallback."""
+    import getpass
+    import warnings
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            return getpass.getpass("IBM Cloud API key (hidden): ")
+    except (OSError, EOFError, getpass.GetPassWarning, KeyboardInterrupt):
+        raise ConfigError("Use a private interactive terminal for hidden API key entry.") from None
+
+
+@app.command()
+def instances(as_json: Json = False) -> None:
+    """List IBM Quantum instances for a prompted key without saving it."""
+    from chemrefine.engines.qiskit.ibm import discover
+
+    try:
+        rows = discover(_key())
+    except ChemRefineError as exc:
+        _fail(exc)
+    if as_json:
+        typer.echo(json.dumps(rows, indent=2))
+    elif not rows:
+        typer.echo("No supported IBM Quantum instances found.")
+    else:
+        for row in rows:
+            typer.echo(f"{row['name']}  {row['region']}  {row['crn']}")
+
+
+@app.command()
+def connect(
+    name: str,
+    instance: Annotated[
+        str | None, typer.Option(help="Exact IBM instance CRN. Omit to select interactively.")
+    ] = None,
+) -> None:
+    """Verify access, then save a new named IBM Quantum account in the OS keyring."""
+    from chemrefine.engines.qiskit.ibm import connect as link_account
+    from chemrefine.engines.qiskit.ibm import discover
+
+    try:
+        key = _key()
+        if instance is None:
+            rows = discover(key)
+            if not rows:
+                raise ConfigError(
+                    "No supported IBM Quantum instances found. Check the API key and account."
+                )
+            if len(rows) == 1:
+                row = rows[0]
+                typer.echo(f"Using {row['name']} ({row['region']}).")
+            else:
+                for index, choice in enumerate(rows, 1):
+                    typer.echo(
+                        f"{index}. {choice['name']} ({choice['region']}) …{choice['crn'][-10:]}"
+                    )
+                number = typer.prompt("Instance number", type=int)
+                if not 1 <= number <= len(rows):
+                    raise ConfigError("Select a listed instance number.")
+                row = rows[number - 1]
+            instance = row["crn"]
+        backends = link_account(name, key, instance)
+    except ChemRefineError as exc:
+        _fail(exc)
+    typer.echo(f"Connected chemrefine:{name} ({len(backends)} devices).")
+    typer.echo(
+        f"Check plan and usage with chemrefine qiskit devices --account-name chemrefine:{name}"
+    )
+
+
+@app.command()
+def disconnect(name: str) -> None:
+    """Remove a local IBM keyring entry. The IBM account and SDK settings are unchanged."""
+    from chemrefine.engines.qiskit.ibm import disconnect as unlink_account
+
+    try:
+        unlink_account(name)
+    except ChemRefineError as exc:
+        _fail(exc)
+    typer.echo(f"Disconnected chemrefine:{name}.")

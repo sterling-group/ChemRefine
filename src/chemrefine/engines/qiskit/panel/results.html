@@ -1,0 +1,38 @@
+<div class="qp" id="q-results" :class="{active: cfg.steps.some(qIsQuantum)}"
+     x-effect="qResults(resultsStep, 0, savedPath, savedSource, runStatus, rawEdit, _timer, dirty())">
+  <p role="status" x-show="runStatus?.driver?.phase === 'starting'">
+    Starting the driver and checking IBM access and resource units…
+  </p>
+  <p role="alert" class="err" x-show="runStatus?.driver?.phase === 'failed'">
+    Driver failed (exit <span x-text="runStatus?.driver?.exit_code"></span>). Check the driver log above and the provider journal before retrying.
+    Saved results may be from an earlier run.
+  </p>
+  <p class="muted" role="status" x-show="qResultNote" x-text="qResultNote"></p>
+  <template x-if="qPage?.rows.length">
+    <div>
+      <div class="qrow">
+        <b x-text="'Quantum results · ' + qPage.method"></b>
+        <span class="muted" x-show="qPage.total > 1" x-text="(qPage.offset+1) + '–' + (qPage.offset+qPage.rows.length) + ' of ' + qPage.total"></span>
+        <button type="button" class="mini" x-show="qPage.offset" @click="qResults(resultsStep,qPage.offset-qPage.limit)">‹ previous</button>
+        <button type="button" class="mini" x-show="qPage.offset+qPage.rows.length < qPage.total" @click="qResults(resultsStep,qPage.offset+qPage.limit)">next ›</button>
+      </div>
+      <div class="qscroll">
+        <template x-for="row in qPage.rows" :key="row.structure_id ?? 'standalone'">
+          <div>
+            <h3 x-show="row.structure_id" x-text="'Structure ' + row.structure_id"></h3>
+            <div class="qstats">
+              <template x-for="(metric, pos) in row.metrics" :key="pos">
+                <div>
+                  <span x-text="metric.label"></span>
+                  <strong :title="String(metric.value)" x-text="qMetric(metric.value)"></strong>
+                  <small x-text="metric.unit"></small>
+                </div>
+              </template>
+            </div>
+          </div>
+        </template>
+      </div>
+      <p class="muted" x-show="qPage?.operation !== 'sp' && runResults?.rows.length">The energy table below tracks parent structures. See the quantum results above for this experiment.</p>
+    </div>
+  </template>
+</div>

@@ -1,0 +1,6 @@
+! XTB ALPB(water)
+%solvator
+ nsolv 30
+end
+%pal nprocs 4 end
+%maxcore 2000

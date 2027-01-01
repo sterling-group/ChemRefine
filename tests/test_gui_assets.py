@@ -3369,7 +3369,11 @@ _FILE_HARNESS = """
   const drawn = [];
   const gl = {
     stopAnimate(){}, labels: [], removeAllLabels(){}, removeAllModels(){},
-    addModel: (text) => { drawn.push(text); return { addPropertyLabels(){} }; },
+    addModel: (text, format, options) => {
+      if (format !== "xyz" || options?.assignBonds !== false) throw Error("Guessed XYZ bonds");
+      drawn.push(text);
+      return { addPropertyLabels(){} };
+    },
     setStyle(){}, addUnitCell(){}, mapAtomProperties(){}, zoomTo(){}, render(){}, resize(){},
   };
   // The REAL mountViewer runs, with only the bundle and the host element stubbed: it is
@@ -4479,8 +4483,8 @@ def test_catalog_shows_recorded_measurements_and_distinguishes_empty_from_unknow
     assert modes == ["Imaginary frequencies (cm⁻¹)", "-34.5, -22"]
 
 
-def test_projects_keep_local_data_off_the_service_until_explicit_action():
-    """Project navigation defaults to local. Only a signed, unchanged proposal is submitted."""
+def test_projects_are_local_and_only_submit_an_unchanged_signed_review():
+    """A stale service selection or remote approval may never send a project remotely."""
     out = _run_component_in_node("""
     (async()=>{
       const b=builder(), calls=[];
@@ -4493,13 +4497,13 @@ def test_projects_keep_local_data_off_the_service_until_explicit_action():
         if(url.endsWith("/api/catalog/search"))return {rows:[],limit:25,more:false};
         if(url.endsWith("/search"))return {records:[],more:false,limit:25};
         if(url.endsWith("/review"))return {review:{project:"water",actor:"lab",
-          identity:"host",kind:"result",remote:true},approval:"ticket"};
+          identity:"host",kind:"result",remote:false},approval:"ticket"};
         if(url.endsWith("/confirm"))return {revision:"copy",created:true};
         if(url.endsWith("/get"))return {
           summary:{revision:"copy",kind:"result"},document:{kind:"result"}};
       };
       await b.showPage("projects");
-      await b.connectTeam(true);
+      b.team.remote=true;await b.openProjects();
       await b.beginTeam("result");
       await b.confirmTeam();
       await b.reviewTeam();
@@ -4507,7 +4511,7 @@ def test_projects_keep_local_data_off_the_service_until_explicit_action():
       b.draft.confirmed=true;
       b.draft.workflow="changed"; await b.confirmTeam(); b.draft.workflow="";
       b.team.identity="other"; await b.confirmTeam(); b.team.identity="host";
-      b.team.remote=false; await b.confirmTeam(); b.team.remote=true;
+      b.draft.review.remote=true;await b.confirmTeam();b.draft.review.remote=false;
       await Promise.all([b.confirmTeam(),b.confirmTeam()]);
       console.log(JSON.stringify([calls,b.team.entry.summary.revision,b.draft.review,
         localStorage._d,sessionStorage._d]));
@@ -4515,7 +4519,7 @@ def test_projects_keep_local_data_off_the_service_until_explicit_action():
     """)
     calls, revision, review, persistent, session = json.loads(out)
     assert calls[0] == ["POST", "/api/team/projects", {"remote": False}]
-    assert ["POST", "/api/team/projects", {"remote": True}] in calls
+    assert all(body["remote"] is False for _, url, body in calls if url.startswith("/api/team/"))
     assert ["POST", "/api/catalog/search", {"offset": 0, "query": ""}] in calls
     assert "Private scientific result" not in out
     assert [c for c in calls if c[1].endswith("/confirm")] == [
@@ -4523,7 +4527,7 @@ def test_projects_keep_local_data_off_the_service_until_explicit_action():
             "POST",
             "/api/team/confirm",
             {
-                "remote": True,
+                "remote": False,
                 "project": "water",
                 "change": {"kind": "result", "revision": "r", "workflow": None},
                 "approval": "ticket",
@@ -4537,7 +4541,7 @@ def test_project_dataset_preserves_order_and_same_observation_shares_one_split()
     out = _run_component_in_node("""
     (async()=>{
       const b=builder();
-      b.page="projects"; b.team.project="water";
+      b.page="projects"; b.desktopMode=true; b.team.project="water";
       b.team.projects=[{project:"water",role:"contributor"}];
       b.team.entry={summary:{kind:"result",revision:"r1",title:"Sample"},
         document:{manifest:{steps:[{number:1,observations:[{structure_id:"first"},{structure_id:"second"}]}]}}};
@@ -4551,7 +4555,7 @@ def test_project_dataset_preserves_order_and_same_observation_shares_one_split()
       b.moveTeamMember(2,0);
       window.confirm=()=>false;await b.showPage("builder");
       console.log(JSON.stringify([request,b.draft.members.length,b.draft.review,b.draft.confirmed,
-         b.teamWrite(),b.teamManage(),b.page]));
+         b.teamWrite(),b.canManageBackups(),b.page]));
     })()
     """)
     request, count, review, approved, can_edit, can_manage, page = json.loads(out)
@@ -4565,25 +4569,82 @@ def test_project_dataset_preserves_order_and_same_observation_shares_one_split()
     assert can_edit and not can_manage and page == "projects"
 
 
-def test_project_page_discards_late_publication_and_disallows_writes_as_viewer():
+def test_project_page_discards_late_reviews_and_disallows_writes_as_viewer():
     out = _run_component_in_node("""
     (async()=>{
       const b=builder(), calls=[], replies=[];
       b.api=async(method,url,body)=>{ calls.push(url);return new Promise(r=>replies.push(r)); };
       b.page="projects"; b.team.project="water";b.team.actor="lab";b.team.identity="host";
-      b.team.entry={summary:{kind:"dataset",revision:"r1"}};
+      b.team.entry={summary:{kind:"result",revision:"r1"}};
       b.team.projects=[{project:"water",role:"viewer"}];
       for(const kind of ["dataset","result","workflow","publish","withdraw"])
         await b.beginTeam(kind);
-      b.staticMode=true; await b.teamFromLocal("workflow");await b.connectTeam(true);
+      b.staticMode=true; await b.teamFromLocal("workflow");await b.openProjects();
       b.staticMode=false; b.team.projects[0].role="maintainer";
-      const p=b.beginTeam("publish"); await b.showPage("builder");
-      replies[0]({review:{project:"water",remote:false,actor:"lab",identity:"host",kind:"publish"},approval:"stale"});
+      await b.beginTeam("dataset");
+      const p=b.reviewTeam(); await b.showPage("builder");
+      replies[0]({review:{project:"water",remote:false,actor:"lab",identity:"host",kind:"dataset"},approval:"stale"});
       await p; await b.confirmTeam();
       console.log(JSON.stringify([calls,b.page,b.draft.kind,b.draft.review,b.team.busy]));
     })()
     """)
     assert json.loads(out) == [["/api/team/review"], "builder", "", None, False]
+
+
+def test_local_projects_keep_backup_controls_and_reject_collaboration_actions():
+    markup = INDEX.read_text(encoding="utf-8")
+    for removed in (
+        "Team service",
+        "Team connection",
+        "Team access token",
+        "Review publication",
+        "Review withdrawal",
+        "Access &amp; storage",
+        "Project access",
+        "team.remote",
+    ):
+        assert removed not in markup
+    for retained in (
+        "Restore points",
+        "Back up project",
+        "Restore a snapshot",
+        "Reproduce in Builder",
+        "Trace provenance",
+        "Pin for comparison",
+        "Register workflow",
+        "New dataset",
+    ):
+        assert retained in markup
+    out = _run_component_in_node("""
+    (async()=>{
+      const b=builder(), calls=[];
+      b.desktopMode=true;b.page="projects";
+      Object.assign(b.team,{project:"lab",projects:[{project:"lab",role:"owner"}]});
+      b.api=async(method,url,body)=>{
+        calls.push([url,body]);
+        return {backups:{keep:5,copies:[]},members:["private"]};
+      };
+      b.privateRequest=async(route,body)=>{calls.push([route,body]);return {};};
+      window.confirm=()=>true;
+      for(const kind of ["publish","withdraw","limit","grant","revoke"]) {
+        await b.beginTeam(kind);
+        await b.reviewTeam();
+      }
+      await b.toggleRestorePoints();
+      const panel=[b.care.panel,b.care.keep];
+      for (const keep of [null, "", -1, 1.5, 31, 0]) { b.care.keep=keep; await b.retention(); }
+      await b.toggleRestorePoints();
+      console.log(JSON.stringify([calls,panel,b.care.panel,b.draft.kind,b.care.backups]));
+    })()
+    """)
+    calls, panel, closed, draft, backups = json.loads(out)
+    read = ["/api/team/management", {"project": "lab", "remote": False}]
+    assert calls == [
+        read,
+        ["project-tools", {"project": "lab", "action": "retention", "confirm": True, "keep": 0}],
+        read,
+    ]
+    assert panel == ["backups", 5] and not closed and not draft and backups is None
 
 
 def test_desktop_bootstrap_scrubs_launch_fragment_and_keeps_only_session_token():

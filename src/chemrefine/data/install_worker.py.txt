@@ -16,16 +16,38 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
+from email.parser import BytesParser
 from pathlib import Path
 
 os.umask(0o077)
 version, expected, extra, minutes, attempt, size, catalog_hash = sys.argv[1:8]
 layout = sys.argv[8:]
-if layout not in ([], ["isolated"], ["repair"]):
+checking = layout[:1] == ["check"]
+selection = extra.split(",")
+imports = []
+if checking or layout[:1] == ["engines"]:
+    if len(layout) != 3:
+        raise SystemExit(40)
+    imports = layout[1].split(",") if layout[1] else []
+    if (
+        not 1 <= len(selection) <= 32
+        or selection != sorted(set(selection))
+        or any(not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", item) for item in selection)
+        or ("core" in selection and extra != "core")
+        or (catalog_hash != "-" and len(selection) != 1)
+        or bool(imports) != (extra != "core")
+        or len(imports) > 256
+        or any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,127}", item) for item in imports)
+    ):
+        raise SystemExit(40)
+    if str(sys.version_info.minor) not in layout[2].split(","):
+        raise SystemExit(58)
+elif layout not in ([], ["isolated"], ["repair"]) or len(selection) != 1:
     raise SystemExit(40)
 if not (
     re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+(?:(?:[.]dev|a|b|rc|[.]post)[0-9]+)?", version)
-    and re.fullmatch(r"[a-z][a-z0-9-]{0,63}", extra)
+    and re.fullmatch(r"[a-z][a-z0-9-]{0,63}", selection[0])
     and re.fullmatch("[0-9a-f]{24}", attempt)
     and re.fullmatch("[0-9a-f]{64}", expected)
     and 1 <= int(minutes) <= 180
@@ -37,7 +59,9 @@ if not (3, 11) <= sys.version_info[:2] <= (3, 14):
 home = Path.home().resolve(strict=True)
 parent = home / ".local/share/chemrefine/workers"
 logs = parent.parent / "worker-logs"
-name = version + "-" + expected + "-" + extra if layout else version
+# Match worker_registry.Runtime.key; never put a combined requirement string in a path.
+key = "set-" + hashlib.sha256(extra.encode()).hexdigest()[:24] if len(selection) > 1 else extra
+name = version + "-" + expected + "-" + key if layout else version
 root = parent / (name + "-" + attempt if layout == ["repair"] else name)
 py = root / "bin/python"
 wheel = root / ("chemrefine-" + version + "-py3-none-any.whl")
@@ -109,7 +133,8 @@ PROBLEMS = {
     52: (b"certificate verify failed", b"connection refused", b"name resolution",
          b"timed out", b"network is unreachable", b"failed to establish a new connection"),
     53: (b"permission denied", b"read-only file system"),
-    54: (b"no matching distribution", b"could not find a version", b"resolutionimpossible"),
+    54: (b"no matching distribution", b"could not find a version", b"not a supported wheel"),
+    56: (b"resolutionimpossible", b"conflicting dependencies", b"dependency conflict"),
 }
 
 
@@ -165,6 +190,37 @@ def run(stage, args, error, deadline):
             raise SystemExit(next((key for key in PROBLEMS if key in seen), error))
 
 
+def compatible(tmp, body, files, deadline):
+    """Resolve using this host's Python. Never select a worker or alter a prior environment."""
+    sandbox = Path(tmp) / "check"
+    run("environment", [sys.executable, "-I", "-B", "-m", "venv", str(sandbox)], 41, deadline)
+    archive = sandbox / wheel.name
+    archive.write_bytes(body)
+    args = [sandbox / "bin/python", "-I", "-B", "-m", "pip", "--isolated",
+            "--disable-pip-version-check", "install", "--dry-run", "--ignore-installed",
+            "--only-binary=:all:", "--no-cache-dir", "--progress-bar", "off"]
+    if offline:
+        # --no-index alone still permits direct URL dependencies in package metadata.
+        for path in (archive, *files):
+            try:
+                with zipfile.ZipFile(path) as bundle:
+                    # setuptools also ships metadata inside its vendored libraries.
+                    # Only the wheel's single top-level distribution supplies requirements.
+                    (meta,) = [
+                        n for n in bundle.namelist()
+                        if n.count("/") == 1 and n.endswith(".dist-info/METADATA")
+                    ]
+                    headers = BytesParser().parsebytes(bundle.read(meta))
+                if any("@" in req for req in headers.get_all("Requires-Dist", [])):
+                    raise SystemExit(40)
+            except (ValueError, zipfile.BadZipFile):
+                raise SystemExit(40) from None
+        args += ["--no-index", *files]
+    args.append(str(archive) + ("[" + extra + "]" if extra != "core" else ""))
+    run("preview", args, 57, deadline)
+    emit("compatible")
+
+
 def install():
     emit("runtime", sys.version_info.minor, int(minutes))
     body = source.read(int(size))
@@ -177,6 +233,11 @@ def install():
             raise SystemExit(40)
         emit("validated", len(files), len(files))
         deadline = time.monotonic() + int(minutes) * 60
+        if checking:
+            # Keep executable files on the worker home filesystem, as /tmp can be noexec.
+            with tempfile.TemporaryDirectory(prefix=".chemrefine-check-", dir=home) as trial:
+                compatible(trial, body, files, deadline)
+            return
         try:
             root.mkdir(mode=0o700)
         except FileExistsError:
@@ -205,10 +266,12 @@ def install():
                     args += [str(wheel) + ("[" + extra + "]" if extra != "core" else "")]
                 run("installing", args, 45, deadline)
             run("checking", pip + ["check"], 46, deadline)
-            check = ("import chemrefine,chemrefine.remote_worker,chemrefine.cluster_worker,sys;"
-                     "from chemrefine.worker_wheels import verify_backend;verify_backend(sys.argv[2]);"
+            check = ("import chemrefine,chemrefine.remote_worker,chemrefine.cluster_worker,sys,importlib;"
+                     "from chemrefine.worker_wheels import verify_backend;"
+                     "[verify_backend(item) for item in sys.argv[2].split(',')];"
+                     "[importlib.import_module(name) for name in sys.argv[3:]];"
                      "sys.exit(chemrefine.__version__ != sys.argv[1])")
-            run("verifying", [py, "-I", "-B", "-c", check, version, extra], 46, deadline)
+            run("verifying", [py, "-I", "-B", "-c", check, version, extra, *imports], 46, deadline)
             if created:
                 (root / ".ready").write_text(extra)
         except BaseException:
@@ -226,14 +289,20 @@ def os_error(exc):
     return 55
 
 
-try:
+def open_journal():
+    if checking:
+        return tempfile.TemporaryFile(mode="w", encoding="ascii")
     for directory in (parent, logs):
         if directory.resolve() != directory:
             raise SystemExit(42)
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         if not secure(directory, 0o077 if directory == logs else 0o022):
             raise SystemExit(42)
-    with (logs / (attempt + ".jsonl")).open("x", encoding="ascii") as journal:
+    return (logs / (attempt + ".jsonl")).open("x", encoding="ascii")
+
+
+try:
+    with open_journal() as journal:
         try:
             install()
         except SystemExit as exc:

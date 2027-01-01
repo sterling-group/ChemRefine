@@ -1,0 +1,8 @@
+! ExtOpt Opt
+%geom
+ Simul_Scan true
+ Scan B 19 5 = 1.46829, 2.80, 10 end
+ Scan B 17 6 = 1.45385, 2.80, 10 end
+end
+%pal nprocs 4 end
+%maxcore 2000

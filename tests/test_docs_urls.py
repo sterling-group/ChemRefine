@@ -161,6 +161,18 @@ def test_every_self_referential_url_names_the_canonical_owner():
                 text.startswith("https://github.com/quac88/ChemRefine/releases)", m.start())
             ):
                 continue
+            # The imported study collection has a separate, immutable upstream.
+            # Only the original record and its two provenance documents live there.
+            if path == _DOCS / "tutorials/library.md":
+                source = "https://github.com/quac88/ChemRefine"
+                rev = "21cd2a763252e7c6ff90f4a8f7fb4b506b095cf9/publications/sterling"
+                references = (
+                    f"{source}/tree/{rev})",
+                    f"{source}/blob/{rev}/VALIDATION.md)",
+                    f"{source}/blob/{rev}/NOTICE.md)",
+                )
+                if text.startswith(references, m.start()):
+                    continue
             if owner != _ORG:
                 wrong.append(f"{_where(path, text, m.start())} -> {owner}/{_PROJECT}")
     assert found, "no URLs naming this project were found — the scanner itself has broken"

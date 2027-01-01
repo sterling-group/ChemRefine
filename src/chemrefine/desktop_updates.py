@@ -240,8 +240,22 @@ def _order(build: str) -> tuple[Version, int]:
 def _candidate(app: Desktop, channel: Channel, release: dict[str, Any]) -> Offer | None:
     """Reject wrong-edition, draft, cross-channel, duplicate and unexpected asset identities."""
     rev = release["target_commitish"]
-    if release["draft"] or not re.fullmatch("[a-f0-9]{40}", rev):
+    if release["draft"] or not isinstance(rev, str) or not re.fullmatch("[a-f0-9]{40}", rev):
         return None
+    # A fork preview tags its build workflow. The paired source record identifies
+    # the exact Sterling commit that must match the tag and the installed manifest.
+    markers = [f for f in release["assets"] if f["name"].startswith("sterling-source-")]
+    if markers:
+        if len(markers) != 1 or channel != "preview" or app.edition != "main":
+            return None
+        source = markers[0]
+        marker = re.fullmatch(r"sterling-source-([a-f0-9]{40})\.json", source["name"])
+        if not marker or source.get("state") != "uploaded":
+            return None
+        rev = marker[1]
+        base = f"https://github.com/{_REPO}/releases/download/desktop-main-{rev[:12]}"
+        if source.get("browser_download_url") != f"{base}/{source['name']}":
+            return None
     middle = "" if channel == "preview" else channel + "-"
     tag = f"desktop-{app.edition}-{middle}{rev[:12]}"
     if release["tag_name"] != tag or release["prerelease"] != (channel != "stable"):

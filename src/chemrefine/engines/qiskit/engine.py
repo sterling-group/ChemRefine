@@ -44,6 +44,7 @@ class QiskitEngine(
     """Single Qiskit entry point for molecular energies and scientific reports."""
 
     name: ClassVar[str] = "qiskit"
+    gui_module: ClassVar[str] = __package__ + ".gui"
     qualification_module: ClassVar[str] = __package__ + ".qualification"
     operations: ClassVar[tuple[str, ...]] = ("sp", *REPORT_OPERATIONS)
     label: ClassVar[str] = "Qiskit Nature"
@@ -155,7 +156,18 @@ class QiskitEngine(
         backend = cast(ProvisionableEngine, adapter).backend_requirement(raw)
         parts.append(f"backend={backend.extra}")
         if step_targets := self.hardware_targets(step):
+            from chemrefine.engines.qiskit.estimates import runtime_controls
+
             parts.append("REAL HARDWARE (requires --allow-hardware): " + ", ".join(step_targets))
+            parts.append(
+                "paid plans permitted"
+                if any(
+                    not value.free_only
+                    for value in runtime_controls(step).values()
+                    if value.backend_name and not value.retrieve_job_ids
+                )
+                else "Open Plan only"
+            )
         return ", ".join(parts)
 
     @staticmethod

@@ -68,7 +68,9 @@ def test_measurements_are_authenticated_local_and_never_dispatch(monkeypatch):
     assert not calls
     r = c.post(_PATH, base_url=_SITE, json={"name": "here"}, headers=_HEADERS)
     assert r.status_code == 200 and r.cache_control.no_store
-    assert r.json["cpu"] == 0 and r.json["gpus"][0]["used"] == 800
+    reading = r.get_json()
+    assert reading is not None
+    assert reading["cpu"] == 0 and reading["gpus"][0]["used"] == 800
     assert calls == [[["fixed", "-I", "-B", "-"], b"SCHEDULER=False", None]]
 
 

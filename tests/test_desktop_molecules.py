@@ -86,6 +86,7 @@ def test_smiles_orders_and_charge_export_through_native_route(tmp_path):
     (frame,) = reply.get_json()["frames"]
     assert frame["symbols"] == ["N", "H", "H", "H", "H"] and frame["charge"] == 1
     assert frame["embedded"] and frame["hydrogens"] == 4
+    assert frame["bonds"] == [[0, 1], [0, 2], [0, 3], [0, 4]]
     with pytest.raises(ConfigError, match="electron count"):
         save(tmp_path, frame, charge=0)
     record = Path(save(tmp_path, frame, charge=1, action="export")["xyz"])
@@ -95,12 +96,55 @@ def test_smiles_orders_and_charge_export_through_native_route(tmp_path):
     assert call({"action": "read", "format": "xyz", "text": " " * 6 * 1024**2}).status_code == 400
 
 
+def test_xyz_coordinates_do_not_supply_connectivity():
+    (plain,) = read("xyz", WATER)
+    (extended,) = read("extxyz", WATER.replace("charge=0", "Properties=species:S:1:pos:R:3"))
+    assert plain["bonds"] == extended["bonds"] == []
+    assert plain["symbols"] == extended["symbols"] == ["O", "H", "H"]
+    assert plain["positions"] == extended["positions"] == [[0, 0, 0], [0.96, 0, 0], [-0.3, 0.9, 0]]
+
+
+def test_smiles_connectivity_follows_explicit_atom_order_and_fragments():
+    (frame,) = read("smiles", "[H]O[H].[Na+]")
+    assert frame["symbols"] == ["H", "O", "H", "Na"]
+    assert frame["bonds"] == [[0, 1], [1, 2]]
+    assert frame["hydrogens"] == 0
+    with pytest.raises(ConfigError):
+        read("smiles", "[CH3:1][CH3:1]")
+
+
+def test_mdl_3d_preserves_original_atoms_and_connectivity_per_record():
+    # Equal coordinates with different graphs. Close contacts must not become bonds.
+    def block(smiles):
+        mol = Chem.MolFromSmiles(smiles)
+        conf = Chem.Conformer(3)
+        conf.Set3D(True)
+        for i, z in enumerate((0.0, 5.0, 5.8)):
+            conf.SetAtomPosition(i, (0.0, 0.0, z))
+        mol.AddConformer(conf)
+        return Chem.MolToMolBlock(mol)
+
+    first = block("CO.N")
+    second = block("C.ON")
+    (single,) = read("mol", first)
+    a, b = read("sdf", first + "$$$$\n" + second + "$$$$\n")
+    assert single == a
+    assert a["symbols"] == b["symbols"] == ["C", "O", "N"]
+    assert a["hydrogens"] == b["hydrogens"] == 0
+    assert a["unplaced_hydrogens"] and b["unplaced_hydrogens"]
+    assert a["positions"] == b["positions"] == [[0, 0, 0], [0, 0, 5], [0, 0, 5.8]]
+    assert a["bonds"] == [[0, 1]]
+    assert b["bonds"] == [[1, 2]]
+
+
 def test_mol_and_sdf_respect_3d_and_embed_drawings(monkeypatch):
     mol = Chem.MolFromSmiles("CCO")
     rdDepictor.Compute2DCoords(mol)
     drawing = Chem.MolToMolBlock(mol)
     (embedded,) = read("mol", drawing)
     assert embedded["embedded"] and len(embedded["symbols"]) == 9
+    assert embedded["bonds"][:2] == [[0, 1], [1, 2]]
+    assert len(embedded["bonds"]) == 8 and embedded["hydrogens"] == 6
     with monkeypatch.context() as m:
         m.setattr("rdkit.Chem.rdDistGeom.EmbedMolecule", lambda *args, **kwargs: -1)
         with pytest.raises(ConfigError):
@@ -109,6 +153,7 @@ def test_mol_and_sdf_respect_3d_and_embed_drawings(monkeypatch):
     block = Chem.MolToMolBlock(ion)
     first, second = read("sdf", block + "$$$$\n" + block + "$$$$\n")
     assert first == second and first["charge"] == 1 and not first["embedded"]
+    assert not first["unplaced_hydrogens"]
     assert first["positions"][0] == pytest.approx(
         list(ion.GetConformer().GetAtomPosition(0)), abs=1e-4
     )
