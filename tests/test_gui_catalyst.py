@@ -437,3 +437,28 @@ def test_n4py_vacancy_and_guard_against_organic_transformations(client):
         ("torsion/scan", {"atoms": [1, 2, 3, 4], "mode": "relaxed", "step": 30}),
     ):
         _post(client, "/api/" + endpoint, {"graph": graph, **spec}, 400)
+
+
+def test_n4py_starter_handles_both_equatorial_windings(client, monkeypatch):
+    """Opposite input winding must be fitted by site choice, never ligand reflection."""
+    from chemrefine.gui import ligands
+
+    reference = _preview(client, "example", example="n4py")
+    # Use a single free ligand with the opposite winding to the successful
+    # pose. This reproduces variation between conformer-generator versions.
+    placed = np.asarray(reference["graph"]["positions"][1:])
+    with client.application.app_context():
+        ligand = ligands.prepare("n4py")[0]
+    reflected = placed * [-1, 1, 1]
+    new = ligand.model_copy(update={"positions": [tuple(p) for p in reflected.tolist()]})
+    monkeypatch.setattr(ligands, "prepare", lambda code: [new])
+    alternate = _preview(client, "example", example="n4py")
+    assert alternate["layout"]["occupied"][4:] == [1, None]
+    assert not alternate["cautions"]
+    assert max(r["deviation"] for r in alternate["analysis"]["contacts"]) < 20
+    out = np.asarray(alternate["graph"]["positions"][1:])
+    u, _, vt = np.linalg.svd((reflected - reflected.mean(0)).T @ (out - out.mean(0)))
+    assert np.linalg.det(u @ vt) == pytest.approx(1)
+    np.testing.assert_allclose(
+        (reflected - reflected.mean(0)) @ u @ vt, out - out.mean(0), atol=1e-7
+    )

@@ -58,7 +58,9 @@ _EXAMPLES: dict[str, tuple[str, str, int, str, tuple[tuple[str, tuple[int, ...]]
         "Fe",
         2,
         "octahedral",
-        (("n4py", (4, 0, 1, 2, 3)),),
+        # The generated conformer can present either winding of the four
+        # pyridyl donors. Fix the axial amine and fit the remaining order.
+        (("n4py", (4,)),),
     ),
     "nickel": (
         "[Ni(en)₃]²⁺",
