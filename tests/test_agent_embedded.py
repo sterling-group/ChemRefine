@@ -836,7 +836,7 @@ def test_a_tool_that_crashes_is_reported_as_its_crash_and_logged(
     )
     assert failed.value.crashed
     [record] = caplog.records
-    assert record.exc_info is not None
+    assert isinstance(record.exc_info, tuple)
     assert isinstance(record.exc_info[1], agent_tools.ToolCrashed)
     assert isinstance(record.exc_info[1].__cause__, RuntimeError)
 
