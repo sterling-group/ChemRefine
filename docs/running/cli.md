@@ -59,13 +59,13 @@ of each estimate.
 
 | Command | Argument(s) | What it does |
 | --- | --- | --- |
-| `qiskit devices` | `--fake-backend NAME` or `--account-name NAME [--instance INSTANCE]`, optional `--json` | Read an offline device snapshot or explicitly query IBM for operational QPUs, queues and active-instance usage. |
-| `qiskit estimate` | `CONFIG [--account-name NAME [--instance INSTANCE]] [--json]` | Estimate circuits, jobs and shots for a fresh pass. For a resolved `pauli_estimation` step this includes calibration and noise scaling. Only an explicit account lookup contacts IBM. |
+| `qiskit devices` | `--fake-backend NAME` or `--account-name NAME [--instance INSTANCE]`, optional `--json` | Read an offline device snapshot or explicitly query IBM for operational QPUs, queues and active-instance resource units (RU). |
+| `qiskit estimate` | `CONFIG [--account-name NAME [--instance INSTANCE]] [--json]` | Estimate circuits, jobs and shots for a fresh pass. For a resolved `pauli_estimation` step this includes calibration and noise scaling. An explicit account lookup verifies the matching workflow targets and RU balance. |
 | `qiskit report` | `CONFIG [--json]` | Compare validated H₂ results on disk, including available sampling errors, mitigation settings, energies before and after Z verification and any completed hardware measurement. |
 | `qiskit qualify` | `[--json]` | Check the local worker's exact H₂ energies with Jordan–Wigner, parity and Bravyi–Kitaev mappings against a pinned FCI reference. Exit nonzero for a mismatch. |
 | `qiskit journal` | `DIRECTORY [--json]` | Read the local `provider_jobs` directory and show each recorded request, status and known job ID. |
 | `qiskit instances` | `[--json]` | Prompt for an IBM Cloud API key without saving it and list accessible instances. |
-| `qiskit connect` | `NAME --instance CRN` | Verify the selected IBM instance, then store the prompted key and instance together in the OS credential manager. |
+| `qiskit connect` | `NAME [--instance CRN]` | Enter the key once, choose an instance if needed and verify hardware access before saving in the OS credential manager. |
 | `qiskit disconnect` | `NAME` | Remove that local credential. This leaves IBM and the SDK's own account file unchanged. |
 
 ## Backend environments (`chemrefine backends`)

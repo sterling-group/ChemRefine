@@ -307,7 +307,7 @@ def test_kingston_shot_sweep_matches_physical_shots_without_submitting(tmp_path)
 
 
 def test_kingston_time_projection_scales_execution_only():
-    """Doubling shots adds one circuit execution budget and no new job overhead."""
+    """Durations scale with shots. Native resource-unit observations remain historical."""
     timing = runpy.run_path(str(_TUTORIALS / "qiskit_kingston_sweep/sweep.py"))["timing"]
     job = {
         "device": "ibm_kingston",
@@ -319,8 +319,24 @@ def test_kingston_time_projection_scales_execution_only():
         "circuits_execution_time_ns": 2_000_000_000,
         "usage_ru": 0.075,
     }
-    assert timing(8064, "z_trex_zne", [job])["estimated_qpu_seconds"] == pytest.approx(4.5)
-    assert timing(16128, "z_trex_zne", [job])["estimated_qpu_seconds"] == pytest.approx(6.5)
+    expected = {
+        "prior_jobs": 1,
+        "prior_shots_per_job": 8064,
+        "prior_mean_usage_ru": 0.075,
+        "estimated_circuit_seconds": 2.0,
+    }
+    assert timing(8064, "z_trex_zne", [job]) == expected
+    assert timing(16128, "z_trex_zne", [job]) == {**expected, "estimated_circuit_seconds": 4.0}
+    other = {**job, "usage_ru": 0.125}
+    assert timing(8064, "z_trex_zne", [job, other]) == {
+        **expected,
+        "prior_jobs": 2,
+        "prior_mean_usage_ru": 0.1,
+    }
+    for field in ("usage_ru", "circuits_execution_time_ns"):
+        for bad in (None, True, -1, float("nan"), float("inf"), 10**400, "2"):
+            with pytest.raises(ValueError, match=field):
+                timing(8064, "z_trex_zne", [{**job, field: bad}])
     with pytest.raises(ValueError, match="No matching"):
         timing(16128, "z_only", [job])
 

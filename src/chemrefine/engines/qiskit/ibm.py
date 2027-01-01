@@ -1,21 +1,25 @@
 """Read-only IBM Quantum discovery and local, instance-bound account storage.
 
-Discovery sends the API key only to IBM Cloud IAM. Each operation obtains a fresh
-bearer token and discards it at the end of the call. Neither search results
-nor user input can choose a host, URL, or authentication scheme.
+Discovery exchanges an API key at IBM Cloud IAM and reads IBM Global Search.
+Connection verification and subsequent managed use share an instance-pinned
+Runtime SDK client. Credentials never become command-line or workflow options.
 """
 
 from __future__ import annotations
 
 import http.client
 import json
+import logging
 import os
 import re
 import ssl
 import sys
 import time
-from contextlib import closing, suppress
+import warnings
+from collections.abc import Iterator
+from contextlib import ExitStack, closing, contextmanager, suppress
 from importlib import import_module
+from threading import Lock
 from typing import Any, Literal
 from urllib.parse import urlencode
 
@@ -23,7 +27,7 @@ from chemrefine.errors import ConfigError
 
 _IAM = "iam.cloud.ibm.com"
 _SEARCH = "api.global-search-tagging.cloud.ibm.com"
-_REGIONS = {"us-east": "quantum.cloud.ibm.com", "eu-de": "eu-de.quantum.cloud.ibm.com"}
+_REGIONS = frozenset({"us-east", "eu-de"})
 _INSTANCE = re.compile(
     r"crn:v1:bluemix:public:quantum-computing:([a-z0-9-]+):a/[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+::"
 )
@@ -73,7 +77,7 @@ def _request(
     deadline: float,
     *,
     headers: dict[str, str],
-    body: bytes | None = None,
+    body: bytes,
 ) -> dict[str, Any]:
     """Refuse redirects, oversized responses and HTTP diagnostics containing credentials."""
     try:
@@ -83,7 +87,7 @@ def _request(
         with closing(http.client.HTTPSConnection(host, timeout=timeout, context=_tls())) as client:
             client.set_debuglevel(0)
             client.request(
-                "GET" if body is None else "POST",
+                "POST",
                 path,
                 body=body,
                 headers={"Accept": "application/json", **headers},
@@ -216,39 +220,99 @@ def discover(key: str) -> list[dict[str, str]]:
     return sorted(instances.values(), key=lambda row: (row["name"].casefold(), row["crn"]))
 
 
+# Runtime 0.50 can log private response details and the Cloud SDK enables
+# http.client wire logging at DEBUG. Only mute the relevant IBM loggers.
+_SDK_LOGGERS = (
+    "ibm-cloud-sdk-core",
+    "qiskit_ibm_runtime",
+    "qiskit_ibm_runtime.accounts.account",
+    "qiskit_ibm_runtime.api.session",
+    "qiskit_ibm_runtime.qiskit_runtime_service",
+)
+_SDK_LOCK = Lock()
+_SDK_USERS = 0
+_SDK_RESTORE = ExitStack()
+
+
+def _block_key_fallback(stack: ExitStack) -> None:
+    """Stop Runtime before it warns with raw IAM details and retries with a bare key."""
+    stack.enter_context(warnings.catch_warnings())
+    warnings.filterwarnings("error", message=r"Unable to retrieve IBM Cloud access token\.")
+
+
+@contextmanager
+def private_sdk() -> Iterator[None]:
+    """Temporarily protect IBM diagnostics, including nested and concurrent calls.
+
+    Share process-level settings until the final caller exits. Never hold the
+    lock across an SDK call, which may itself dispatch work on another thread.
+    """
+    global _SDK_USERS
+    local_warnings = getattr(getattr(sys, "flags", None), "context_aware_warnings", False)
+    with ExitStack() as local:
+        if local_warnings:
+            _block_key_fallback(local)
+        with _SDK_LOCK:
+            if not _SDK_USERS:
+                if not local_warnings:
+                    _block_key_fallback(_SDK_RESTORE)
+                for name in _SDK_LOGGERS:
+                    logger = logging.getLogger(name)
+                    _SDK_RESTORE.callback(setattr, logger, "disabled", logger.disabled)
+                    logger.disabled = True
+            _SDK_USERS += 1
+        try:
+            yield
+        except UserWarning as exc:
+            if not str(exc).startswith("Unable to retrieve IBM Cloud access token."):
+                raise
+            # The original SDK warning includes raw IAM error text. It must
+            # not be raised verbatim if credentials expire during a job.
+            raise ConfigError("IBM authentication failed. Check access before retrying.") from None
+        finally:
+            with _SDK_LOCK:
+                _SDK_USERS -= 1
+                if not _SDK_USERS:
+                    _SDK_RESTORE.close()
+
+
+def _bound_service(factory: Any, instance: str, key: str) -> Any:
+    """Open the exact public instance without reading or writing an SDK account."""
+    with suppress(Exception), private_sdk():
+        service = factory(channel="ibm_quantum_platform", token=key, instance=instance)
+        if service.active_instance() == instance:
+            return service
+    raise ConfigError("Could not verify the linked IBM Quantum instance.")
+
+
 def verify(key: str, instance: str) -> list[str]:
-    """Revalidate the selected CRN before listing hardware. Never create a session or job."""
+    """Revalidate visibility, then verify device access with the worker's SDK path."""
     if instance_region(instance) is None:
         raise ConfigError("Select an IBM Quantum instance from the list.")
     deadline = time.monotonic() + 45
     token = _authorize(key, deadline)
-    selected = _instances(key, token, deadline).get(instance)
-    if selected is None:
+    if instance not in _instances(key, token, deadline):
         raise ConfigError("This instance is no longer available to this key. Refresh the list.")
-    result = _request(
-        _REGIONS[selected["region"]],
-        "/api/v1/backends",
-        deadline,
-        headers={
-            "Authorization": "Bearer " + token,
-            "Service-CRN": instance,
-            "IBM-API-Version": "2026-04-15",
-        },
+    try:
+        from qiskit_ibm_runtime import QiskitRuntimeService
+    except ImportError:
+        raise ConfigError("Install the qiskit-runtime extra in the CLI environment.") from None
+    _check_endpoints()
+    service = _bound_service(QiskitRuntimeService, instance, key)
+    with suppress(Exception), private_sdk():
+        backends = service.backends(instance=instance, simulator=False)
+        names = {_text(backend.name, key, token) for backend in backends}
+        if (
+            names
+            and all(re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", name) for name in names)
+            and service.active_instance() == instance
+        ):
+            return sorted(names)
+    # Runtime 0.50 can report an empty inventory on an authorization failure.
+    raise ConfigError(
+        "No accessible IBM hardware could be verified. Check this instance's "
+        "backend permissions and IBM service status before retrying."
     )
-    devices = result.get("devices")
-    if not isinstance(devices, list):
-        raise ConfigError(_INVALID)
-    names = set()
-    for device in devices:
-        if not isinstance(device, dict):
-            raise ConfigError(_INVALID)
-        if device.get("is_simulator") or device.get("class") == "mock":
-            continue
-        name = _text(device.get("name"), key, token)
-        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", name):
-            raise ConfigError(_INVALID)
-        names.add(name)
-    return sorted(names)
 
 
 def _selector(name: str) -> str:
@@ -315,6 +379,8 @@ def _check_endpoints() -> None:
     # Runtime reads IAM_URL directly. Global Search and Catalog also consider
     # ibm-credentials.env, the process environment and VCAP service bindings.
     with suppress(Exception):
+        if os.environ.get("SSLKEYLOGFILE"):
+            raise ValueError
         if os.environ.get("IAM_URL") not in (
             None,
             "",
@@ -351,8 +417,4 @@ def runtime_service(factory: Any, **options: Any) -> Any:
     instance, key = _credentials(selector)
     if options.get("instance") not in (None, instance):
         raise ConfigError("Select the exact instance linked to this IBM connection.")
-    with suppress(Exception):
-        service = factory(channel="ibm_quantum_platform", token=key, instance=instance)
-        if service.active_instance() == instance:
-            return service
-    raise ConfigError("Could not verify the linked IBM Quantum instance.")
+    return _bound_service(factory, instance, key)

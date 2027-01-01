@@ -15,6 +15,8 @@ import pytest
 from chemrefine.engines.qiskit import hardware
 from chemrefine.errors import ConfigError
 
+_CRN = "crn:v1:bluemix:public:quantum-computing:us-east:a/test-account:aaaa::"
+
 
 class _Backend:
     """Minimal backend without a job, session, primitive or calibration API."""
@@ -34,7 +36,9 @@ class _Backend:
 @pytest.fixture
 def runtime(monkeypatch):
     """Expose only the public read methods needed to discover an IBM device."""
-    service = Mock(spec_set=["backends", "usage"])
+    service = Mock(spec_set=["backends", "usage", "instances", "active_instance"])
+    service.instances.return_value = [{"crn": _CRN, "name": "selected", "plan": "open"}]
+    service.active_instance.return_value = _CRN
     service.backends.return_value = []
     service.usage.return_value = {}
     sdk = SimpleNamespace(
@@ -58,17 +62,23 @@ def test_discovery_lists_only_operational_devices_and_safe_usage_fields(runtime)
         unavailable,
         working,
     ]
+    for backend in service.backends.return_value:
+        backend.service = service
+        backend._instance = _CRN
     service.usage.return_value = {
-        "usage_allocation_seconds": 600,
-        "usage_limit_seconds": 150,
-        "usage_consumed_seconds": 17.5,
-        "usage_remaining_seconds": 130,
+        "usage_allocation_ru": 20,
+        "usage_limit_ru": 10,
+        "usage_consumed_ru": 6.14783,
+        "usage_remaining_ru": 3.85217,
+        "usage_limit_seconds": 600,
+        "usage_consumed_seconds": 412,
+        "usage_remaining_seconds": 188,
         "usage_limit_reached": False,
         "private": "ignored",
     }
-    snapshot = hardware.discover_hardware(account_name="saved", instance="selected")
-    runtime.QiskitRuntimeService.assert_called_once_with(name="saved", instance="selected")
-    service.backends.assert_called_once_with(simulator=False)
+    snapshot = hardware.discover_hardware(account_name="saved", instance=_CRN)
+    runtime.QiskitRuntimeService.assert_called_once_with(name="saved", instance=_CRN)
+    service.backends.assert_called_once_with(instance=_CRN, simulator=False, name=None)
     service.usage.assert_called_once_with()
     working.status.assert_called_once_with()
     assert snapshot == {
@@ -92,10 +102,11 @@ def test_discovery_lists_only_operational_devices_and_safe_usage_fields(runtime)
         "unavailable_status_count": 1,
         "usage": {
             "scope": "active_instance",
-            "allocation_seconds": 600,
-            "limit_seconds": 150,
-            "consumed_seconds": 17.5,
-            "remaining_seconds": 130,
+            "plan": "open",
+            "allocation_ru": 20,
+            "limit_ru": 10,
+            "consumed_ru": 6.14783,
+            "remaining_ru": 3.85217,
             "limit_reached": False,
         },
     }
@@ -104,27 +115,38 @@ def test_discovery_lists_only_operational_devices_and_safe_usage_fields(runtime)
 @pytest.mark.parametrize(
     ("usage", "remaining"),
     [
-        ({"usage_allocation_seconds": 30, "usage_consumed_seconds": 2.25}, 27.75),
-        ({"usage_limit_seconds": 90, "usage_consumed_seconds": 100}, 0),
+        ({"usage_allocation_ru": 30, "usage_consumed_ru": 2.25}, 27.75),
+        ({"usage_limit_ru": 90, "usage_consumed_ru": 100}, 0),
         (
-            {"usage_limit_seconds": 0, "usage_allocation_seconds": 90, "usage_consumed_seconds": 0},
+            {"usage_limit_ru": 0, "usage_allocation_ru": 90, "usage_consumed_ru": 0},
             0,
         ),
-        ({"usage_limit_seconds": 90}, None),
-        ({"usage_limit_seconds": 90, "usage_remaining_seconds": 90}, None),
-        ({"usage_consumed_seconds": 30}, None),
-        ({"usage_allocation_seconds": True, "usage_consumed_seconds": 0}, None),
-        ({"usage_allocation_seconds": 90, "usage_consumed_seconds": -1}, None),
-        ({"usage_remaining_seconds": float("nan"), "usage_limit_seconds": float("inf")}, None),
-        ({"usage_remaining_seconds": "unlimited", "usage_limit_reached": "no"}, None),
+        ({"usage_limit_ru": 90}, None),
+        ({"usage_limit_ru": 90, "usage_remaining_ru": 90}, None),
+        ({"usage_consumed_ru": 30}, None),
+        ({"usage_allocation_ru": True, "usage_consumed_ru": 0}, None),
+        ({"usage_allocation_ru": 90, "usage_consumed_ru": -1}, None),
+        ({"usage_remaining_ru": float("nan"), "usage_limit_ru": float("inf")}, None),
+        ({"usage_remaining_ru": "unlimited", "usage_limit_reached": "no"}, None),
+        (
+            {
+                "usage_limit_seconds": 600,
+                "usage_consumed_seconds": 412,
+                "usage_remaining_seconds": 188,
+            },
+            None,
+        ),
+        ({"usage_limit_ru": 10, "usage_consumed_ru": 4, "usage_remaining_ru": 7}, None),
         (None, None),
     ],
 )
 def test_usage_never_invents_an_allocation_or_a_consumption_value(runtime, usage, remaining):
     runtime.QiskitRuntimeService.return_value.usage.return_value = usage
     result = hardware.discover_hardware(account_name="saved")
-    assert result["usage"]["remaining_seconds"] == remaining
+    assert result["usage"]["remaining_ru"] == remaining
     assert result["usage"]["limit_reached"] is None
+    assert result["usage"]["plan"] == "open"
+    assert not any(key.endswith("_seconds") for key in result["usage"])
     assert result["backends"] == []
     json.dumps(result, allow_nan=False)
 
@@ -143,12 +165,16 @@ def test_unavailable_usage_keeps_devices_and_redacts_provider_messages(runtime):
         _Backend("ibm_bad_width", qubits=True),
         _Backend("invalid: private service details"),
     ]
+    for backend in service.backends.return_value:
+        backend.service = service
+        backend._instance = _CRN
     result = hardware.discover_hardware(account_name="private user")
     assert "private" not in json.dumps(result)
     assert result["unavailable_status_count"] == 2
     assert result["backends"][0]["pending_jobs"] is None
     assert result["backends"][0]["status"] == "unknown"
-    assert all(v is None for key, v in result["usage"].items() if key != "scope")
+    assert result["usage"]["plan"] == "open"
+    assert all(v is None for key, v in result["usage"].items() if key not in {"scope", "plan"})
 
 
 @pytest.mark.parametrize("stage", ["connect", "list"])
@@ -157,6 +183,9 @@ def test_failed_discovery_does_not_echo_credentials_or_provider_diagnostics(runt
     if stage == "list":
         target = target.return_value.backends
     target.side_effect = RuntimeError("private service details")
+    runtime.QiskitRuntimeService.return_value.instances.return_value = [
+        {"crn": _CRN, "name": "private instance", "plan": "open"}
+    ]
     selectors = {"account_name": "private account", "instance": "private instance"}
     with pytest.raises(ConfigError, match="saved account") as exc:
         hardware.discover_hardware(**selectors)
@@ -196,7 +225,8 @@ def test_offline_snapshot_does_not_construct_a_service(runtime):
     assert snapshot["mode"] == "fake"
     assert snapshot["backends"][0]["name"] == "ibm_alpha"
     assert snapshot["usage"]["scope"] == "offline"
-    assert snapshot["usage"]["remaining_seconds"] is None
+    assert snapshot["usage"]["remaining_ru"] is None
+    assert snapshot["usage"]["plan"] is None
     runtime.QiskitRuntimeService.assert_not_called()
 
 
@@ -318,3 +348,4 @@ def test_list_devices_in_a_real_offline_worker(tmp_path, monkeypatch):
     assert result["mode"] == "fake"
     assert result["backends"][0]["num_qubits"] == 5
     assert result["usage"]["scope"] == "offline"
+    assert result["usage"]["plan"] is result["usage"]["remaining_ru"] is None

@@ -165,6 +165,7 @@ TESTS_ONLY = {
     },
     "estimator": {
         "account_name",
+        "free_only",
         "channel",
         "close_mode",
         "dynamical_decoupling",
@@ -195,6 +196,7 @@ TESTS_ONLY = {
     },
     "sampler": {
         "account_name",
+        "free_only",
         "resubmission_policy",
         "backend_name",
         "channel",

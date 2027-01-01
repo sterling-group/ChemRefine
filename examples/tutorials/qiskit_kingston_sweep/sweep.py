@@ -78,7 +78,7 @@ def prepare(path: Path, config: dict[str, Any], budget: int) -> None:
 
 
 def timing(budget: int, method: str, records: list[dict[str, Any]]) -> dict[str, Any]:
-    """Project standard-QPU usage from earlier Kingston jobs with fixed per-job overhead."""
+    """Summarize reported RUs and estimate circuit duration independently from timing data."""
     # The earlier unmitigated jobs also supplied the Z-only postprocessing.
     full = method == "z_trex_zne"
     prior = [
@@ -92,14 +92,19 @@ def timing(budget: int, method: str, records: list[dict[str, Any]]) -> dict[str,
     ]
     if not prior:
         raise ValueError(f"No matching Kingston timing records for {method}")
+    for job in prior:
+        for field in ("usage_ru", "circuits_execution_time_ns"):
+            value = job.get(field)
+            if (
+                type(value) is not int and type(value) is not float
+            ) or not 0 <= value <= sys.float_info.max:
+                raise ValueError(f"Invalid Kingston timing field {field}")
     elapsed = statistics.mean(job["circuits_execution_time_ns"] / 1e9 for job in prior)
-    # IBM reports 1 RU per minute for these standard QPU workloads.
-    usage = statistics.mean(job["usage_ru"] for job in prior)
-    forecast = 60 * usage + (budget / 8064 - 1) * elapsed
     return {
         "prior_jobs": len(prior),
-        "estimated_qpu_seconds": round(forecast, 6),
-        "estimated_RU": round(forecast / 60, 8),
+        "prior_shots_per_job": 8064,
+        "prior_mean_usage_ru": statistics.mean(job["usage_ru"] for job in prior),
+        "estimated_circuit_seconds": round(elapsed * budget / 8064, 6),
     }
 
 
@@ -138,7 +143,9 @@ def main() -> None:
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--prepare", action="store_true", help="Create missing YAMLs and stop")
     action.add_argument(
-        "--estimate", action="store_true", help="Use local Kingston repeat-study timings"
+        "--estimate",
+        action="store_true",
+        help="Show historical RU usage and estimate circuit duration from local timings",
     )
     args = parser.parse_args()
     if args.estimate:

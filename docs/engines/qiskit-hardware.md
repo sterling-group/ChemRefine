@@ -235,41 +235,112 @@ For other configurations, worker counts can be upper bounds until filters
 run. Optimizer iterations and provider expansion can leave counts unknown.
 `max_jobs` and `max_nominal_shots` apply per Runtime adapter, and
 `max_execution_time` applies per provider job. Retries and mitigation can
-increase total work. These counts cannot establish queue time, billed
-seconds or monetary cost. For algorithmic gate and physical-qubit models,
+increase total work. These counts cannot establish queue time, billed RU
+or monetary cost. For algorithmic gate and physical-qubit models,
 use the separate [resource estimation methods](qiskit-resources.md).
+
+## Use an instance-bound IBM account
+
+You can finish the offline comparison without an IBM account. For real devices,
+use an existing named Runtime SDK profile or create a ChemRefine profile named
+`lab` with the following command.
+
+```bash
+chemrefine qiskit connect lab
+```
+
+Enter your [IBM Cloud API key](https://quantum.cloud.ibm.com/docs/en/ibm-quantum-compute/initialize-account)
+once at the hidden terminal prompt. ChemRefine selects the only eligible instance
+or asks you to choose a number from the list. It verifies access to at least
+one physical backend through the instance-bound Runtime SDK before saving the key
+and instance together in the OS credential manager. It refuses to overwrite an
+existing entry. Verification creates no workload.
+
+- Install `chemrefine[qiskit-runtime]` in the CLI environment and in the worker.
+  Use a private terminal with access to macOS Keychain, Windows Credential
+  Manager or an unlocked Linux Secret Service. A remote worker needs its own
+  access to the profile. ChemRefine does not send the key through Slurm.
+- For an explicit selection, `chemrefine qiskit instances` lists supported
+  instances without saving the key. Then use
+  `chemrefine qiskit connect lab --instance 'YOUR_INSTANCE_CRN'`.
+  Each of those commands prompts separately. A Cloud Resource Name (CRN)
+  identifies the exact instance. Keep instance listings private.
+- A managed alias has the form `chemrefine:lab`. An SDK alias such as
+  `chemrefine` stays in IBM's existing storage. To remove only the managed
+  entry, run `chemrefine qiskit disconnect lab`.
+- Never paste the key into a workflow, terminal command, chat or job journal.
+  Connection issues can mean missing SDK dependencies, a locked keyring or
+  missing instance access. Recheck the profile on the machine that runs the job.
 
 ## Check devices and allocation
 
-Device discovery uses the managed `qiskit-runtime` environment when present,
-otherwise the current interpreter. Choose one of these read-only paths.
+```bash
+chemrefine qiskit devices --account-name chemrefine:lab
+chemrefine qiskit devices --account-name chemrefine:lab --json
+```
 
-| Command | Information returned |
+Device discovery uses the managed `qiskit-runtime` environment when present,
+otherwise the current interpreter. An SDK account with multiple available
+instances needs `--instance INSTANCE` with a unique service name or exact CRN.
+A managed alias is pinned at connection. ChemRefine refuses automatic selection
+across plans. A backend with status `internal` is paused. Queue depth is a
+snapshot and the SDK can report zero when data are missing.
+
+| Command | What it checks |
 | --- | --- |
 | `chemrefine qiskit devices --fake-backend FakeManilaV2` | A local device snapshot. Allocation fields are unknown. |
-| `chemrefine qiskit devices --account-name SAVED_ACCOUNT` | An explicit IBM query for accessible operational QPUs, qubit counts, status, pending jobs and instance usage. |
-| `chemrefine qiskit estimate CONFIG --account-name SAVED_ACCOUNT` | The local estimate plus a read-only IBM usage lookup. The account in YAML alone never triggers this query. |
+| `chemrefine qiskit estimate CONFIG` | Offline job and shot counts. A saved selector in YAML alone never queries IBM. |
+| `chemrefine qiskit estimate CONFIG --account-name chemrefine:lab` | Read-only lookup for this profile. Every new hardware job must use the same account and instance and an active backend on that instance. |
 
-For either IBM query, supply the **name of an existing saved account**.
-Add `--instance INSTANCE` to select a service name or Cloud Resource Name
-(CRN). Usage applies only to the active instance after discovery. When an
-account spans multiple instances, select the intended one explicitly.
-`internal` means the device can accept jobs while processing is paused.
-Queue depth is an SDK snapshot. A zero may also indicate missing queue data.
+For a live estimate first replace any backend and account placeholders. If all
+hardware steps specify the same `instance`, the estimate inherits it.
+A supplied `--instance` must match the workflow selector exactly. Use `devices`
+for a balance check independent of a workload, including after exhaustion.
 
-All three Qiskit subcommands accept `--json`. For `devices` and `estimate`,
-inspect `usage` for allocation, limit, consumed and remaining time in
-seconds. Missing values appear as
-`null`. Check `limit_reached` separately. Neither an unknown limit nor a
-positive balance guarantees access. A shared plan limit can prevent execution
-even if the instance shows remaining time. Discovery never submits a job.
+### Reading resource units
+
+The [IBM usage API](https://quantum.cloud.ibm.com/docs/en/guides/migrate-to-resource-units)
+reports billing in resource units (RU). There is no fixed conversion to minutes
+or seconds. In `devices --json` and an explicit `estimate --json`, the `usage`
+object now has `limit_ru`, `allocation_ru`, `consumed_ru` and `remaining_ru`
+in place of the old seconds fields. The `plan` label is `open`, `non-open`,
+`unknown` or null for an offline snapshot. Missing numbers are null.
+
+For example, 10 RU minus 6.14783 RU leaves 3.85217 RU. A provider limit takes
+precedence over allocation. If only allocation and consumption are available,
+the difference is informational. It cannot authorize free-only work. Check
+`limit_reached` separately because a shared plan can be exhausted first.
+A positive balance does not reserve capacity or guarantee a job will fit.
 
 ## Authorize a specific QPU
 
-!!! warning "Real submissions can consume paid time"
-    Real hardware execution is disabled by default. Review the target,
-    instance, workload and billing terms before granting access. Keep API
-    keys and tokens in IBM's account storage, outside YAML and shell history.
+**Free-only is the default** for new IBM sampler and estimator work.
+Set `account_name` to a saved alias in the Runtime component's `options`.
+The following is an options fragment for a selected hardware sampler.
+
+```yaml
+backend_name: ibm_kingston
+account_name: "chemrefine:lab"
+free_only: true
+mode: job
+max_jobs: 4
+max_nominal_shots: 8192
+max_execution_time: 300
+```
+
+The provider must confirm an [Open Plan](https://quantum.cloud.ibm.com/docs/en/ibm-quantum-platform/plans-overview)
+instance, an available RU limit and consumption, a positive balance and an
+explicitly clear usage-limit flag. Open Plan supports [job and batch modes](https://quantum.cloud.ibm.com/docs/en/ibm-quantum-compute/run-jobs-session).
+ChemRefine checks the binding and usage before opening new work and again
+before individual jobs, including explicit noise calibration. An unavailable
+balance or a change of plan, backend, mode or instance can stop a later job. Use the journal to identify any earlier submissions.
+
+!!! warning "Non-Open plans can incur charges"
+    To deliberately use a non-Open plan, the Runtime options must specify
+    `free_only: false`, a named account and the exact `instance` CRN. The
+    backend-specific grant below is still required. Check these settings
+    in any shared workflow before authorizing execution. A time limit
+    controls execution duration and does not cap billed RU.
 
 1. Choose the file matching your local benchmark. For the sampler, replace
    the backend and saved account placeholders in step 5 of `hardware.yaml`.
@@ -313,24 +384,3 @@ For any Runtime calculation, point `chemrefine qiskit journal` at its
 `chemrefine qiskit journal outputs/step4_noisy/0/experiment/provider_jobs`.
 This only reads local records. If a request has no job ID, check with IBM
 before retrying. An interrupted submission may already have reached IBM.
-
-## Use an instance-bound IBM account
-
-Existing named SDK accounts still work. To keep a separate local name in
-your operating system's credential manager, install `chemrefine[qiskit-runtime]`
-in the environment running the CLI and in the worker. Use an interactive
-terminal with access to macOS Keychain, Windows Credential Manager, or
-an unlocked Linux Secret Service keyring.
-
-1. Run `chemrefine qiskit instances`. Enter your IBM Cloud API key at the
-   hidden prompt and find the exact instance CRN.
-2. Run `chemrefine qiskit connect lab --instance 'YOUR_INSTANCE_CRN'` with
-   that CRN. The hidden prompt asks for the key again. ChemRefine verifies
-   access before saving a new entry and refuses to replace an existing one.
-3. Run `chemrefine qiskit devices --account-name chemrefine:lab` to check access.
-   In Runtime options use `account_name: "chemrefine:lab"`. The worker must
-   have local access to this entry. No key is copied to a remote worker.
-4. To forget the local entry, run `chemrefine qiskit disconnect lab`.
-
-Never put API keys in YAML or shell arguments. The connection name selects
-credentials. New QPU submissions still require `--allow-hardware BACKEND`.

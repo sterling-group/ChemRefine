@@ -207,7 +207,7 @@ Optional provider profiles declare their complete dependency sets:
 
 | Managed backend / install extra | Additional provider requirements | Included base profile |
 | --- | --- | --- |
-| `qiskit-runtime` | IBM Runtime `>=0.50,<0.51`, Qiskit Mitigation `>=0.1.1,<0.2`, Samplomatic `>=0.22,<0.23` | `qiskit-aer` |
+| `qiskit-runtime` | IBM Runtime `>=0.50,<0.51`, keyring `>=25.6,<27`, Qiskit Mitigation `>=0.1.1,<0.2`, Samplomatic `>=0.22,<0.23` | `qiskit-aer` |
 | `qiskit-cutting` | Qiskit Addon Cutting `>=0.10,<0.11` | `qiskit-aer` |
 | `qiskit-rdm` | CVXPY `>=1.6.5,<2`, SCS `>=3.2.7.post2,<4` | `qiskit` |
 | `qiskit-toolkit` | Fermionic, Runtime, cutting and RDM profiles together | Their complete dependency sets |

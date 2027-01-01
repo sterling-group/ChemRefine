@@ -109,3 +109,31 @@ def test_provider_option_errors_do_not_echo_rejected_credentials(report):
     with pytest.raises(ConfigError, match="token") as error:
         preflight_steps([step], charge=0, multiplicity=1)
     assert "DUMMY-CREDENTIAL" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "count,choice,index", [(0, None, None), (1, None, 0), (2, 2, 1), (2, 3, None), (2, 0, None)]
+)
+def test_connection_wizard_reuses_one_hidden_prompt_without_writing_on_bad_selection(
+    monkeypatch, count, choice, index
+):
+    rows = [
+        {"name": "Lab", "region": "us-east", "crn": f"private-instance-{i}"} for i in range(count)
+    ]
+    prompt = Mock(return_value="secret-key")
+    save = Mock(return_value=["ibm_test"])
+    monkeypatch.setattr(getpass, "getpass", prompt)
+    monkeypatch.setattr(ibm, "discover", lambda key: rows)
+    monkeypatch.setattr(ibm, "connect", save)
+    result = CliRunner().invoke(
+        app, ["qiskit", "connect", "lab"], input=f"{choice}\n" if choice is not None else ""
+    )
+    prompt.assert_called_once()
+    assert "secret-key" not in result.output and "private-instance-" not in result.output
+    if index is None:
+        assert result.exit_code == ConfigError.exit_code
+        save.assert_not_called()
+    else:
+        assert result.exit_code == 0
+        assert "devices --account-name chemrefine:lab" in result.output
+        save.assert_called_once_with("lab", "secret-key", rows[index]["crn"])

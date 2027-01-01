@@ -22,11 +22,20 @@ session behavior on the service or billing. See the
 
 Select `fake_backend` for a local noisy fake backend. It requires neither an IBM
 account nor network access.
-To target hardware, replace `fake_backend` with `backend_name` and select an
-existing saved account using `account_name`, `channel` and/or `instance`. Credentials
-belong in IBM's account storage, never in ChemRefine YAML or job journals. Hardware
-jobs consume provider resources; this adapter does not submit during configuration
-validation, catalog inspection or result parsing.
+For new hardware work, specify `backend_name` and a named `account_name`.
+See [Connect to IBM](qiskit-hardware.md#use-an-instance-bound-ibm-account)
+for OS-keyring and SDK aliases. Never put credentials in YAML or job journals.
+The provider binds the selected account to one exact CRN. An SDK account
+with multiple instances needs an explicit `instance`. The adapter does not
+submit during validation, catalog inspection or result parsing.
+
+`free_only` defaults to the boolean `true`. A real submission must pass
+[the Open Plan and RU checks](qiskit-hardware.md#authorize-a-specific-qpu).
+A deliberate non-Open request needs `free_only: false` and an explicit
+instance CRN in addition to the named account and hardware grant.
+The policy stays local to ChemRefine and is excluded from the IBM request
+and execution fingerprint. Explicit retrieval can read a previously
+journaled result even when the free allocation is exhausted.
 
 ## Configure a local provider
 
@@ -98,7 +107,9 @@ own journal records. `max_time` bounds a newly created mode, and `max_execution_
 sets the provider's per-job execution-time limit. Local fake backends do not enforce
 remote execution-time limits. `mode_id` reuses a caller-owned mode and requires
 `close_mode: false`; owned modes close when their resource exits unless explicitly
-configured otherwise.
+configured otherwise. Open Plan permits `job` and `batch` only. Do not wrap
+job-mode calls in an ambient SDK session or batch. The adapter refuses
+implicit routing changes before submitting.
 
 `max_jobs`, `max_pubs_per_job`, `max_parameter_sets`, `max_nominal_shots` and
 `max_request_bytes` bound adapter submissions and input sizes. Batches preserve PUB

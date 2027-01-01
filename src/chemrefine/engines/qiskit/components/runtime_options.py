@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 
 from chemrefine.engines.qiskit.components.journal import ResubmissionPolicy
 
@@ -143,6 +143,7 @@ class RuntimeOptions(RuntimeModel):
     implementation: Literal["executor", "legacy_v2"] = "executor"
     backend_name: str | None = Field(None, pattern=r"^[A-Za-z0-9_.-]+$")
     fake_backend: str | None = Field(None, pattern=r"^Fake[A-Za-z0-9]+$")
+    free_only: StrictBool = True
     account_name: str | None = Field(None, min_length=1)
     channel: Literal["ibm_quantum_platform", "ibm_cloud"] | None = None
     instance: str | None = Field(None, min_length=1)
@@ -179,6 +180,12 @@ class RuntimeOptions(RuntimeModel):
             raise ValueError("journal_dir must be absolute and durable")
         if any(not Path(value).expanduser().is_absolute() for value in self.journal_history_dirs):
             raise ValueError("journal_history_dirs must be absolute")
+        if (
+            self.account_name
+            and self.account_name.startswith("chemrefine:")
+            and self.channel == "ibm_cloud"
+        ):
+            raise ValueError("Managed IBM profiles require the ibm_quantum_platform channel")
         if self.mode == "job" and self.mode_id is not None:
             raise ValueError("mode_id requires session or batch mode")
         if self.mode_id and self.close_mode:
