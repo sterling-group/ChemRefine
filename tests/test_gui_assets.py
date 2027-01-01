@@ -53,6 +53,7 @@ OURS = (
     "design.js",
     "catalyst.js",
     "nuclei.js",
+    "electronic.js",
     "workbench.js",
 )
 

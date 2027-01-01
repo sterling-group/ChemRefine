@@ -13,6 +13,10 @@ Home always shows the committed structure.
 
 ## Inspect geometry
 
+Use [Electronic structure](electronic-workspace.md) for local electronic
+optimization, spin-state comparisons and magnetic coupling. These calculations
+use the full set of real nuclei, including any hydrogens hidden by the viewer.
+
 Choose **Measure**. Select a bond or click atoms in order. The **Select atom**
 menu also works for atoms that overlap in the current projection.
 

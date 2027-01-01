@@ -38,6 +38,11 @@ function moleculeStudio() {
     return [e.clientX - box.left, e.clientY - box.top];
   };
   const tools = {
+    electronic: [
+      "States",
+      "Choose a multiplicity or local spins. Drag to rotate.",
+      "M2 16h8m4 0h8M2 8h8m4 0h8M12 2v20",
+    ],
     orbit: [
       "Orbit",
       "Drag to rotate. Click an atom or bond to inspect it.",
@@ -86,6 +91,7 @@ function moleculeStudio() {
     ...frontierStudio(),
     ...designStudio(),
     ...catalystStudio(),
+    ...electronicStudio(),
     ms: {
       assembly: null,
       g: empty(),
@@ -134,6 +140,7 @@ function moleculeStudio() {
       this.$nextTick?.(() => this.studioPaint());
     },
     studioLeave() {
+      this.elHalt();
       gesture = null;
       this.stopTour();
       this.ds.wide = false;
@@ -211,6 +218,7 @@ function moleculeStudio() {
         bond: m.bond,
         newAtoms: tool === "fragment" ? d.placement?.placement.added : null,
         ...this.metalRepresentation(),
+        ...this.elScene(),
       };
     },
     studioWide() {
@@ -313,10 +321,12 @@ function moleculeStudio() {
         return;
       }
       if (m.tool === "catalyst") this.metalExit();
+      if (m.tool === "electronic") this.elHalt();
       gesture = null;
       this.designPickTool(tool);
       m.tool = tool;
       if (tool === "catalyst") this.metalEnter();
+      if (tool === "electronic") this.elEnter();
       m.hover = m.bond = null;
       this.studioPaint();
     },
@@ -468,6 +478,10 @@ function moleculeStudio() {
         return;
       }
       if (g.drag && !g.line) return;
+      if (g.tool === "electronic") {
+        this.elPick(g.atom);
+        return;
+      }
       if (g.tool === "catalyst") {
         this.metalHit(g);
         return;
@@ -515,7 +529,7 @@ function moleculeStudio() {
         if (
           this.page === "sketch" &&
           !this.complexMetal() &&
-          !["torsion", "fragment", "catalyst"].includes(m.tool)
+          !["torsion", "fragment", "catalyst", "electronic"].includes(m.tool)
         )
           this.studioErase(this.studioSelected(), m.bond);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && this.page === "sketch")
@@ -546,6 +560,7 @@ function moleculeStudio() {
         bound(undo, snapshot(m, this.ds.pins));
         redo.length = 0;
       }
+      this.elReset();
       this.designReset(
         opts.fit || opts.topologyReplaced || m.g.symbols.length !== graph.symbols.length,
       );
@@ -572,6 +587,7 @@ function moleculeStudio() {
         message: "",
       });
       this.frontierInvalidate();
+      if (m.tool === "electronic") this.elDefaults();
       if (m.tool === "catalyst" && m.assembly) {
         this.metalState();
         this.ct.tab = this.metalFree().length ? "ligand" : "inspect";

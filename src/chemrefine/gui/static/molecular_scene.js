@@ -189,11 +189,28 @@ function molecularScene(depth = molecularDepth()) {
     if (!opts.freezeScale) size = Math.max(1, base) * zoom;
     center = [w / 2 + shift[0], h / 2 + shift[1]];
     const lines = opts.style === "wire";
+    const populationScale = Math.max(0.01, ...(opts.spinMap || []).map((x) => Math.abs(x)));
+    function spinColor(value) {
+      const fraction = Math.min(1, Math.abs(value) / populationScale);
+      const hue = value > 0 ? [6, 124, 143] : [204, 77, 24];
+      return (
+        "#" +
+        hue
+          .map((channel) =>
+            Math.round(220 + (channel - 220) * fraction)
+              .toString(16)
+              .padStart(2, "0"),
+          )
+          .join("")
+      );
+    }
     const all = coords.map(([x, y, z], i) => {
       const element = graph.symbols[i];
       const props = chemistry.elements[element];
       const cov = props?.[1] || 0.72;
-      const color = colors[element] || props?.[2] || "#93acc0";
+      const color = opts.spinMap?.length
+        ? spinColor(opts.spinMap[i])
+        : colors[element] || props?.[2] || "#93acc0";
       const r =
         opts.style === "space"
           ? element === "H"
@@ -504,6 +521,7 @@ function molecularScene(depth = molecularDepth()) {
         ctx.fillText(marker, a.x, a.y + 13);
       }
     }
+    if (opts.couplings?.length) exchangeOverlay(ctx, all, opts.couplings, opts.activePair, w, h);
     if (markers.length) coordinationBadges(ctx, markers);
     if (opts.annotations?.length) measurementOverlay(ctx, all, w, h, opts.annotations);
     if (opts.axes) {

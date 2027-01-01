@@ -56,6 +56,7 @@ from chemrefine.gui.catalog import routes as catalog_routes
 from chemrefine.gui.catalyst import routes as catalyst_routes
 from chemrefine.gui.cluster import routes as cluster_routes
 from chemrefine.gui.compute import routes as compute_routes
+from chemrefine.gui.electronic import routes as electronic_routes
 from chemrefine.gui.fleet import routes as fleet_routes
 from chemrefine.gui.fragments import routes as fragments_routes
 from chemrefine.gui.frontier import routes as frontier_routes
@@ -440,7 +441,7 @@ def create_app(
     app.extensions["catalog_review_key"] = secrets.token_bytes(32)
     app.extensions["team_review_key"] = secrets.token_bytes(32)
     if desktop:
-        from chemrefine.gui import diagnostics, maintenance, trust
+        from chemrefine.gui import diagnostics, electronic_jobs, maintenance, trust
         from chemrefine.gui.slurm import Session
         from chemrefine.worker_setup import DesktopSetup
 
@@ -451,12 +452,14 @@ def create_app(
         app.config["DESKTOP_UPDATE_CHECKS"] = tools.automatic()
         app.extensions["worker_setup"] = DesktopSetup()
         app.extensions["slurm_desk"] = Session()
+        app.extensions["electronic_jobs"] = electronic_jobs.Session()
     app.register_blueprint(team_routes)
     app.register_blueprint(catalog_routes)
     app.register_blueprint(catalyst_routes)
     app.register_blueprint(cluster_routes)
     app.register_blueprint(role_routes)
     app.register_blueprint(compute_routes)
+    app.register_blueprint(electronic_routes)
     app.register_blueprint(fleet_routes)
     app.register_blueprint(frontier_routes)
     app.register_blueprint(fragments_routes)

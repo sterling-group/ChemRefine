@@ -328,6 +328,7 @@ _CLUSTERS = {
     "zeise": ("[PtCl₃(η²-C₂H₄)]⁻", "Pt", 2, "square-planar"),
     "arene-dimer": ("Ru₂(μ-Cl)₂Cl₂(η⁶-C₆H₆)₂", "Ru", 2, "piano-stool"),
     "pd-dimer": ("[Pd₂(μ-Cl)₂Cl₄]²⁻", "Pd", 2, "square-planar"),
+    "cu-dimer": ("[Cu₂(μ-Cl)₂Cl₄]²⁻", "Cu", 2, "square-planar"),
     "paddlewheel": ("Cu₂(μ-OAc)₄", "Cu", 2, "square-pyramidal"),
     "oxo-core": ("Fe₃(μ₃-O) core · incomplete", "Fe", 3, "octahedral"),
 }
@@ -578,6 +579,11 @@ def _preview(req: _Input) -> Row:
         "mapping": mapping,
         "cautions": list(dict.fromkeys(notes)),
     }
+
+
+def reinspect(graph: sketch.Graph, layout: _Layout) -> Row:
+    """Recompute all measurements and export approvals after an electronic relaxation."""
+    return _preview(_Input(action="inspect", graph=graph, layout=layout))
 
 
 def _cluster_tables(data: Row) -> dict[str, bytes]:

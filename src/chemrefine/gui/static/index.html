@@ -22,6 +22,7 @@
 <link rel="stylesheet" href="static/design.css">
 <link rel="stylesheet" href="static/catalyst.css">
 <link rel="stylesheet" href="static/nuclei.css">
+<link rel="stylesheet" href="static/electronic.css">
 <script src="static/forms.js"></script>
 <script src="static/figures.js"></script>
 <script src="static/monitor.js"></script>
@@ -33,6 +34,7 @@
 <script src="static/design.js"></script>
 <script src="static/catalyst.js"></script>
 <script src="static/nuclei.js"></script>
+<script src="static/electronic.js"></script>
 <script src="static/workbench.js"></script>
 <script src="static/app.js"></script>
 <script src="static/vendor/js-yaml.min.js"></script>
@@ -213,7 +215,7 @@
           <p x-text="fo.busy||(ms.loading?'Loading orbitals…':fo.result?'Check the occupations and calculation status.':'Calculate energy levels from this structure or import an orbital table.')"></p>
           <button type="button" @click="showPage('orbitals')" x-show="!ms.loading">Open Orbitals</button>
         </div>
-        <small x-show="fo.result" x-text="fo.source==='import'?'Imported levels are independent of the structure.':'Orbital energy difference at this geometry.'"></small>
+        <small x-show="fo.result" x-text="fo.source==='import'?'Imported levels are independent of the structure.':fo.source==='state'?'Orbital energies at the selected calculation geometry.':'Orbital energy difference at this geometry.'"></small>
         <p x-show="fo.error" x-text="fo.error" role="status" class="ms-warning"></p>
       </article>
     </div>
@@ -236,6 +238,17 @@
         <span><b>Build a catalyst</b><small x-text="ms.assembly?nuclearTotal(ms.assembly):'Metals, bridges and π faces'"></small></span>
       </button>
     </div>
+    <section class="ms ms-card es-home" aria-label="Electronic structure">
+      <div class="es-intro">
+        <svg aria-hidden="true" viewBox="0 0 28 28"><path d="M3 20h9m4 0h9M3 8h9m4 0h9M7 17V5m-3 3 3-3 3 3M21 11v12m-3-3 3 3 3-3"></path></svg>
+        <div><h3>Electronic structure</h3><small x-text="elBadge()"></small></div>
+      </div>
+      <div class="ms-actions">
+        <button type="button" @click="elOpen('optimize')" :disabled="ms.loading||ms.busy">Optimize</button>
+        <button type="button" @click="elOpen('search')" :disabled="ms.loading||ms.busy">Spin search</button>
+        <button type="button" @click="elOpen('exchange')" :disabled="ms.loading||ms.busy">Magnetic coupling</button>
+      </div>
+    </section>
     <div class="cr-head ms-study"><h3>Start a study</h3>
       <button type="button" class="text-action" @click="openRolesFromLibrary()" x-text="'Explore '+(schema.roles?.roles?.length||'')+' roles →'"></button>
     </div>
@@ -291,7 +304,7 @@
       </section>
     </div>
   </section>
-  <section class="ms de-builder" :class="{'de-wide':ds.wide,'ct-workspace':ms.tool==='catalyst'}" x-show="desktopMode && page==='sketch'" aria-label="3D builder">
+  <section class="ms de-builder" :class="{'es-open':ms.tool==='electronic','de-wide':ds.wide,'ct-workspace':ms.tool==='catalyst'}" x-show="desktopMode && page==='sketch'" aria-label="3D builder">
     <div class="workspace-title cr-head">
       <h2>3D builder</h2>
       <div class="ms-actions">
@@ -299,6 +312,7 @@
         <button type="button" @click="studioUndo()" :disabled="!ms.canUndo||ms.loading||ms.busy||ms.saving" title="Undo (Ctrl or ⌘ Z)">↶ Undo</button>
         <button type="button" @click="studioUndo(true)" :disabled="!ms.canRedo||ms.loading||ms.busy||ms.saving">↷ Redo</button>
         <button type="button" @click="studioSend()" title="Copy coordinates and charge to Molecules" :disabled="!metalCanSend()||!ms.report?.approval||!!ms.report?.implicit_h||ms.busy||molecule.busy">Use in Molecules</button>
+        <button type="button" class="es-start" :aria-pressed="ms.tool==='electronic'" @click="elOpen()" :disabled="designPreview()||ms.loading||ms.busy||!!ct.busy">Electronic structure</button>
         <button type="button" class="ms-primary" :disabled="designPreview()||complexMetal()" @click="fo.mode='calculate';showPage('orbitals')">Orbitals →</button>
       </div>
     </div>
@@ -306,7 +320,7 @@
       <div class="ms-stack">
         <article class="ms-card de-stage" :class="{'de-profile':ms.tool==='torsion'&&ds.scan}">
           <fieldset class="ms-actions ms-toolbar" aria-label="Editing mode">
-            <template x-for="toolId in Object.keys(ms.tools)" :key="toolId">
+            <template x-for="toolId in Object.keys(ms.tools).filter(tool=>tool!=='electronic')" :key="toolId">
               <button type="button" :disabled="complexMetal()&&['fragment','draw','erase','torsion'].includes(toolId)" :aria-pressed="ms.tool===toolId" @click="studioTool(toolId)" :title="ms.tools[toolId][1]">
                 <svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path :d="ms.tools[toolId][2]"></path></svg>
                 <span x-text="ms.tools[toolId][0]"></span>
@@ -327,7 +341,7 @@
           <button type="button" title="Show hydrogen atoms" :aria-pressed="ms.hydrogens" @click="ms.hydrogens=!ms.hydrogens;studioPaint()">H</button>
           <button type="button" title="Show atom numbers" :aria-pressed="ms.labels" @click="ms.labels=!ms.labels;studioPaint()">Labels</button></div>
         <span class="ms-empty" x-show="!designView().symbols.length" x-text="ms.loading?'Loading example…':ms.tool==='draw'?'Click to place the first atom':'Select Draw or import a structure'"></span>
-        <div x-show="designPreview()" class="de-preview" x-text="ms.tool==='catalyst'?metalPreviewTitle():ms.tool==='fragment'?(ds.waiting?'Updating…':'Fragment preview'):ds.angle+'° preview'"></div>
+        <div x-show="designPreview()" class="de-preview" x-text="ms.tool==='electronic'?(elRow()?elPattern(elRow())+' · Preview':'Preview'):ms.tool==='catalyst'?metalPreviewTitle():ms.tool==='fragment'?(ds.waiting?'Updating…':'Fragment preview'):ds.angle+'° preview'"></div>
         <div class="ms-viewtools"><button type="button" aria-label="Zoom out" @click="studioZoom(.83)">−</button><button type="button" aria-label="Zoom in" @click="studioZoom(1.2)">+</button>
           <button type="button" title="Reset orientation and zoom" @click="studioFit()"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"></path></svg>Fit</button></div>
         <span class="ms-hover" x-show="ms.hover!==null" x-text="ms.hover!==null?(designView().symbols[ms.hover]||'')+(ms.hover+1):''"></span>
@@ -349,6 +363,21 @@
               <button type="button" :aria-pressed="ct.visible" @click="ct.visible=!ct.visible;studioPaint()">Sites</button>
             </div>
           </div>
+          <div class="es-view ms-row" x-show="ms.tool==='electronic'">
+            <span x-show="!es.showResults" x-text="es.mode==='exchange'?'Pick magnetic sites · Drag to rotate':es.mode==='optimize'||es.relax?'Pick atoms to freeze · Drag to rotate':'Fixed geometry · Drag to rotate'"></span>
+            <template x-if="es.showResults&&es.result&&elSame()">
+              <div class="ms-row">
+                <div class="ms-actions">
+                  <button type="button" :aria-pressed="es.view" @click="elHalt();es.view=!es.view;studioPaint()" x-text="es.view?'Show input':'Show result'"></button>
+                  <button type="button" :aria-pressed="es.color" :disabled="!es.view||!elRow()?.converged" @click="es.color=!es.color;studioPaint()">Spin colors</button>
+                </div>
+                <div class="es-signs" x-show="es.view&&es.color&&elRow()?.converged&&es.step===Math.max(0,(elRow()?.trajectory.length||1)-1)">
+                  <span>−</span><i></i><span>+</span><span x-text="'Mulliken · ±'+elFormat(elSpinScale(),2)"></span>
+                </div>
+              </div>
+            </template>
+            <b x-show="es.showResults&&!elSame()">Showing the current builder input</b>
+          </div>
           <div class="de-camera ms-row">
             <div class="ms-actions">
               <button type="button" @click="studioAlign('xy')">XY</button>
@@ -362,11 +391,119 @@
             </div>
           </div>
           <p role="status" class="ms-note" x-text="ds.output" x-show="ds.output"></p>
-          <div class="ms-pad ms-instructions" role="status" x-show="ms.tool!=='catalyst'">
+          <div class="ms-pad ms-instructions" role="status" x-show="ms.tool!=='catalyst'&&ms.tool!=='electronic'">
             <b x-text="ms.tools[ms.tool][1]"></b>
             <small x-text="ms.tool==='measure' && ms.selection.length ? ms.selection.map(i=>studioLabel(i)).join(' → ')+'   '+studioMeasure():'Alt-drag to pan · Scroll to zoom · Drop an XYZ, MOL or SDF file to import'"></small>
           </div>
         </article>
+        <template x-if="ms.tool==='electronic'&&es.result&&es.showResults">
+          <article class="ms-card ms-pad es-findings">
+            <div class="ms-row">
+              <span class="ms-overline" x-text="elIsFit()?'Magnetic coupling':es.result.source.spec.relax?'Relaxed electronic energies':'Vertical electronic energies'"></span>
+              <span class="es-pill" :class="{'es-uncertain':['incomplete','unresolved'].includes(es.result.analysis.status)}" x-text="es.result.analysis.status"></span>
+            </div>
+            <h3 x-text="es.result.analysis.summary"></h3>
+            <small x-text="es.result.source.formula+' · '+es.result.settings.engine+' '+es.result.settings.engine_version+' · '+es.result.settings.method+' / '+es.result.settings.basis+' · '+es.result.id.slice(0,8)"></small>
+            <p class="ms-warning" x-show="!elSame()">The builder differs from this job’s input. You can inspect and export the original calculation. Applying or previewing it requires the original structure.</p>
+            <div class="es-stat-grid" x-show="!elIsFit()">
+              <div><small>Lowest tested M</small><b x-text="es.result.analysis.candidate??'—'"></b></div>
+              <div><small>Two lowest · ΔE</small><b x-text="es.result.analysis.gap_kcal==null?'—':elFormat(es.result.analysis.gap_kcal)+' kcal/mol'"></b></div>
+              <div><small>Converged</small><b x-text="es.result.analysis.ranking.filter(item=>item.converged).length+' / '+es.result.rows.length"></b></div>
+            </div>
+            <template x-if="elIsFit()">
+              <div>
+                <div class="es-stat-grid">
+                  <div><small>Mapping</small><b x-text="es.result.analysis.exchange.method"></b></div>
+                  <div><small>Lowest model spin S</small><b x-text="es.result.analysis.exchange.ground_spins.join(', ')||'—'"></b></div>
+                  <div><small>Model gap</small><b x-text="es.result.analysis.exchange.gap_cm==null?'—':elFormat(es.result.analysis.exchange.gap_cm,2)+' cm⁻¹'"></b></div>
+                </div>
+                <div class="ms-row es-title"><h4>Exchange constants</h4><span x-text="es.result.analysis.exchange.convention"></span></div>
+                <p class="ms-warning" x-show="!es.result.analysis.exchange.pairs.length">No defensible coupling fit. Review the site populations and determinant diagnostics below.</p>
+                <div class="es-pairs">
+                  <template x-for="pair in es.result.analysis.exchange.pairs" :key="pair.i+'-'+pair.j">
+                    <button type="button" :aria-pressed="es.pair?.i===pair.i&&es.pair?.j===pair.j" @click="elPair(pair)" :class="{'es-af':pair.j_cm&lt;0}">
+                      <b x-text="elPairLabel(pair)"></b>
+                      <strong x-text="'J = '+elFormat(pair.j_cm,2)+' cm⁻¹'"></strong>
+                      <span x-text="pair.kind"></span>
+                    </button>
+                  </template>
+                </div>
+                <small x-show="es.result.analysis.exchange.denominator!=null" x-text="'High-spin minus broken-symmetry ⟨S²⟩ · '+elFormat(es.result.analysis.exchange.denominator,5)"></small>
+                <small x-show="es.result.analysis.exchange.rank!=null" x-text="'Rank '+es.result.analysis.exchange.rank+' / '+es.result.analysis.exchange.parameters+' · RMS residual '+elFormat(es.result.analysis.exchange.rms_cm,4)+' cm⁻¹ · Condition '+elFormat(es.result.analysis.exchange.condition,2)"></small>
+                <details class="ms-block" x-show="es.result.analysis.exchange.levels.length">
+                  <summary x-text="'Spin multiplets · '+es.result.analysis.exchange.levels.length+' levels'"></summary>
+                  <table><thead><tr><th>S</th><th>2S + 1</th><th>Degeneracy</th><th>ΔE (cm⁻¹)</th><th>kcal/mol</th></tr></thead>
+                    <tbody><template x-for="(level,k) in es.result.analysis.exchange.levels" :key="k"><tr>
+                      <td x-text="level.spin"></td><td x-text="level.multiplicity"></td><td x-text="level.degeneracy"></td><td x-text="elFormat(level.delta_cm,3)"></td><td x-text="elFormat(level.delta_kcal,4)"></td>
+                    </tr></template></tbody>
+                  </table>
+                </details>
+              </div>
+            </template>
+            <template x-if="elRow()">
+              <div>
+                <template x-if="elRow()?.trajectory.length">
+                  <div>
+                    <div class="ms-row es-title"><h4>Geometry relaxation</h4><span x-text="elRow().converged?'Force target met':'Incomplete path'"></span></div>
+                    <div class="es-profile" @click="elPickPoint($event)">
+                      <svg aria-hidden="true" viewBox="0 0 1000 160" preserveAspectRatio="none">
+                        <path :d="elTrace('energy')" stroke="#007970" stroke-width="2.4" fill="none" vector-effect="non-scaling-stroke"></path>
+                        <path :d="elTrace('fmax')" stroke="#9455ac" stroke-width="2" stroke-dasharray="6 4" fill="none" vector-effect="non-scaling-stroke"></path>
+                      </svg>
+                      <span :style="{left:(100*es.step/Math.max(1,(elRow()?.trajectory.length||1)-1))+'%'}"></span>
+                    </div>
+                    <div class="ms-row es-path"><b x-text="'E '+elFormat(elFrame()?.energy,8)+' Ha'"></b><b x-text="'Max force '+elFormat(elFrame()?.fmax,5)+' eV/Å'"></b></div>
+                    <small x-text="'Independent scales · Force target '+es.result.settings.fmax_tolerance+' eV/Å on movable atoms'"></small>
+                    <div class="ms-row es-slider">
+                      <button type="button" :disabled="!elSame()||elRow()?.trajectory.length&lt;2" @click="elPlay()" x-text="es.playing?'Pause':'Replay'"></button>
+                      <input type="range" min="0" :max="(elRow()?.trajectory.length||1)-1" :value="es.step" step="1" aria-label="Accepted optimization step" @input="elHalt();elStep($event.target.value)">
+                      <b x-text="'Step '+es.step+' / '+((elRow()?.trajectory.length||1)-1)"></b>
+                    </div>
+                  </div>
+                </template>
+                <details x-show="elRow()?.populations.length" class="ms-block">
+                  <summary>Atomic spin populations</summary>
+                  <small>Signed Mulliken populations (α − β). The atom colors are scaled to the largest magnitude in this state.</small>
+                  <div class="es-populations">
+                    <template x-for="moment in elMomentRows()" :key="moment.i">
+                      <div class="es-pop">
+                        <b x-text="moment.symbol+(moment.i+1)"></b>
+                        <span class="es-zero"><i :style="{left:(50+Math.min(0,50*moment.value/elSpinScale()))+'%',width:(50*Math.abs(moment.value)/elSpinScale())+'%'}" :class="{'es-neg':moment.value&lt;0}"></i></span>
+                        <span x-text="elFormat(moment.value,4)"></span>
+                      </div>
+                    </template>
+                  </div>
+                </details>
+              </div>
+            </template>
+            <div class="es-checks">
+              <template x-for="note in es.result.analysis.warnings"><small x-text="note"></small></template>
+            </div>
+            <div class="es-compare" x-show="es.history.length>1&&es.result.rows.length>1">
+              <label>Compare another calculation
+                <select x-model="es.comparing" @change="elCompare()">
+                  <option value="">Same input and settings, another method or basis…</option>
+                  <template x-for="job in es.history" :key="job.id">
+                    <option :value="job.id" :selected="es.comparing===job.id" :disabled="job.phase!=='complete'||job.id===es.result.id" x-text="job.method+' · '+job.mode+' · '+job.id.slice(0,8)"></option>
+                  </template>
+                </select>
+              </label>
+              <template x-if="es.comparison">
+                <div>
+                  <small x-text="es.comparison.method+' / '+es.comparison.basis+' · '+es.comparison.summary"></small>
+                  <table><thead><tr><th x-text="elIsFit()?'Pair (cm⁻¹)':'State (kcal/mol)'"></th><th>Current</th><th>Other</th></tr></thead>
+                    <tbody><template x-for="line in es.comparison.values"><tr><td x-text="line.label"></td><td x-text="elFormat(line.current,4)"></td><td x-text="elFormat(line.other,4)"></td></tr></template></tbody>
+                  </table>
+                </div>
+              </template>
+            </div>
+            <div class="ms-row es-save">
+              <label class="ms-flex">Destination folder<input x-model="ms.folder"></label>
+              <button type="button" @click="elExport()" :disabled="!!es.working">Export calculation</button>
+            </div>
+            <small>Data, diagnostics, available structures and figures. Save before closing the desktop.</small>
+          </article>
+        </template>
         <template x-if="ms.tool==='catalyst'&&metalOwner()&&!ct.picking">
           <article class="ms-card ms-pad ct-detail">
             <div class="ms-row">
@@ -501,7 +638,7 @@
             <p x-text="ds.note" x-show="ds.note" role="status" class="ms-note"></p>
           </article>
         </template>
-        <article class="ms-card ms-pad" x-show="!designPreview()&&ms.tool!=='catalyst'&&!complexMetal()">
+        <article class="ms-card ms-pad" x-show="!designPreview()&&ms.tool!=='catalyst'&&ms.tool!=='electronic'&&!complexMetal()">
           <div class="ms-row"><h3>Geometry</h3><span class="ms-sub" x-text="ms.busy?'Preparing geometry…':ms.report?.force_field"></span></div>
           <div class="ms-actions ms-block">
             <button type="button" @click="studioTransform('add-h')" :disabled="ms.busy||!ms.report?.valid||ms.g.connectivity!=='explicit'">Add H</button>
@@ -514,9 +651,171 @@
       </div>
       <div class="ms-stack">
         <p class="ms-warning" x-show="ds.error" role="alert" x-text="ds.error"></p>
+        <template x-if="ms.tool==='electronic'">
+          <article class="ms-card ms-pad es-options">
+            <div class="ms-row"><h3>Electronic structure</h3><button type="button" class="ms-link" @click="studioTool('orbit')">Done</button></div>
+            <div class="es-structure">
+              <div><strong x-text="ms.name"></strong><small x-text="poolCount(ms.g.symbols.length,'atom')+' · Charge '+(ms.report?.charge??'—')+' · '+elElectronCount()+' electrons'"></small></div>
+              <span x-text="studioFormula()"></span>
+            </div>
+            <div x-show="elRunning()" class="es-job" aria-live="polite">
+              <div class="ms-row"><strong x-text="es.job?.cancelling?'Cancelling…':es.job?.progress?.phase||'Starting solver…'"></strong><span x-text="(es.job?.elapsed_s||0)+' s'"></span></div>
+              <small x-text="'Calculation '+((es.job?.progress?.index||0)+1)+' · Step '+(es.job?.progress?.step||0)+' · '+(es.job?.method||'')"></small>
+              <p x-show="es.job?.progress?.energy!=null" x-text="elFormat(es.job?.progress?.energy,8)+' Ha'"></p>
+              <small x-show="es.job?.progress?.fmax!=null" x-text="'Max force '+elFormat(es.job?.progress?.fmax,5)+' eV/Å'"></small>
+              <div class="ms-actions ms-block">
+                <button type="button" :disabled="es.job?.cancelling||!!es.working" @click="elCancel()">Cancel run</button>
+                <button type="button" x-show="es.offline" @click="elHistory()">Reconnect</button>
+              </div>
+            </div>
+            <p role="status" class="ms-note" x-show="es.working" x-text="es.working"></p>
+            <p role="alert" class="ms-warning" x-show="es.error" x-text="es.error"></p>
+            <p role="status" class="ms-note" x-show="es.message" x-text="es.message"></p>
+            <fieldset class="es-setup" x-show="!es.showResults&&!elRunning()" :disabled="!!es.working">
+              <legend>Set up a local calculation</legend>
+              <div class="ms-actions ms-switch es-modes">
+                <template x-for="(label,key) in es.modes" :key="key"><button type="button" :aria-pressed="es.mode===key" @click="elMode(key)" x-text="label"></button></template>
+              </div>
+              <div class="ms-two ms-block">
+                <label>Method<select aria-label="Electronic method" x-model="es.method" @change="elChange()"><option>HF</option><option>PBE</option><option>PBE0</option><option>B3LYP</option></select></label>
+                <label>Basis<select aria-label="Electronic basis" x-model="es.basis" @change="elChange()"><option>STO-3G</option><option>def2-SVP</option><option>def2-TZVP</option></select></label>
+              </div>
+              <div x-show="es.mode==='optimize'" class="ms-block">
+                <label>Multiplicity (2S + 1)<select aria-label="Optimization multiplicity" x-model.number="es.mult" @change="elChange()">
+                  <option value="">Select a state</option>
+                  <template x-for="mult in elChoices()" :key="mult"><option :value="mult" :selected="es.mult===mult" x-text="mult+' · S = '+((mult-1)/2)"></option></template>
+                </select></label>
+                <small>Relax one spin state with analytic gradients. Charge comes from the current structure.</small>
+              </div>
+              <div x-show="es.mode==='search'" class="ms-block">
+                <b>Ground-state search</b>
+                <div class="ms-actions es-mults">
+                  <template x-for="mult in elChoices()" :key="mult">
+                    <button type="button" :aria-label="'Multiplicity '+mult" :title="'S = '+(mult-1)/2" :aria-pressed="es.candidates.includes(mult)" @click="elToggle(mult)" x-text="mult"></button>
+                  </template>
+                </div>
+                <small>Compare two to eight states. Only multiplicities matching electron parity are shown.</small>
+                <label class="es-check"><input type="checkbox" x-model="es.relax" @change="elChange()">Relax each state independently</label>
+                <small x-text="es.relax?'Compare relaxed electronic energies. Check each final geometry.':'Vertical search at one fixed geometry.'"></small>
+              </div>
+              <div x-show="es.mode==='optimize'||(es.mode==='search'&&es.relax)" class="ms-block">
+                <div class="ms-two">
+                  <label>Max steps<input type="number" aria-label="Maximum optimization steps" x-model.number="es.limit" min="1" max="100" step="1" @input="elChange()"></label>
+                  <label>Freeze atom<select aria-label="Freeze atom" @change="elPick($event.target.value);$event.target.value=''">
+                    <option value="">Pick atom…</option>
+                    <template x-for="(sym,i) in ms.g.symbols" :key="i"><option :selected="false" :value="i" x-text="sym+(i+1)"></option></template>
+                  </select></label>
+                </div>
+                <div class="ms-actions es-mults">
+                  <template x-for="atom in es.frozen" :key="atom"><button type="button" title="Unfreeze" @click="elPick(atom)" x-text="elAtom(atom)+' ×'"></button></template>
+                </div>
+                <small x-text="es.frozen.length?poolCount(es.frozen.length,'fixed atom'):'Click atoms in 3D to hold their positions fixed.'"></small>
+              </div>
+              <div x-show="es.mode==='exchange'" class="ms-block">
+                <div class="ms-row"><b>Magnetic centers</b><span x-text="es.centers.length+' / 4'"></span></div>
+                <small>Pick two to four sites on the model. Set each local spin explicitly, accounting for the ligand field.</small>
+                <template x-for="site in es.centers" :key="site.atom">
+                  <div class="es-site"><strong x-text="elAtom(site.atom)"></strong>
+                    <select :aria-label="'Local spin '+elAtom(site.atom)" x-model.number="site.twice" @change="elChange()">
+                      <option value="">Local spin S…</option>
+                      <template x-for="twice in [1,2,3,4,5,6]" :key="twice"><option :value="twice" :selected="site.twice===twice" x-text="'S = '+(twice/2)+' (2S = '+twice+')'"></option></template>
+                    </select>
+                    <button type="button" :aria-label="'Remove site '+elAtom(site.atom)" @click="elPick(site.atom)">×</button>
+                  </div>
+                </template>
+                <div class="ms-row ms-block">
+                  <select class="ms-flex" aria-label="Add magnetic center" @change="elPick($event.target.value);$event.target.value=''">
+                    <option value="">Add an atom…</option>
+                    <template x-for="(sym,i) in ms.g.symbols" :key="i"><option :selected="false" :value="i" :disabled="elIncluded(i)" x-text="sym+(i+1)"></option></template>
+                  </select>
+                  <button type="button" class="ms-link" @click="es.centers=[];elChange();studioPaint()">Clear sites</button>
+                </div>
+                <small>Broken symmetry at fixed geometry. The spin model assumes isotropic pair exchange.</small>
+              </div>
+              <label class="es-check"><input type="checkbox" x-model="es.stability" @change="elChange()">Test internal orbital stability</label>
+              <small>Up to 120 atoms and 1,200 basis functions. Use def2 for heavy elements. Review checks the required core potentials.</small>
+              <p class="ms-warning" x-show="!ms.report?.approval||ms.report?.implicit_h||ms.g.symbols.length>120" x-text="ms.report?.implicit_h?'Add hydrogen positions in Geometry first.':'Check atom count, bonds, spin, charge and contacts in the builder.'"></p>
+              <button type="button" class="ms-primary ms-block es-full" x-show="!es.review" @click="elReview()" :disabled="!elReady()">Review calculation</button>
+              <template x-if="es.review">
+                <div class="es-review" x-ref="esReview">
+                  <div class="ms-overline">Ready for review</div>
+                  <h4 x-text="es.review.method+' / '+es.review.basis"></h4>
+                  <small x-text="es.review.engine+' '+es.review.engine_version+' · '+es.review.ao_count+' basis functions · '+es.review.electrons+' explicit electrons'"></small>
+                  <small x-text="'Charge '+es.review.spec.charge+' · '+(es.mode==='exchange'?poolCount(es.review.spec.patterns.length,'determinant'):'M = '+es.review.spec.multiplicities.join(', '))"></small>
+                  <small x-show="es.review.spec.relax" x-text="'Max '+es.limit+' steps per state · Force ≤ '+es.review.fmax_tolerance+' eV/Å'"></small>
+                  <small x-show="es.review.ecp?.length" x-text="'Core electrons replaced · '+elCoreSummary()"></small>
+                  <small x-show="es.review.max_stability_restarts" x-text="'Up to '+es.review.max_stability_restarts+' orbital stability restarts per fixed state'"></small>
+                  <small x-text="es.review.cores+' CPU threads · '+(es.review.timeout_s/60)+' minute limit · This computer'"></small>
+                  <button type="button" class="ms-primary ms-block es-full" @click="elRun()">Run locally</button>
+                </div>
+              </template>
+            </fieldset>
+            <template x-if="es.showResults&&es.result&&elRow()">
+              <div class="es-table">
+                <div class="es-current-method" x-text="es.result.settings.method+' / '+es.result.settings.basis+' · '+es.result.source.formula"></div>
+            <div class="ms-row es-title"><h4 x-text="elIsFit()?'Determinants':'Spin-state ranking'"></h4><span>ΔE · kcal/mol</span></div>
+            <template x-for="rank in es.result.analysis.ranking" :key="rank.row">
+              <button type="button" class="es-level" :aria-pressed="es.selected===rank.row" @click="elChangeRow(rank.row)" :disabled="!!es.working">
+                <b x-text="elPattern(es.result.rows[rank.row])"></b>
+                <span class="es-bar"><i x-show="rank.converged" :class="{'es-flag':!rank.eligible}" :style="{width:elStateWidth(rank)}"></i></span>
+                <b x-text="rank.converged?elFormat(rank.delta_kcal):'Failed'"></b>
+                <small x-text="rank.eligible?'Passed':'Check'"></small>
+              </button>
+            </template>
+            <small x-show="elIsFit()">Arrows show initial spins for <b x-text="elSiteOrder()"></b>, in that order. These energies belong to determinants. Multiplet energies come from the fitted Hamiltonian.</small>
+            <small x-show="!elIsFit()">M = 2S + 1. Energies are relative to the lowest converged row. An ordering only applies to the states and method tested.</small>
+                <div class="es-current">
+                  <div><small>Energy (Ha)</small><b x-text="elFormat(elRow()?.energy,8)"></b></div>
+                  <div><small>⟨S²⟩</small><b x-text="elFormat(elRow()?.s2,5)"></b></div>
+                  <div><small>Reference S²</small><b x-text="elFormat(elRank()?.target_s2,4)"></b></div>
+                  <div><small>Stability</small><b x-text="elRow()?.stable==null?(es.result.source.spec.stability?'Unknown':'Unchecked'):elRow()?.stable?'Stable':'Unstable'"></b></div>
+                </div>
+                <small x-show="elRow()?.restarts" x-text="'Stability restarts · '+elRow()?.restarts+' · Initial energy '+elFormat(elRow()?.initial_energy,8)+' Ha'"></small>
+                <p class="ms-warning" x-show="elRow()?.restart_note" x-text="elRow()?.restart_note"></p>
+                <p role="alert" class="ms-warning" x-show="elRow()?.error" x-text="elRow()?.error"></p>
+                <template x-for="issue in elRank()?.warnings||[]"><p class="ms-warning" x-text="issue"></p></template>
+                <div class="ms-actions ms-block" x-show="!elIsFit()">
+                  <button type="button" class="ms-primary" :disabled="!elRank()?.eligible||!elSame()||!!es.working||ms.saving" @click="elUse(false)" x-text="es.result.source.spec.relax?'Apply final geometry and spin':'Apply multiplicity'"></button>
+                  <button type="button" :disabled="!elRow()?.table||!elRank()?.eligible||!elSame()||!!es.working" @click="elUse(true)">Open orbital levels</button>
+                </div>
+              </div>
+            </template>
+            <div x-show="es.showResults&&!elRunning()" class="ms-row ms-block">
+              <button type="button" @click="elReturn()" :disabled="!!es.working">New calculation</button>
+              <button type="button" class="ms-link" @click="elReturn();studioTool('orbit')">Return to model</button>
+            </div>
+            <details class="es-history ms-block">
+              <summary>Session results <span x-text="'('+es.history.length+')'"></span></summary>
+              <small>Last eight jobs in this desktop session. Save results before closing the window.</small>
+              <template x-for="job in es.history" :key="job.id">
+                <div class="ms-row es-history-row">
+                  <div><b x-text="job.method+' · '+job.mode"></b><small x-text="job.id.slice(0,8)+' · '+job.phase+' · '+job.elapsed_s+' s'"></small></div>
+                  <button type="button" :disabled="!!es.working||elRunning()||job.phase!=='complete'" @click="elResults(job.id)">Open</button>
+                </div>
+              </template>
+              <button class="ms-link" type="button" @click="elHistory()">Refresh</button>
+            </details>
+            <details class="es-history ms-block" x-show="!es.showResults&&!elRunning()">
+              <summary>Try a small example</summary>
+              <div class="ms-actions ms-block">
+                <button type="button" :disabled="!!es.working||elRunning()" @click="elExample()">Stretched H₂</button>
+                <button type="button" :disabled="!!es.working||elRunning()" @click="elCopper()">Copper dimer</button>
+              </div>
+              <small>Each example uses two S = ½ sites. H₂ uses HF/def2-SVP. The copper dimer uses HF/STO-3G to test stability diagnostics. Undo restores the previous model.</small>
+            </details>
+          </article>
+        </template>
         <article class="ms-card ct-panel" x-show="ms.tool==='catalyst'">
           <div class="ms-row ct-panel-title"><h3>Catalyst</h3>
             <button type="button" class="ms-link" @click="studioTool('orbit')">Done</button>
+          </div>
+          <div class="es-catalyst" x-show="ms.assembly&&!designPreview()">
+            <div class="ms-row"><strong>Electronic structure</strong><small x-text="elRunning()?'Running':'Local CPU'"></small></div>
+            <div class="ms-actions">
+              <button type="button" :disabled="!!ct.busy||ms.saving" @click="elOpen('optimize')">Optimize</button>
+              <button type="button" :disabled="!!ct.busy||ms.saving" @click="elOpen('search')">Spin search</button>
+              <button type="button" :disabled="!!ct.busy||ms.saving" @click="elOpen('exchange')">Coupling</button>
+            </div>
           </div>
           <div class="mx-centers" x-show="ms.assembly&&nuclei(ms.assembly).length>1&&ct.tab!=='center'">
             <small>Active metal</small>
@@ -1041,7 +1340,7 @@
           </template>
           <small>Pinned values track coordinate changes. Export the view for a CSV of the measurements.</small>
         </article>
-        <article class="ms-card ms-pad" x-show="!designPreview()&&ms.tool!=='catalyst'">
+        <article class="ms-card ms-pad" x-show="!designPreview()&&ms.tool!=='catalyst'&&ms.tool!=='electronic'">
           <div class="ms-overline" x-text="ms.example?'Computed example':'Structure'"></div>
           <div class="ms-row"><h3 x-text="ms.name"></h3><span class="ms-chemical" x-text="studioFormula()"></span></div>
           <div class="ms-sub" x-text="ms.g.symbols.length+' atoms · '+ms.g.bonds.length+' bonds · Charge '+(ms.report?.charge??'—')"></div>
@@ -1090,7 +1389,7 @@
             </div>
           </template>
         </article>
-        <article class="ms-card ms-pad">
+        <article class="ms-card ms-pad" x-show="ms.tool!=='electronic'||!es.showResults">
           <div class="ms-row"><h3>Import</h3>
             <input type="file" accept=".mol,.sdf,.xyz,.extxyz" hidden x-ref="msFile" @change="studioFile($event.target.files[0]);$event.target.value=''">
             <button type="button" class="ms-link" @click="$refs.msFile.click()" :disabled="ms.busy">Open structure…</button>
@@ -1116,7 +1415,7 @@
           <label class="ms-block">Destination folder<input x-model="ms.folder"></label>
           <button type="button" class="ms-block" @click="studioCapture()" :disabled="ds.printing||!ms.g.symbols.length||ds.waiting||ds.pointBusy">Save PNG, CSV and JSON</button>
         </details>
-        <article class="ms-card ms-pad" x-show="!designPreview()&&ms.tool!=='catalyst'">
+        <article class="ms-card ms-pad" x-show="!designPreview()&&ms.tool!=='catalyst'&&ms.tool!=='electronic'">
           <h3>Export structure</h3>
           <label class="ms-block">Destination folder<input x-model="ms.folder" placeholder="Absolute path or ~"></label>
           <button type="button" class="ms-block" :disabled="!ms.report?.approval||ms.busy||ms.saving" @click="studioSave()">Save MOL, SDF and XYZ</button>
@@ -1136,7 +1435,7 @@
     <div class="ms-grid">
       <div class="ms-stack">
         <article class="ms-card ms-pad">
-          <div class="ms-overline" x-text="({example:'Computed example',local:'Local calculation',import:'Independent input'})[fo.source]||'HOMO–LUMO gap'"></div>
+          <div class="ms-overline" x-text="({example:'Computed example',local:'Local calculation',state:'Electronic state result',import:'Independent input'})[fo.source]||'HOMO–LUMO gap'"></div>
           <div class="ms-row">
             <h3 x-text="fo.result?frontierName():'No levels loaded'"></h3>
             <fieldset class="ms-spin" x-show="fo.result?.channels.length>1" aria-label="Spin channel"><template x-for="spinRow in fo.result?.channels||[]" :key="spinRow.spin"><button type="button" x-text="spinRow.spin" :aria-pressed="frontierChannel()?.spin===spinRow.spin" @click="frontierPick(spinRow.spin)"></button></template></fieldset>

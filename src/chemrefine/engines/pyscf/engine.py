@@ -81,6 +81,7 @@ class PyscfEngine(PyscfBackend, ScriptEngine[PyscfOptions]):
     monitor_format: ClassVar[str] = "script"
     qualification_module: ClassVar[str] = __package__ + ".qualification"
     orbital_module: ClassVar[str] = __package__ + ".orbital"
+    states_module: ClassVar[str] = __package__ + ".states"
     starter_operation: ClassVar[str] = "sp"
     label: ClassVar[str] = "PySCF"
     options_cls: ClassVar[type[PyscfOptions]] = PyscfOptions

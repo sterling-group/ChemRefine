@@ -274,6 +274,7 @@ function designStudio() {
       const d = this.ds,
         m = this.ms;
       if (this.page === "sketch") {
+        if (m.tool === "electronic") return this.elPreviewGraph();
         if (m.tool === "catalyst") return this.ct.picking ? this.ct.saved.graph : this.metalGraph();
         if (m.tool === "fragment" && d.placement) return d.placement.graph;
         if (m.tool === "torsion" && d.points) return { ...m.g, positions: d.points };
@@ -283,7 +284,8 @@ function designStudio() {
     designPreview() {
       return (
         this.page === "sketch" &&
-        ((this.ms.tool === "catalyst" && (this.ct.picking || !!this.ct.trial)) ||
+        (this.elShowing() ||
+          (this.ms.tool === "catalyst" && (this.ct.picking || !!this.ct.trial)) ||
           (this.ms.tool === "fragment" && !!this.ds.placement) ||
           (this.ms.tool === "torsion" && !!this.ds.points))
       );

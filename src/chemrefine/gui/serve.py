@@ -194,5 +194,6 @@ def desktop_session(
         finally:
             stop.set()
             thread.join()
+            app.extensions["electronic_jobs"].close()
             server.task_dispatcher.shutdown()
             wasyncore.close_all(channels)

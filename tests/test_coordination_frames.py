@@ -44,6 +44,7 @@ def post(client, path, **body):
         ("zeise", "C2H4Cl3Pt-", [4], 0, [2]),
         ("arene-dimer", "C12H12Cl4Ru2", [4, 4], 2, [6, 6]),
         ("pd-dimer", "Cl6Pd2-2", [4, 4], 2, []),
+        ("cu-dimer", "Cl6Cu2-2", [4, 4], 2, []),
         ("paddlewheel", "C8H12Cu2O8", [4, 4], 4, []),
         ("oxo-core", "Fe3O+7", [1, 1, 1], 1, []),
     ],

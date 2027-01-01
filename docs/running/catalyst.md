@@ -7,6 +7,8 @@ the assembly. Its output is a structural hypothesis for inspection
 and further calculation. A good site fit alone cannot establish binding,
 stability, mechanism or spin state.
 
+Choose **Electronic structure** on a committed model to [optimize, compare
+spin states or estimate magnetic exchange](electronic-workspace.md).
 For multiple centers see [multinuclear assemblies](multinuclear.md).
 Use **Bridge** for [shared donors and spanning ligands](bridges.md) and
 **π Face** for [haptic groups](hapticity.md). The [file exchange guide](coordination-files.md)

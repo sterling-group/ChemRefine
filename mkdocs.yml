@@ -193,6 +193,9 @@ nav:
       - Build a molecule in 3D: running/sketch.md
       - Place a fragment: running/fragments.md
       - Transition metal catalysts: running/catalyst.md
+      - Electronic structure workspace: running/electronic-workspace.md
+      - Local optimizer and SCF settings: running/electronic-solver.md
+      - Spin states and magnetic exchange: running/spin-analysis.md
       - Multinuclear assemblies: running/multinuclear.md
       - Bridging ligands: running/bridges.md
       - Haptic π ligands: running/hapticity.md
