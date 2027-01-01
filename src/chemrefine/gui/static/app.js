@@ -1778,6 +1778,8 @@ function desktopStart() {
     home: { goal: "energy", recent: null, request: 0, error: "" },
     destinations: {
       home: "Home",
+      sketch: "3D builder",
+      orbitals: "Orbitals",
       molecules: "Molecules",
       geometry: "Geometry",
       library: "Workflow library",
@@ -3168,6 +3170,7 @@ function builder() {
     ...jobCenter(),
     ...runMonitor(),
     ...geometryStudio(),
+    ...moleculeStudio(),
     ...studyStudio(),
     ...visualStudio(),
     ...cloudCare(),
@@ -5723,6 +5726,8 @@ function builder() {
       this.stopMolecule();
       this.molecule.revision++;
       this.page = page;
+      if (this.desktopMode && !this.staticMode && ["home", "sketch", "orbitals"].includes(page))
+        this.openWorkbench();
       if (this.desktopMode && typeof window.scrollTo === "function") window.scrollTo(0, 0);
       if (page === "jobs") await this.readJobs();
       if (page === "monitor") await this.openMonitor();

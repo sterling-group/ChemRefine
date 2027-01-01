@@ -40,7 +40,17 @@ from chemrefine.recovery import Action, describe_actions
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 STATIC = _REPO_ROOT / "src" / "chemrefine" / "gui" / "static"
 INDEX = STATIC / "index.html"
-OURS = ("app.js", "forms.js", "figures.js", "monitor.js", "geometry.js", "studies.js", "visuals.js")
+OURS = (
+    "app.js",
+    "forms.js",
+    "figures.js",
+    "monitor.js",
+    "geometry.js",
+    "studies.js",
+    "visuals.js",
+    "molecular_scene.js",
+    "workbench.js",
+)
 
 # Alpine attributes whose value is a JavaScript expression.
 _ALPINE_ATTR = re.compile(

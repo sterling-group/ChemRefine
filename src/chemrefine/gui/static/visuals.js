@@ -161,6 +161,7 @@ function visualStudio() {
     visuals: {
       tab: "field",
       kind: "orbital",
+      linked: null,
       cubeName: "",
       potentialName: "",
       dataset: 1,
@@ -215,7 +216,36 @@ function visualStudio() {
       v.drawn = false;
       v.busy = false;
       v.error = v.message = "";
-      if (viewer) viewer.clear().render();
+      // A hidden viewer has a zero-sized framebuffer. Redraw it only on a visible canvas.
+      if (viewer && this.$refs?.fieldScene?.offsetWidth) viewer.clear().render();
+    },
+    async visualLinked(kind, name, text, link) {
+      const v = this.visuals;
+      if (v.busy || v.saving || !text) return;
+      if (
+        (files.potential || (files.cube && !v.linked)) &&
+        !window.confirm("Replace the active volume in Visuals?")
+      )
+        return;
+      const switching =
+        this.page === "visuals" &&
+        v.tab === "field" &&
+        v.info &&
+        v.linked?.approval === link.approval;
+      if (!switching) this.visualResetField();
+      files.cube = new File([text], name, { type: "text/plain" });
+      files.potential = null;
+      Object.assign(v, {
+        linked: link,
+        tab: "field",
+        view: "surface",
+        kind,
+        cubeName: name,
+        potentialName: "",
+        dataset: 1,
+      });
+      if (!switching) await this.showPage("visuals");
+      if (this.page === "visuals") await this.visualRead(!!switching);
     },
     visualFile(input, key) {
       const file = input.files?.[0],
@@ -223,6 +253,7 @@ function visualStudio() {
       if (!file || v.tab !== "field" || v.busy || v.saving) return;
       input.value = "";
       this.visualResetField();
+      if (key === "cube") v.linked = null;
       files[key] = null;
       v[key + "Name"] = "";
       if (!file.size || file.size > 24 * mb) {
@@ -234,7 +265,7 @@ function visualStudio() {
       if (key === "cube") v.dataset = 1;
       if (files.cube && (v.kind !== "esp" || files.potential)) this.visualRead();
     },
-    async visualRead() {
+    async visualRead(keepView = false) {
       const v = this.visuals;
       if (
         !this.desktopMode ||
@@ -275,7 +306,7 @@ function visualStudio() {
         );
         v.view = "surface";
         await this.$nextTick();
-        await this.visualDraw(true);
+        await this.visualDraw(!keepView);
       } catch {
         if (ticket === serial)
           v.error = "Could not read this field. Use a text cube with a regular grid.";
@@ -339,9 +370,9 @@ function visualStudio() {
           context.getExtension("WEBGL_lose_context")?.loseContext();
           viewer = lib.createViewer(host, { backgroundColor: "white", antialias: true });
         }
+        viewer.resize();
         const camera = reset ? null : viewer.getView();
         viewer.clear();
-        viewer.resize();
         const xyz = [
           info.atoms.length,
           "validated cube",

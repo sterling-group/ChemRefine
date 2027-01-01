@@ -1,0 +1,349 @@
+// Orthographic camera with independent view, hit testing and edits in molecular coordinates.
+"use strict";
+// biome-ignore lint/correctness/noUnusedVariables: used by the desktop workbench script
+function molecularScene() {
+  const add = (a, b) => a.map((x, i) => x + b[i]);
+  const sub = (a, b) => a.map((x, i) => x - b[i]);
+  const mul = (a, k) => a.map((x) => x * k);
+  const dot = (a, b) => a.reduce((s, x, i) => s + x * b[i], 0);
+  const norm = (a) => Math.hypot(...a);
+  const normalize = (a) => mul(a, 1 / (norm(a) || 1));
+  const cross = ([x, y, z], [a, b, c]) => [y * c - z * b, z * a - x * c, x * b - y * a];
+  const axes = () => [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ];
+  const colors = {
+    H: "#e7edf3",
+    C: "#46546a",
+    N: "#336eee",
+    O: "#ec3741",
+    F: "#6ac750",
+    Cl: "#45b778",
+    S: "#ebb027",
+    Br: "#af4642",
+    I: "#7758b8",
+    P: "#f88029",
+    B: "#ee9290",
+  };
+  const rgb = (hex) => [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16));
+  const tint = (hex, k) =>
+    "rgb(" +
+    rgb(hex)
+      .map((c) => Math.round(k < 0 ? c * (1 + k) : c + (255 - c) * k))
+      .join(",") +
+    ")";
+  // Find a broad projection, independent of input orientation. Rotation never changes the atoms.
+  function orient(positions) {
+    if (positions.length < 2) return axes();
+    let x = normalize(positions.reduce((a, b) => (norm(a) > norm(b) ? a : b)));
+    if (!norm(x)) return axes();
+    const covariance = (v) => positions.reduce((s, p) => add(s, mul(p, dot(p, v))), [0, 0, 0]);
+    for (let i = 0; i < 10; i++) x = normalize(covariance(x));
+    let up = axes().sort((a, b) => Math.abs(dot(a, x)) - Math.abs(dot(b, x)))[0];
+    const orth = (v) => sub(v, mul(x, dot(x, v)));
+    up = normalize(orth(up));
+    for (let i = 0; i < 12; i++) {
+      const candidate = orth(covariance(up));
+      if (norm(candidate) < 1e-9) break;
+      up = normalize(candidate);
+    }
+    const z = normalize(cross(x, up));
+    return norm(z) > 0.9 ? [x, normalize(cross(z, x)), z] : axes();
+  }
+  let rotation = axes(),
+    origin = [0, 0, 0],
+    shift = [0, 0],
+    size = 65,
+    base = 0,
+    center = [0, 0],
+    zoom = 1;
+  let atoms = [],
+    bonds = [],
+    stamp = "";
+  const rotated = (p) => rotation.map((v) => dot(sub(p, origin), v));
+  function spin(dx, dy) {
+    const [x, y, z] = rotation;
+    const yaw = dx * 0.009,
+      pitch = dy * 0.009;
+    const a = add(mul(x, Math.cos(yaw)), mul(z, Math.sin(yaw)));
+    const b = add(mul(z, Math.cos(yaw)), mul(x, -Math.sin(yaw)));
+    const c = add(mul(y, Math.cos(pitch)), mul(b, -Math.sin(pitch)));
+    const axis = normalize(cross(a, c));
+    rotation = [normalize(a), normalize(cross(axis, a)), axis];
+  }
+  function fit(graph, angle = true) {
+    const pos = graph.positions;
+    origin = pos.length ? mul(pos.reduce(add, [0, 0, 0]), 1 / pos.length) : [0, 0, 0];
+    zoom = 1;
+    shift = [0, 0];
+    stamp = "";
+    if (angle) {
+      rotation = orient(pos.map((p) => sub(p, origin)));
+      if (pos.length > 2) spin(18, -26);
+    }
+  }
+  function move(x, y, z) {
+    return rotation[0].map((k, i) => (x * k - y * rotation[1][i] + z * rotation[2][i]) / size);
+  }
+  function world(x, y, anchor) {
+    return add(origin, move(x - center[0], y - center[1], anchor ? rotated(anchor)[2] * size : 0));
+  }
+  function hit(x, y) {
+    const atom = atoms.find((a) => Math.hypot(a.x - x, a.y - y) <= Math.max(10, a.r + 3));
+    if (atom) return { atom: atom.i };
+    let min = 12,
+      found = null;
+    for (const b of bonds) {
+      const u = b.a,
+        v = b.b;
+      const dx = v.x - u.x,
+        dy = v.y - u.y;
+      const t = ((x - u.x) * dx + (y - u.y) * dy) / (dx * dx + dy * dy || 1);
+      if (t <= 0 || t >= 1) continue;
+      const gap = Math.hypot(x - u.x - dx * t, y - u.y - dy * t);
+      if (gap < min) {
+        min = gap;
+        found = b.i;
+      }
+    }
+    return found === null ? {} : { bond: found };
+  }
+  function paint(canvas, graph, opts, chemistry, preview = null) {
+    if (!canvas) return;
+    const box = canvas.getBoundingClientRect(),
+      w = box.width,
+      h = box.height;
+    if (!w || !h) return;
+    const dpr = Math.min(3, Math.max(1.5, window.devicePixelRatio || 1));
+    const key = [w, h, dpr].join("/");
+    if (stamp !== key) {
+      base = 0;
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      stamp = key;
+    }
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const coords = graph.positions.map(rotated);
+    if (!coords.length) {
+      atoms = [];
+      bonds = [];
+      center = [w / 2, h / 2];
+      base = Math.min(w, h) / 6;
+      size = base * zoom;
+      return;
+    }
+    // Lock the molecular scale between fits. Placing or dragging a new atom
+    // must not move the previous atoms away from their screen locations.
+    if (!base) {
+      const extent = Math.max(1.55, ...graph.positions.map((p) => norm(sub(p, origin)) + 0.48));
+      const maxY = Math.max(1.25, ...coords.map((p) => Math.abs(p[1]) + 0.55));
+      base = Math.min(128, (w - 50) / (2 * extent), (h - 44) / (2 * Math.max(extent * 0.54, maxY)));
+    }
+    if (!opts.freezeScale) size = Math.max(1, base) * zoom;
+    center = [w / 2 + shift[0], h / 2 + shift[1]];
+    const lines = opts.style === "wire";
+    const all = coords.map(([x, y, z], i) => {
+      const element = graph.symbols[i];
+      const props = chemistry.elements[element];
+      const cov = props?.[1] || 0.72;
+      const color = colors[element] || props?.[2] || "#93acc0";
+      const r =
+        opts.style === "space"
+          ? element === "H"
+            ? 0.94
+            : Math.min(1.65, 1 + cov * 0.53)
+          : lines
+            ? 0.054
+            : 0.134 + Math.min(1.45, cov) * 0.275;
+      return {
+        i,
+        element,
+        color,
+        x: center[0] + size * x,
+        y: center[1] - size * y,
+        z,
+        r: Math.max(2, size * r),
+      };
+    });
+    const visible = (a) =>
+      opts.hydrogens || a.element !== "H" || !all.some((b) => b.element !== "H");
+    atoms = all.filter(visible).sort((a, b) => b.z - a.z);
+    bonds = [];
+    const layers = atoms.map((a) => ({ z: a.z, a }));
+    const sel = opts.selection;
+    if (opts.style !== "space")
+      graph.bonds.forEach(([i, j, order], idx) => {
+        const a = all[i],
+          b = all[j];
+        if (!a || !b || !visible(a) || !visible(b)) return;
+        bonds.push({ a, b, i: idx });
+        const gap = order === 3 ? 0.16 : 0.19;
+        const offsets = order === 3 ? [-gap, 0, gap] : order === 1 ? [0] : [-gap / 2, gap / 2];
+        for (const offset of offsets) {
+          const dashed = graph.connectivity === "inferred" || (order === 1.5 && offset > 0);
+          for (const side of [0, 1]) {
+            const u = side ? b : a,
+              v = side ? a : b;
+            const depth = Math.min(u.z, (u.z + v.z) / 2) - 0.001;
+            layers.push({
+              z: depth,
+              stick: { u, v, offset: offset * (side ? -1 : 1), dashed, order, idx },
+            });
+          }
+        }
+      });
+    const selected = opts.bond;
+    function stick({ u, v, offset, dashed, order, idx }) {
+      const dx = v.x - u.x,
+        dy = v.y - u.y;
+      const len = Math.hypot(dx, dy);
+      if (len < 1) return;
+      const radius = Math.max(
+        lines ? 1.2 : 1.65,
+        size * (lines ? 0.023 : order === 1 ? 0.082 : order === 3 ? 0.047 : 0.056),
+      );
+      ctx.save();
+      ctx.translate(u.x, u.y);
+      ctx.rotate(Math.atan2(dy, dx));
+      ctx.translate(0, offset * size);
+      if (idx === selected) {
+        ctx.fillStyle = "#12aaa9";
+        ctx.fillRect(0, -radius - 3, len / 2 + 1, radius * 2 + 6);
+      }
+      const color = u.element === "H" ? "#b3c1d2" : u.color;
+      const shade = ctx.createLinearGradient(0, -radius, 0, radius);
+      for (const [at, k] of [
+        [0, -0.3],
+        [0.2, 0.05],
+        [0.38, 0.46],
+        [0.58, 0.04],
+        [1, -0.52],
+      ])
+        shade.addColorStop(at, tint(color, k));
+      ctx.lineCap = "butt";
+      ctx.lineWidth = radius * 2;
+      ctx.strokeStyle = shade;
+      if (dashed) ctx.setLineDash([radius * 1.65, radius * 1.1]);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(len / 2 + 0.45, 0);
+      ctx.stroke();
+      ctx.restore();
+    }
+    function ball(a) {
+      const { x, y, r, color } = a;
+      const marked = sel.includes(a.i);
+      if (marked || opts.hover === a.i) {
+        ctx.beginPath();
+        ctx.arc(x, y, r + 5, 0, 2 * Math.PI);
+        ctx.strokeStyle = marked ? "#087f83" : "#9bb6c5";
+        ctx.lineWidth = marked ? 2.8 : 1.6;
+        ctx.stroke();
+      }
+      const light = ctx.createRadialGradient(
+        x - r * 0.3,
+        y - r * 0.39,
+        0,
+        x - r * 0.12,
+        y - r * 0.19,
+        r * 1.14,
+      );
+      const stops =
+        a.element === "H"
+          ? [
+              [0, 0.98],
+              [0.29, 0.55],
+              [0.67, -0.03],
+              [0.88, -0.19],
+              [1, -0.33],
+            ]
+          : [
+              [0, 0.67],
+              [0.09, 0.39],
+              [0.29, 0.09],
+              [0.65, -0.11],
+              [0.87, -0.48],
+              [1, -0.24],
+            ];
+      for (const [t, k] of stops) light.addColorStop(t, tint(color, k));
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fillStyle = light;
+      ctx.fill();
+      ctx.lineWidth = 0.65;
+      ctx.strokeStyle = tint(color, -0.28);
+      ctx.stroke();
+    }
+    for (const obj of layers.sort((a, b) => a.z - b.z)) {
+      if (obj.a) ball(obj.a);
+      else stick(obj.stick);
+    }
+    if (opts.tool === "measure" && sel.length > 1) {
+      ctx.save();
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = "#009a94";
+      ctx.beginPath();
+      for (const i of sel) ctx.lineTo(all[i].x, all[i].y);
+      ctx.stroke();
+      ctx.restore();
+    }
+    if (preview) {
+      ctx.save();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = "#087f83";
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(all[preview.from].x, all[preview.from].y);
+      ctx.lineTo(preview.x, preview.y);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(preview.x, preview.y, 10, 0, Math.PI * 2);
+      ctx.fillStyle = "#0d9488";
+      ctx.fill();
+      ctx.restore();
+    }
+    for (const a of [...atoms].reverse()) {
+      const q = graph.charges[a.i];
+      if (!opts.labels && !sel.includes(a.i) && !q) continue;
+      const text =
+        (graph.isotopes[a.i] || "") +
+        a.element +
+        (a.i + 1) +
+        (q ? (Math.abs(q) === 1 ? "" : Math.abs(q)) + (q > 0 ? "+" : "−") : "");
+      ctx.font = "600 12px system-ui";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.lineJoin = "round";
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = "white";
+      ctx.strokeText(text, a.x, a.y);
+      ctx.fillStyle = "#153e52";
+      ctx.fillText(text, a.x, a.y);
+    }
+  }
+  return {
+    fit,
+    spin,
+    paint,
+    world,
+    hit,
+    move,
+    pan(dx, dy) {
+      shift = add(shift, [dx, dy]);
+    },
+    zoom(f) {
+      zoom = Math.min(5, Math.max(0.4, zoom * f));
+    },
+    get atoms() {
+      return atoms;
+    },
+    get distance() {
+      return size;
+    },
+  };
+}

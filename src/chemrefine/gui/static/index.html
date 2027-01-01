@@ -18,17 +18,20 @@
 <link rel="stylesheet" href="static/monitor.css">
 <link rel="stylesheet" href="static/studies.css">
 <link rel="stylesheet" href="static/visuals.css">
+<link rel="stylesheet" href="static/workbench.css">
 <script src="static/forms.js"></script>
 <script src="static/figures.js"></script>
 <script src="static/monitor.js"></script>
 <script src="static/geometry.js"></script>
 <script src="static/studies.js"></script>
 <script src="static/visuals.js"></script>
+<script src="static/molecular_scene.js"></script>
+<script src="static/workbench.js"></script>
 <script src="static/app.js"></script>
 <script src="static/vendor/js-yaml.min.js"></script>
 <script src="static/vendor/alpine.min.js" defer></script>
 </head>
-<body x-data="builder()" :class="{'cr-desktop':desktopMode && !staticMode}" @resize.window.debounce.100ms="redrawScenes();plotSeries()">
+<body x-data="builder()" :class="{'cr-desktop':desktopMode && !staticMode}" @resize.window.debounce.100ms="redrawScenes();plotSeries();studioPaint()">
 
 <header>
   <!-- The mark carries no alt text: the h1 beside it already says the name, and a
@@ -45,6 +48,7 @@
     <span class="cr-group" x-show="desktopMode">Workspace</span>
     <button type="button" x-show="desktopMode" @click="showPage('home')" :aria-pressed="page==='home'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 10 12 3 21 10v11h-6v-7H9v7H3Z"></path></svg>Home</button>
     <button type="button" x-show="desktopMode" @click="showPage('molecules')" :aria-pressed="page==='molecules'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M6 8l5 8 7-10M3 6a3 3 0 1 0 6 0a3 3 0 1 0-6 0M8 18a3 3 0 1 0 6 0a3 3 0 1 0-6 0M15 5a3 3 0 1 0 6 0a3 3 0 1 0-6 0"></path></svg>Molecules</button>
+    <button type="button" x-show="desktopMode" @click="showPage('sketch')" :aria-pressed="page==='sketch'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M12 3 3 8v9l9 5 9-5V8ZM3 8l9 5 9-5m-9 5v9M7.5 5.5l9 5"></path></svg>3D builder</button>
     <button type="button" @click="showPage('library')" :aria-pressed="page === 'library'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 4h4v16H3zM10 4h3v16h-3zM16 5l3-1 3 15-3 1z"></path></svg>Workflow library</button>
     <button type="button" @click="showPage('builder')" :aria-pressed="page === 'builder'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 3h7v6H3zM14 15h7v6h-7zM6 9v9h8M14 5h7M17.5 2v6"></path></svg>Builder</button>
     <button type="button" x-show="desktopMode" @click="showPage('geometry')" :aria-pressed="page==='geometry'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M6 16 12 6l6 10M10 15a4 4 0 0 1 4 0"></path><circle cx="12" cy="5" r="2"></circle><circle cx="5" cy="18" r="2"></circle><circle cx="19" cy="18" r="2"></circle></svg>Geometry</button>
@@ -57,6 +61,7 @@
     <span class="cr-group" x-show="desktopMode">Research</span>
     <button type="button" x-show="desktopMode" @click="showPage('studies')" :aria-pressed="page==='studies'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 4h18v16H3zM3 9h18M3 14h18M9 4v16M15 4v16"></path></svg>Studies</button>
     <button type="button" x-show="desktopMode" @click="showPage('visuals')" :aria-pressed="page==='visuals'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="10" ry="4" transform="rotate(40 12 12)"></ellipse><ellipse cx="12" cy="12" rx="10" ry="4" transform="rotate(-40 12 12)"></ellipse></svg>Visuals</button>
+    <button type="button" x-show="desktopMode" @click="showPage('orbitals')" :aria-pressed="page==='orbitals'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 8h7m4 0h7M3 16h7m4 0h7M12 3v18m-2-2 2 2 2-2M10 5l2-2 2 2"></path></svg>Orbitals</button>
     <button type="button" @click="showPage('results')" :aria-pressed="page === 'results'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 3v18h18M7 15l5-6 4 3 5-6"></path></svg>Results</button>
     <button type="button" @click="showPage('projects')" :aria-pressed="page === 'projects'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 5h7l2 3h9v12H3zM3 10h18"></path></svg>Projects</button>
     <button type="button" x-show="desktopMode" @click="showPage('tools')" :aria-pressed="page==='tools'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M4 7h7m5 0h4M4 17h2m6 0h8M11 7a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M6 17a3 3 0 1 0 6 0a3 3 0 1 0-6 0"></path></svg>Tools<span x-show="tools.releases.some(item=>item.action==='upgrade')" class="tool-update"> · Update</span></button>
@@ -118,12 +123,68 @@
 </div>
 <div id="workspace" class="workspace" x-show="ready && !fatal && !staticMode && page !== 'builder'" style="display:none">
   <section x-show="page==='home' && desktopMode" class="cr-home" aria-label="Scientific workspace">
-    <div class="workspace-title cr-head">
-      <div><h2>Start a study</h2><p>Choose a scientific goal to see the steps, starting structures and software you’ll need.</p></div>
-      <div class="desk-controls">
-        <button type="button" class="secondary" @click="startOpen()">Open workflow…</button>
-        <button type="button" @click="openRolesFromLibrary()" x-text="'Explore '+(schema.roles?.roles?.length||'')+' roles'"></button>
+    <div class="workspace-title cr-head ms-heading">
+      <h2>Molecular workspace</h2>
+      <div class="ms-actions ms"><button type="button" x-show="ms.initial && !ms.example" @click="studioExample()" :disabled="ms.loading||ms.busy||!!fo.busy">Load example</button>
+        <button type="button" @click="startOpen()">Open workflow…</button>
+        <button type="button" class="ms-primary" @click="studioNew()" :disabled="ms.loading||ms.busy">＋ New molecule</button>
       </div>
+    </div>
+    <div class="ms ms-dashboard">
+      <article class="ms-card ms-overview">
+        <div class="ms-row ms-pad"><div><div class="ms-overline" x-text="ms.example?'Computed example':'3D builder'"></div><h3 x-text="ms.name"></h3></div>
+          <span class="ms-chemical" x-text="studioFormula()"></span>
+        </div>
+        <div class="ms-scene" :class="'ms-'+(page==='home'?'orbit':ms.tool)">
+        <canvas x-ref="studioHome" aria-label="Interactive molecular structure. Arrows rotate, plus and minus zoom, Home fits the view." tabindex="0" @pointerdown="studioDown($event)" @pointermove="studioMove($event)" @pointerleave="studioMove($event)" @pointerup="studioUp($event)" @pointercancel="studioUp($event)" @lostpointercapture="studioUp($event)" @wheel.prevent="studioZoom($event.deltaY&lt;0?1.09:0.92)" @keydown="studioKeys($event)"></canvas>
+        <div class="ms-corner"><select aria-label="Rendering style" x-model="ms.style" @change="studioPaint()"><option value="ball">Ball and stick</option><option value="wire">Wireframe</option><option value="space">Space filling</option></select>
+          <button type="button" title="Show hydrogen atoms" :aria-pressed="ms.hydrogens" @click="ms.hydrogens=!ms.hydrogens;studioPaint()">H</button>
+          <button type="button" title="Show atom numbers" :aria-pressed="ms.labels" @click="ms.labels=!ms.labels;studioPaint()">Labels</button></div>
+        <span class="ms-empty" x-show="!ms.g.symbols.length" x-text="ms.loading?'Loading example…':ms.tool==='draw'?'Click to place the first atom':'Select Draw or import a structure'"></span>
+        <div class="ms-viewtools"><button type="button" aria-label="Zoom out" @click="studioZoom(.83)">−</button><button type="button" aria-label="Zoom in" @click="studioZoom(1.2)">+</button>
+          <button type="button" title="Reset orientation and zoom" @click="studioFit()"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"></path></svg>Fit</button></div>
+        <span class="ms-hover" x-show="ms.hover!==null" x-text="ms.hover!==null?studioLabel(ms.hover):''"></span>
+      </div>
+        <div class="ms-row ms-pad"><div><strong x-text="ms.g.symbols.length+' atoms · '+ms.g.bonds.length+' bonds'"></strong><small x-text="ms.g.connectivity==='explicit'?'Drag to rotate · Scroll to zoom':'Review connectivity in the builder'"></small></div><button type="button" @click="showPage('sketch')">Edit in 3D →</button></div>
+        <p x-show="ms.error" class="ms-warning" role="alert" x-text="ms.error"></p>
+      </article>
+      <article class="ms-card ms-gap">
+        <div class="ms-row"><div class="ms-overline">Frontier orbitals</div><button type="button" class="ms-link" @click="showPage('orbitals')">Orbitals →</button></div>
+        <h3>HOMO–LUMO gap</h3>
+        <div class="ms-sub" x-text="fo.source==='import'?'Independent file · '+fo.result.title:fo.description"></div>
+        <fieldset class="ms-spin" x-show="fo.result?.channels.length>1" aria-label="Spin channel"><template x-for="spinRow in fo.result?.channels||[]" :key="spinRow.spin"><button type="button" x-text="spinRow.spin" :aria-pressed="frontierChannel()?.spin===spinRow.spin" @click="frontierPick(spinRow.spin)"></button></template></fieldset>
+        <template x-if="frontierChannel()?.gap_ev!=null">
+          <div class="ms-gap-content">
+            <div class="ms-value"><strong x-text="frontierGap(frontierChannel().gap_ev)"></strong> eV <small x-text="frontierGap(frontierChannel().gap_ha,5)+' Ha'"></small></div>
+            <div class="ms-levels">
+              <div class="ms-arrow" aria-hidden="true"></div>
+              <template x-for="gapLevel in [frontierChannel()?.lumo,frontierChannel()?.homo].filter(Boolean)" :key="gapLevel.index">
+                <button type="button" :class="'ms-'+gapLevel.role" @click="frontierPick(frontierChannel().spin,gapLevel.index);showPage('orbitals')">
+                  <b x-text="gapLevel.role.toUpperCase()"></b><span class="ms-rule"></span>
+                  <strong x-text="frontierGap(gapLevel.energy_ev)+' eV'"></strong>
+                </button>
+              </template>
+            </div>
+            <div class="ms-actions ms-cubes" x-show="['local','example'].includes(fo.source) && frontierChannel()?.homo">
+        <template x-for="surfaceRole in ['homo','lumo']" :key="surfaceRole">
+          <button type="button" :class="'ms-'+surfaceRole" @click="frontierCube(surfaceRole)" :disabled="!!fo.busy||visuals.busy||visuals.saving" title="Open signed orbital surface in Visuals">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="7.5" cy="15.5" rx="6" ry="4.6" transform="rotate(-38 7.5 15.5)" fill="currentColor"></ellipse><ellipse cx="16.5" cy="8.5" rx="6" ry="4.6" transform="rotate(-38 16.5 8.5)" fill="currentColor" opacity=".55"></ellipse></svg>
+            <span x-text="surfaceRole.toUpperCase()+' surface'"></span>
+          </button>
+        </template>
+      </div>
+          </div>
+        </template>
+        <div x-show="frontierChannel()?.gap_ev==null" class="ms-nodata">
+          <p x-text="fo.busy||(ms.loading?'Loading orbitals…':fo.result?'Check the occupations and calculation status.':'Calculate energy levels from this structure or import an orbital table.')"></p>
+          <button type="button" @click="showPage('orbitals')" x-show="!ms.loading">Open Orbitals</button>
+        </div>
+        <small x-show="fo.result" x-text="fo.source==='import'?'Imported levels are independent of the structure.':'Orbital energy difference at this geometry.'"></small>
+        <p x-show="fo.error" x-text="fo.error" role="status" class="ms-warning"></p>
+      </article>
+    </div>
+    <div class="cr-head ms-study"><h3>Start a study</h3>
+      <button type="button" class="text-action" @click="openRolesFromLibrary()" x-text="'Explore '+(schema.roles?.roles?.length||'')+' roles →'"></button>
     </div>
     <div class="cr-start">
       <fieldset class="cr-choices" aria-label="Scientific goal">
@@ -177,10 +238,262 @@
       </section>
     </div>
   </section>
+  <section class="ms" x-show="desktopMode && page==='sketch'" aria-label="3D builder">
+    <div class="workspace-title cr-head">
+      <h2>3D builder</h2>
+      <div class="ms-actions">
+        <button type="button" @click="studioNew()" :disabled="ms.loading||ms.busy||ms.saving">＋ New</button>
+        <button type="button" @click="studioUndo()" :disabled="!ms.canUndo||ms.loading||ms.busy||ms.saving" title="Undo (Ctrl or ⌘ Z)">↶ Undo</button>
+        <button type="button" @click="studioUndo(true)" :disabled="!ms.canRedo||ms.loading||ms.busy||ms.saving">↷ Redo</button>
+        <button type="button" @click="studioSend()" title="Copy coordinates and charge to Molecules" :disabled="!ms.report?.approval||!!ms.report?.implicit_h||ms.busy||molecule.busy">Use in Molecules</button>
+        <button type="button" class="ms-primary" @click="fo.mode='calculate';showPage('orbitals')">Orbitals →</button>
+      </div>
+    </div>
+    <div class="ms-grid">
+      <div class="ms-stack">
+        <article class="ms-card">
+          <fieldset class="ms-actions ms-toolbar" aria-label="Editing mode">
+            <template x-for="toolId in Object.keys(ms.tools)" :key="toolId">
+              <button type="button" :aria-pressed="ms.tool===toolId" @click="studioTool(toolId)" :title="ms.tools[toolId][1]">
+                <svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path :d="ms.tools[toolId][2]"></path></svg>
+                <span x-text="ms.tools[toolId][0]"></span>
+              </button>
+            </template>
+          </fieldset>
+          <div class="ms-palette ms-actions" x-show="ms.tool==='draw'">
+            <template x-for="element in ms.palette" :key="element">
+              <button type="button" :aria-pressed="ms.element===element" @click="ms.element=element" x-text="element"></button>
+            </template>
+            <select aria-label="Draw element" x-model="ms.element"><template x-for="symbol in Object.keys(chemistry.elements)" :key="symbol"><option :value="symbol" :selected="ms.element===symbol" x-text="symbol"></option></template></select>
+            <select aria-label="Draw bond order" x-model.number="ms.order"><option value="1">Single</option><option value="2">Double</option><option value="3">Triple</option><option value="1.5">Aromatic</option></select>
+          </div>
+          <div @dragover.prevent @drop.prevent="studioFile($event.dataTransfer.files[0])">
+            <div class="ms-scene" :class="'ms-'+(page==='home'?'orbit':ms.tool)">
+        <canvas x-ref="studioSketch" aria-label="Interactive molecular structure. Arrows rotate, plus and minus zoom, Home fits the view." tabindex="0" @pointerdown="studioDown($event)" @pointermove="studioMove($event)" @pointerleave="studioMove($event)" @pointerup="studioUp($event)" @pointercancel="studioUp($event)" @lostpointercapture="studioUp($event)" @wheel.prevent="studioZoom($event.deltaY&lt;0?1.09:0.92)" @keydown="studioKeys($event)"></canvas>
+        <div class="ms-corner"><select aria-label="Rendering style" x-model="ms.style" @change="studioPaint()"><option value="ball">Ball and stick</option><option value="wire">Wireframe</option><option value="space">Space filling</option></select>
+          <button type="button" title="Show hydrogen atoms" :aria-pressed="ms.hydrogens" @click="ms.hydrogens=!ms.hydrogens;studioPaint()">H</button>
+          <button type="button" title="Show atom numbers" :aria-pressed="ms.labels" @click="ms.labels=!ms.labels;studioPaint()">Labels</button></div>
+        <span class="ms-empty" x-show="!ms.g.symbols.length" x-text="ms.loading?'Loading example…':ms.tool==='draw'?'Click to place the first atom':'Select Draw or import a structure'"></span>
+        <div class="ms-viewtools"><button type="button" aria-label="Zoom out" @click="studioZoom(.83)">−</button><button type="button" aria-label="Zoom in" @click="studioZoom(1.2)">+</button>
+          <button type="button" title="Reset orientation and zoom" @click="studioFit()"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"></path></svg>Fit</button></div>
+        <span class="ms-hover" x-show="ms.hover!==null" x-text="ms.hover!==null?studioLabel(ms.hover):''"></span>
+      </div>
+          </div>
+          <div class="ms-pad ms-instructions" role="status">
+            <b x-text="ms.tools[ms.tool][1]"></b>
+            <small x-text="ms.tool==='measure' && ms.selection.length ? ms.selection.map(i=>studioLabel(i)).join(' → ')+'   '+studioMeasure():'Alt-drag to pan · Scroll to zoom · Drop an XYZ, MOL or SDF file to import'"></small>
+          </div>
+        </article>
+        <article class="ms-card ms-pad">
+          <div class="ms-row"><h3>Geometry</h3><span class="ms-sub" x-text="ms.busy?'Preparing geometry…':ms.report?.force_field"></span></div>
+          <div class="ms-actions ms-block">
+            <button type="button" @click="studioTransform('add-h')" :disabled="ms.busy||!ms.report?.valid||ms.g.connectivity!=='explicit'">Add H</button>
+            <button type="button" @click="studioTransform('remove-h')" :disabled="ms.busy||!ms.report?.valid||ms.g.connectivity!=='explicit'">Remove H</button>
+            <button type="button" @click="studioTransform('clean')" :disabled="ms.busy||!ms.report?.approval" title="Relax current positions with a molecular force field">Relax geometry</button>
+            <button type="button" @click="studioTransform('generate')" :disabled="ms.busy||!ms.report?.valid||ms.g.connectivity!=='explicit'" title="Replace positions with a new 3D conformer and add H">Generate 3D</button>
+          </div>
+          <small>Generate 3D replaces the coordinates. Relax geometry starts from the current positions.</small>
+        </article>
+      </div>
+      <div class="ms-stack">
+        <article class="ms-card ms-pad">
+          <div class="ms-overline" x-text="ms.example?'Computed example':'Structure'"></div>
+          <div class="ms-row"><h3 x-text="ms.name"></h3><span class="ms-chemical" x-text="studioFormula()"></span></div>
+          <div class="ms-sub" x-text="ms.g.symbols.length+' atoms · '+ms.g.bonds.length+' bonds · Charge '+(ms.report?.charge??'—')"></div>
+          <code class="ms-smiles" x-show="ms.report?.smiles" x-text="ms.report?.smiles"></code>
+          <p role="alert" class="ms-warning" x-show="ms.error" x-text="ms.error"></p>
+          <p role="status" class="ms-note" x-show="ms.message" x-text="ms.message"></p>
+          <template x-for="msg in ms.report?.warnings||[]"><p class="ms-warning" x-text="msg"></p></template>
+          <div class="ms-actions ms-block" x-show="ms.g.connectivity!=='explicit'">
+            <button type="button" x-show="ms.g.connectivity==='none'" @click="studioTransform('infer')" :disabled="ms.busy">Suggest bonds</button>
+            <button type="button" @click="studioVerify()" :disabled="ms.busy">Confirm bonds &amp; charges</button>
+          </div>
+          <div class="ms-row ms-block">
+            <select class="ms-flex" aria-label="Inspect atom" :value="studioSelected()??''" @change="studioPick($event.target.value===''?null:Number($event.target.value))">
+              <option value="">Select atom</option><template x-for="(sym,i) in ms.g.symbols" :key="i"><option :selected="studioSelected()===i" :value="i" x-text="sym+(i+1)"></option></template>
+            </select>
+            <select class="ms-flex" aria-label="Inspect bond" :value="ms.bond??''" @change="ms.bond=$event.target.value===''?null:Number($event.target.value);ms.selection=[];studioPaint()">
+              <option value="">Select bond</option><template x-for="(pair,j) in ms.g.bonds" :key="j"><option :value="j" :selected="ms.bond===j" x-text="studioLabel(pair[0])+' – '+studioLabel(pair[1])"></option></template>
+            </select>
+          </div>
+          <template x-if="studioSelected()!=null">
+            <div>
+              <div class="ms-two ms-block">
+                <label>Element<select :value="ms.g.symbols[studioSelected()]" @change="studioChange('element',$event.target.value)">
+                  <template x-for="el in Object.keys(chemistry.elements)" :key="el"><option :selected="ms.g.symbols[studioSelected()]===el" :value="el" x-text="el"></option></template>
+                </select></label>
+                <label>Formal charge<input type="number" min="-8" max="8" :value="ms.g.charges[studioSelected()]" @change="studioChange('charge',$event.target.value)"></label>
+              </div>
+              <div class="ms-three ms-block">
+                <template x-for="(axis,idx) in ['X','Y','Z']" :key="axis"><label><span x-text="axis+' (Å)'"></span><input type="number" step=".01" :value="ms.g.positions[studioSelected()]?.[idx].toFixed(4)" @change="studioChange(idx,$event.target.value)"></label></template>
+              </div>
+              <button type="button" class="ms-link ms-block" @click="studioErase(studioSelected())">Remove atom</button>
+            </div>
+          </template>
+          <template x-if="ms.bond!=null">
+            <div class="ms-row ms-block"><b x-text="studioMeasure()"></b>
+              <select aria-label="Selected bond order" :value="ms.g.bonds[ms.bond]?.[2]" @change="studioOrder(ms.bond,Number($event.target.value))"><option value="1">Single</option><option value="1.5">Aromatic</option><option value="2">Double</option><option value="3">Triple</option></select>
+              <button type="button" class="ms-link" @click="studioErase(null,ms.bond)">Remove bond</button>
+              <label class="ms-actions" x-show="studioFragment().length">Length (Å)
+                <input aria-label="Bond length in angstroms" type="number" min="0.32" max="25" step=".001" :value="studioMeasure().split(' ')[0]" @change="studioLength($event.target.value)">
+              </label>
+              <small x-text="studioFragment().length?'Moves the fragment on the '+studioLabel(ms.g.bonds[ms.bond]?.[1])+' side.':'Ring bond. Move atoms individually to preserve ring connectivity.'"></small>
+            </div>
+          </template>
+        </article>
+        <article class="ms-card ms-pad">
+          <div class="ms-row"><h3>Import</h3>
+            <input type="file" accept=".mol,.sdf,.xyz,.extxyz" hidden x-ref="msFile" @change="studioFile($event.target.files[0]);$event.target.value=''">
+            <button type="button" class="ms-link" @click="$refs.msFile.click()" :disabled="ms.busy">Open structure…</button>
+          </div>
+          <form class="ms-row ms-block" @submit.prevent="studioTransform('import','smiles',ms.smiles,'SMILES structure')">
+            <input class="ms-flex" aria-label="SMILES" placeholder="Paste SMILES" x-model="ms.smiles" spellcheck="false">
+            <button type="submit" :disabled="!ms.smiles.trim()||ms.busy">Build</button>
+          </form>
+          <div class="ms-actions ms-block">
+            <template x-for="preset in [['Ethanol','CCO'],['Benzene','c1ccccc1'],['Caffeine','Cn1c(=O)c2c(ncn2C)n(C)c1=O']]">
+              <button type="button" class="ms-link" :disabled="ms.busy" x-text="preset[0]" @click="studioTransform('import','smiles',preset[1],preset[0])"></button>
+            </template>
+            <button type="button" class="ms-link" @click="studioExample()" :disabled="ms.busy||ms.loading">Nicotinamide</button>
+          </div>
+        </article>
+        <article class="ms-card ms-pad">
+          <h3>Export structure</h3>
+          <label class="ms-block">Destination folder<input x-model="ms.folder" placeholder="Absolute path or ~"></label>
+          <button type="button" class="ms-block" :disabled="!ms.report?.approval||ms.busy||ms.saving" @click="studioSave()">Save MOL, SDF and XYZ</button>
+          <small>XYZ keeps coordinates only. Add implicit H before export.</small>
+        </article>
+      </div>
+    </div>
+  </section>
+  <section class="ms" x-show="desktopMode && page==='orbitals'" aria-label="Orbitals">
+    <div class="workspace-title cr-head">
+      <h2>Frontier orbitals</h2>
+      <div class="ms-actions">
+        <button type="button" @click="studioExample()" :disabled="!!fo.busy||ms.busy||ms.loading||ms.saving">Load example</button>
+        <button type="button" @click="showPage('sketch')">3D builder →</button>
+      </div>
+    </div>
+    <div class="ms-grid">
+      <div class="ms-stack">
+        <article class="ms-card ms-pad">
+          <div class="ms-overline" x-text="({example:'Computed example',local:'Local calculation',import:'Independent input'})[fo.source]||'HOMO–LUMO gap'"></div>
+          <div class="ms-row">
+            <h3 x-text="fo.result?frontierName():'No levels loaded'"></h3>
+            <fieldset class="ms-spin" x-show="fo.result?.channels.length>1" aria-label="Spin channel"><template x-for="spinRow in fo.result?.channels||[]" :key="spinRow.spin"><button type="button" x-text="spinRow.spin" :aria-pressed="frontierChannel()?.spin===spinRow.spin" @click="frontierPick(spinRow.spin)"></button></template></fieldset>
+          </div>
+          <small x-show="fo.result" x-text="fo.source==='import'?'The imported table is independent of your 3D structure.':frontierMeta()"></small>
+          <div class="ms-nodata" x-show="!fo.result"><p x-text="fo.busy||'Choose a local calculation, import orbital energies or open the computed example.'"></p></div>
+          <template x-if="fo.result">
+            <div>
+              <div class="ms-metrics ms-three">
+                <template x-for="metric in ['homo','lumo','gap']" :key="metric">
+                  <div :class="'ms-'+metric+'-metric'"><span x-text="metric==='gap'?'Gap':metric.toUpperCase()"></span>
+                    <b x-text="frontierGap(metric==='gap'?frontierChannel()?.gap_ev:frontierChannel()?.[metric]?.energy_ev)+' eV'"></b>
+                    <small x-text="frontierGap(metric==='gap'?frontierChannel()?.gap_ha:frontierChannel()?.[metric]?.energy_ha,6)+' Ha'"></small></div>
+                </template>
+              </div>
+              <template x-for="advice in [...fo.result.warnings,...(frontierChannel()?.warnings||[])]">
+                <p class="ms-warning" x-text="advice"></p>
+              </template>
+              <div class="ms-row">
+                <strong>Energy levels</strong>
+                <label class="ms-actions">Levels per side
+                  <select x-model.number="fo.window" @change="frontierRefresh()" :disabled="!!fo.busy">
+                    <template x-for="n in [1,2,3,4,5,6,7,8]"><option :value="n" :selected="fo.window===n" x-text="n"></option></template>
+                  </select>
+                </label>
+              </div>
+              <div class="ms-diagram">
+                <img :src="fo.image" alt="Energy levels in electronvolts. Select an orbital label or its row in the table below.">
+                <template x-for="spot in fo.spots" :key="spot.spin+spot.index">
+                  <button type="button" :style="{left:(100*spot.x)+'%',top:(100*spot.y)+'%',width:(fo.result.channels.length===1?'47%':'24%')}" :aria-label="spot.spin+' orbital '+spot.index" :aria-pressed="spot.spin===frontierChannel()?.spin && spot.index===fo.index" @click="frontierPick(spot.spin,spot.index)"></button>
+                </template>
+              </div>
+              <div class="ms-note" aria-live="polite" x-show="frontierChoice()" x-text="frontierChoice()?'MO '+fo.index+' · '+frontierChannel().spin+' · '+frontierChoice().role.toUpperCase()+' · '+frontierGap(frontierChoice().energy_ev,5)+' eV · Occupancy '+frontierChoice().occupation:''"></div>
+              <div class="ms-row ms-block">
+                <div class="ms-actions ms-cubes" x-show="['local','example'].includes(fo.source) && frontierChannel()?.homo">
+        <template x-for="surfaceRole in ['homo','lumo']" :key="surfaceRole">
+          <button type="button" :class="'ms-'+surfaceRole" @click="frontierCube(surfaceRole)" :disabled="!!fo.busy||visuals.busy||visuals.saving" title="Open signed orbital surface in Visuals">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="7.5" cy="15.5" rx="6" ry="4.6" transform="rotate(-38 7.5 15.5)" fill="currentColor"></ellipse><ellipse cx="16.5" cy="8.5" rx="6" ry="4.6" transform="rotate(-38 16.5 8.5)" fill="currentColor" opacity=".55"></ellipse></svg>
+            <span x-text="surfaceRole.toUpperCase()+' surface'"></span>
+          </button>
+        </template>
+      </div>
+                <button type="button" class="ms-link" @click="frontierPin()" :disabled="frontierChannel()?.gap_ev==null">＋ Pin gap</button>
+              </div>
+              <small>The orbital energy difference is method dependent. It is distinct from the optical and fundamental gaps.</small>
+              <details class="ms-block"><summary x-text="'Level table · '+(frontierChannel()?.count||0)+' in channel'"></summary>
+                <table><thead><tr><th>MO</th><th>Role</th><th>Occ.</th><th>eV</th><th>Ha</th></tr></thead>
+                  <tbody><template x-for="level in frontierRows()" :key="level.index">
+                    <tr :class="{'ms-selected':fo.index===level.index}"><td><button type="button" class="ms-link" :aria-pressed="fo.index===level.index" @click="fo.index=level.index" x-text="level.index"></button></td><td x-text="level.role"></td><td x-text="level.occupation"></td><td x-text="frontierGap(level.energy_ev,5)"></td><td x-text="frontierGap(level.energy_ha,7)"></td></tr>
+                  </template></tbody>
+                </table>
+                <small x-text="'Source SHA-256 · '+fo.result.source_sha256"></small>
+              </details>
+            </div>
+          </template>
+        </article>
+        <article class="ms-card ms-pad" x-show="fo.pins.length">
+          <div class="ms-row"><h3>Pinned gaps</h3><button class="ms-link" type="button" @click="fo.pins=[]">Clear</button></div>
+          <small>Last six pins in this session. Check methods, spin and geometry before comparing.</small>
+          <template x-for="(pin,rowIndex) in fo.pins" :key="pin.id">
+            <div class="ms-pin"><span x-text="pin.name+' · '+pin.spin"></span><b x-text="frontierGap(pin.gap)+' eV'"></b><button type="button" :aria-label="'Remove '+pin.name" @click="fo.pins.splice(rowIndex,1)">×</button></div>
+          </template>
+        </article>
+      </div>
+      <div class="ms-stack">
+        <article class="ms-card ms-pad">
+          <div class="ms-actions ms-switch">
+            <button type="button" @click="fo.mode='calculate'" :aria-pressed="fo.mode==='calculate'">Calculate</button>
+            <button type="button" @click="fo.mode='import'" :aria-pressed="fo.mode==='import'">Import levels</button>
+          </div>
+          <div x-show="fo.mode==='calculate'">
+            <div class="ms-row ms-block"><h3 x-text="ms.name"></h3><strong x-text="studioFormula()"></strong></div>
+            <small x-text="ms.g.symbols.length+' atoms · Charge '+(ms.report?.charge??'—')+' · Current 3D geometry'"></small>
+            <div class="ms-two ms-block">
+              <label>Method<select x-model="fo.method" :disabled="!!fo.busy" @change="fo.review=null"><option>PBE</option><option>HF</option></select></label>
+              <label>Basis<select x-model="fo.basis" :disabled="!!fo.busy" @change="fo.review=null"><option>def2-SVP</option><option>STO-3G</option></select></label>
+            </div>
+            <label class="ms-block">Spin multiplicity<input type="number" min="1" max="7" x-model.number="fo.multiplicity" @input="fo.review=null" :disabled="!!fo.busy"></label>
+            <small>Single point on this computer. Up to 24 atoms (H–Ar), 120 electrons and 240 basis functions.</small>
+            <p class="ms-warning" x-show="!ms.loading && !frontierCanRun()" x-text="ms.report?.implicit_h?'Add the missing hydrogens in the 3D builder.':'Check size, valence and connectivity in the 3D builder.'"></p>
+            <button type="button" class="ms-block ms-primary" @click="frontierRun(false)" :disabled="!frontierCanRun()||!!fo.busy" x-show="!fo.review">Review calculation</button>
+            <template x-if="fo.review">
+              <div class="ms-note"><b x-text="fo.review.engine+' '+fo.review.engine_version+' · '+fo.review.method+' / '+fo.review.basis"></b>
+                <p x-text="fo.review.atoms+' atoms · '+fo.review.electrons+' electrons · Charge '+fo.review.charge+' · Multiplicity '+fo.review.multiplicity"></p>
+                <p x-text="fo.review.cores+' CPU threads · '+fo.review.timeout_s+' s limit · '+fo.review.grid+'³ grid'"></p>
+                <button type="button" class="ms-primary" @click="frontierRun(true)" :disabled="!!fo.busy">Run locally</button>
+              </div>
+            </template>
+          </div>
+          <div x-show="fo.mode==='import'">
+            <label class="ms-block">Calculation output or CSV<input type="file" @change="frontierFile($event.target.files[0]);$event.target.value=''" :disabled="!!fo.busy"></label>
+            <small>Up to 8 MiB. An energy column with units overrides the unit below. A cube alone has no energy gap.</small>
+            <label class="ms-block">Figure title<input maxlength="50" x-model="fo.title" @input="frontierInput()"></label>
+            <label class="ms-block">Input energy unit<select x-model="fo.unit" @change="frontierInput()"><option value="ev">eV</option><option value="ha">Hartree</option></select></label>
+            <label class="ms-block">Orbital data<textarea rows="6" spellcheck="false" x-model="fo.text" @input="frontierInput()" placeholder="index,occupation,energy_ev"></textarea></label>
+            <small>For open shells add a spin column with alpha or beta on each row.</small>
+            <button type="button" class="ms-primary ms-block" @click="frontierAnalyze(fo.text,fo.title,fo.unit,'import')" :disabled="!fo.text.trim()||!fo.title.trim()||!!fo.busy||ms.loading">Analyze</button>
+          </div>
+          <p class="ms-note" x-show="fo.busy" role="status" x-text="fo.busy"></p>
+          <p class="ms-warning" x-show="fo.error||ms.error" role="alert" x-text="fo.error||ms.error"></p>
+        </article>
+        <article class="ms-card ms-pad" x-show="fo.result">
+          <h3>Export figure</h3>
+          <small>Vector PDF and SVG, 600 dpi PNG, full level table and source metadata.</small>
+          <label class="ms-block">Destination folder<input x-model="fo.folder" placeholder="Absolute path or ~"></label>
+          <button type="button" class="ms-block" @click="frontierSave()" :disabled="!!fo.busy||!fo.approval">Save figure and data</button>
+          <p role="status" class="ms-note" x-show="fo.message" x-text="fo.message"></p>
+        </article>
+      </div>
+    </div>
+  </section>
   <section x-show="desktopMode && page==='molecules'" aria-label="Molecule editor">
     <div class="workspace-title cr-head">
       <div><h2>Molecules</h2><p>Prepare an isolated structure or a set of conformers. Your original files stay unchanged.</p></div>
       <div class="desk-controls"><button type="button" class="secondary" @click="sampleMolecule()" :disabled="molecule.busy || !library.rows.length">Load water</button>
+        <button type="button" @click="currentFrame()?studioFromFrame():showPage('sketch')" :disabled="molecule.busy||ms.busy||ms.loading" x-text="currentFrame()?'Edit in 3D':'3D builder'"></button>
         <button type="button" :disabled="!currentFrame() || molecule.busy" @click="writeMolecule('export')">Export XYZ…</button>
       </div>
     </div>
@@ -2309,7 +2622,11 @@
               <option value="esp">Electrostatic potential on density</option>
             </select>
           </label>
-          <p class="vs-note" x-text="visuals.kind==='esp'?'Choose a density cube, then a potential cube on the identical grid.':'You assign the field type. Verify orbital identity and occupancy against your calculation.'"></p>
+          <p class="vs-note" x-text="visuals.linked?.kind===visuals.kind?visuals.linked.label:visuals.kind==='esp'?'Choose a density cube, then a potential cube on the identical grid.':'You assign the field type. Verify orbital identity and occupancy against your calculation.'"></p>
+          <div class="vs-tabs" x-show="visuals.linked?.approval===fo.approval && fo.approval && visuals.linked?.kind===visuals.kind">
+            <button type="button" :aria-pressed="visuals.kind==='homo'" :disabled="!!fo.busy" @click="frontierCube('homo')">HOMO</button>
+            <button type="button" :aria-pressed="visuals.kind==='lumo'" :disabled="!!fo.busy" @click="frontierCube('lumo')">LUMO</button>
+          </div>
           <label><span x-text="visuals.kind==='esp'?'Density cube':'Gaussian cube'"></span>
             <input type="file" accept=".cube,.cub" @change="visualFile($event.target,'cube')">
           </label>
@@ -2385,7 +2702,7 @@
       </div>
       <div class="sheet sheet-body vs-print">
         <p class="vs-problem" x-show="visuals.error" x-text="visuals.error" role="alert"></p>
-        <div class="vs-empty" x-show="visuals.tab==='field'?!visuals.info:!visuals.spectrum">
+        <div class="vs-empty" x-show="visuals.tab==='field'?!visuals.info && !visuals.busy:!visuals.spectrum">
           <svg viewBox="0 0 96 56" width="96" height="56" fill="none" aria-hidden="true">
             <g x-show="visuals.tab==='field'">
               <ellipse cx="35" cy="23" rx="28" ry="15" transform="rotate(-28 35 23)" stroke="#087f83" stroke-width="1.7" fill="#d8f2ee"></ellipse>
@@ -2398,7 +2715,7 @@
           <h3 x-text="visuals.busy?'Preparing view…':visuals.tab==='field'?'Open an electronic field':'Inspect transitions and traces'"></h3>
           <p x-text="visuals.tab==='field'?'Choose a cube to see lobes, densities or electrostatic potential, then turn the structure or step through a slice.':'Import measured samples or calculated transitions. Choose Plot spectrum after adjusting the settings.'"></p>
         </div>
-        <div x-show="visuals.tab==='field' && visuals.info">
+        <div x-show="visuals.tab==='field' && (visuals.info || visuals.busy)" :aria-busy="visuals.busy">
           <div class="vs-heading"><h3 x-text="visualName()"></h3><span x-text="visuals.info?.shape.join(' × ')"></span></div>
           <div class="vs-canvas" x-ref="fieldScene" x-show="visuals.view==='surface'" @resize.window.debounce.150ms="openVisuals()" aria-hidden="true"></div>
           <div class="vs-slice" x-show="visuals.view==='slice'"><canvas x-ref="fieldSlice" aria-label="XY field slice"></canvas></div>
