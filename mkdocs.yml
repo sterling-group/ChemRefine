@@ -214,6 +214,13 @@ nav:
           - api/index.md
           - Core:
               - Configuration: api/config.md
+              - Molecular calculations: api/calculations.md
+              - Single-point energies: api/energy.md
+              - Portable execution: api/portable.md
+              - Provider discovery and qualification: api/providers.md
+              - Resource broker: api/broker.md
+              - Compute provider SDK: api/provider-sdk.md
+              - Institutional federation: api/federation.md
               - Compute resources: api/resources.md
               - Introspection: api/introspect.md
               - Validation: api/validate.md

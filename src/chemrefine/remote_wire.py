@@ -75,7 +75,7 @@ def read(stream: BinaryIO, model: type[T]) -> T:
     return model.model_validate(compute.decode_object(stream.readline(4096)))
 
 
-Side = Literal["client", "worker", "cluster-client", "cluster-worker"]
+Side = Literal["client", "worker", "cluster-client", "cluster-worker", "portable"]
 
 
 def home(side: Side) -> Path:

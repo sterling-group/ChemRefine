@@ -1,0 +1,17 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "chemrefine-lab-provider"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["ChemRefine>=2.0.0.dev4"]
+description = "Example ChemRefine provider for a lab's sealed CPU water reference"
+
+[project.entry-points."chemrefine.providers.v1"]
+demo-local = "chemrefine_lab:demo_local"
+demo-slurm = "chemrefine_lab:demo_slurm"
+
+[tool.hatch.build.targets.wheel]
+packages = ["chemrefine_lab"]

@@ -69,8 +69,8 @@ def supervise() -> None:
         wire.save(root / "finished.json", receipt)
 
 
-def _start(ticket: wire.Ticket, incoming: BinaryIO) -> wire.Receipt:
-    """Claim the ID before receiving inputs, then pass a lifetime lock to a new session."""
+def start(ticket: wire.Ticket, incoming: BinaryIO) -> wire.Receipt:
+    """Claim one ticket and detach its supervisor for the SSH endpoint or portable local API."""
     root = wire.directory("worker", ticket.run_id, create=True)
     with io.user_write(root), (root / "active").open("xb") as lock:
         portable_files.lock(lock.fileno())
@@ -93,8 +93,8 @@ def _start(ticket: wire.Ticket, incoming: BinaryIO) -> wire.Receipt:
     return wire.Receipt(ticket=ticket, state="running")
 
 
-def _poll(root: Path) -> wire.Receipt:
-    """A released supervisor lock without its terminal receipt has unknown outcome."""
+def poll(root: Path) -> wire.Receipt:
+    """Read the local or SSH worker receipt. An unlocked unfinished worker is unknown."""
     ticket = wire.load(root / "ticket.json", wire.Ticket)
     with (root / "active").open("rb") as lock:
         try:
@@ -119,10 +119,10 @@ def serve() -> None:
     if request.start is not None:
         if request.run_id != request.start.run_id:
             raise ConfigError("Conflicting SSH submission IDs.")
-        receipt = _start(request.start, incoming)
+        receipt = start(request.start, incoming)
     else:
         root = wire.directory("worker", request.run_id)
-        receipt = _poll(root)
+        receipt = poll(root)
     outgoing.write(wire.line(receipt))
     if receipt.checksum is not None:
         wire.pack(wire.directory("worker", request.run_id) / "work", outgoing)

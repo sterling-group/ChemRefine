@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from chemrefine.engines._options import UNKEYED, EngineOptions
 
@@ -41,3 +41,11 @@ class QchemOptions(EngineOptions):
     ``$QCSCRATCH/<structure stem>`` instead of deleting them on exit; this knob decides
     whether that directory comes home to the structure's own output dir (qqchem's
     ``--save``). Off by default — MO files are sizeable, and most steps never restart."""
+
+    @field_validator("nprocs", mode="before")
+    @classmethod
+    def _explicit_rank_count(cls, value: object) -> object:
+        """Keep a YAML boolean from silently selecting the one-rank MPI launcher."""
+        if isinstance(value, bool):
+            raise ValueError("provide a positive MPI rank count or omit nprocs")
+        return value

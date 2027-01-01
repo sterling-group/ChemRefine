@@ -276,3 +276,28 @@ def test_recheck_loaded_frame(tmp_path: Path, changes, message):
     (frame,) = read_frames(_input(tmp_path / "water.xyz", _WATER))
     with pytest.raises(ValueError, match=message):
         Frame.model_validate({**frame.model_dump(), **changes})
+
+
+def test_incomplete_second_xyz_frame_after_blank_lines():
+    from chemrefine.scientific.inputs import iter_frames
+
+    frames = iter_frames("partial.xyz", b"1\nfirst\nH 0 0 0\n\n\n2\nsecond\nH 0 0 0\n")
+    assert next(frames).source_index == 0
+    with pytest.raises(ValueError, match="incomplete or empty XYZ frame 1"):
+        next(frames)
+
+
+@pytest.mark.parametrize("label", ["unit", "units"])
+def test_xyz_units_are_checked_even_for_a_single_atom(label):
+    from chemrefine.scientific.inputs import iter_frames
+
+    def parse(value):
+        return next(iter_frames("seed.xyz", f"1\n{label}={value}\nH 1.5 -2.25 0.75\n".encode()))
+
+    for unit in ("angstrom", "Å"):
+        assert parse(unit).positions_angstrom == ((1.5, -2.25, 0.75),)
+    with pytest.raises(ValueError, match="unsupported XYZ units"):
+        parse("bohr")
+    other = "units" if label == "unit" else "unit"
+    with pytest.raises(ValueError, match="ambiguous XYZ header"):
+        parse(f"angstrom {other}=angstrom")

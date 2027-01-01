@@ -17,6 +17,7 @@ from chemrefine.engines.api import (
     preflight_steps,
     resolve_operation,
 )
+from chemrefine.engines.qchem.options import QchemOptions
 from chemrefine.errors import ConfigError
 from chemrefine.ids import require_template
 from chemrefine.io import write_single_xyz
@@ -157,6 +158,24 @@ def test_save_toggles_the_cleanup_copy(tmp_path: Path):
 # ---------------------------------------------------------------------------
 # Layout, memory, NMS
 # ---------------------------------------------------------------------------
+
+
+def test_single_rank_mpi_is_an_explicit_opt_in_even_after_serialization(tmp_path: Path):
+    for ranks, command in [(None, "qchem -nt 3"), (1, "qchem -mpi -np 1 -nt 3")]:
+        raw = {"cores": 3, "save": True}
+        if ranks is not None:
+            raw["nprocs"] = ranks
+        options = QchemOptions.from_raw(raw)
+        restored = QchemOptions.model_validate_json(options.model_dump_json())
+        assert restored.nprocs == ranks
+        assert restored.save
+        assert command in _body(tmp_path, options=restored.model_dump(exclude_unset=True))
+
+
+@pytest.mark.parametrize("ranks", [0, -1, True, False])
+def test_mpi_ranks_require_a_positive_count(ranks):
+    with pytest.raises(ConfigError, match="nprocs"):
+        QchemOptions.from_raw({"nprocs": ranks})
 
 
 def test_mpi_layout_is_ranks_by_threads(tmp_path: Path):

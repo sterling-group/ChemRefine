@@ -127,6 +127,58 @@ Use **Check workflow fit** or `chemrefine compute resources --config input.yaml`
 to check where a saved workflow fits before submitting anything. The same
 [resource interface](docs/api/resources.md) is available in Python and JSON.
 
+Use [provider discovery](docs/api/providers.md) to inspect saved compute profiles
+with `chemrefine.resources.discover().show()`. Live checks can verify
+a collected calculation against the water reference without submitting work.
+
+The [resource broker](docs/api/broker.md) finds compatible hosts from
+explicitly selected profiles or a saved pool. Start with
+`chemrefine.resources.find(cpus=4, memory_gb=8).show()` to inspect the
+current machine. A search never launches or provisions a worker.
+
+The [provider SDK](docs/api/provider-sdk.md) lets an external Python package
+supply a compute adapter. List installed adapters with
+`chemrefine.providers.available()`, then explicitly load a trusted adapter
+before using `chemrefine.resources.find(provider="demo-local")`.
+See the [separate lab provider package](examples/lab_provider/README.md).
+
+With [institutional federation](docs/api/federation.md), a site can publish
+an approved CPU workflow to collaborators over SSH. The site controls member
+access, quotas and result release. Members use the provider SDK without
+receiving the site's scheduler credentials.
+
+The [scientific Python API](docs/api/calculations.md) provides `cr.energy`,
+`cr.gradient`, `cr.optimize` and `cr.frequencies` on the same job system.
+Use `cr.calculation` to define a reusable request and preview a destination
+before running it. A result carries the geometry and original job ID.
+
+For a [single-point energy](docs/api/energy.md), supply an XYZ file and the
+electronic state directly. This example runs locally with PySCF installed.
+
+```python
+import chemrefine as cr
+
+result = cr.energy(
+    molecule="water.xyz",
+    engine="pyscf",
+    method="PBE",
+    basis="def2-SVP",
+    charge=0,
+    multiplicity=1,
+    provider="here",
+)
+print(result.energy_hartree)
+```
+
+Use `cr.plan_energy(...)` to inspect the calculation before submission.
+Choose a saved pool or a registered provider to use the same scientific request elsewhere.
+
+Use the [portable Python API](docs/api/portable.md) to review one workflow on
+a local machine, an SSH workstation or a remote Slurm cluster. For example,
+`chemrefine.plan("study/input.yaml", on="here").show()` reviews the local
+execution plan. Submission is a separate call. Reconnect by the same run ID
+after closing a notebook.
+
 [Cloud](docs/running/cloud.md) uses SkyPilot to distribute independent workflows
 across temporary AWS, Google Cloud, Azure, DigitalOcean, RunPod or Oracle Cloud
 workers. Review inputs and estimated costs offline before approving a launch.

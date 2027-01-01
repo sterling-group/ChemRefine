@@ -1,0 +1,181 @@
+"""Standalone read-only worker inspection. SPEC is supplied by the installed controller."""
+
+import hashlib
+import importlib.metadata
+import json
+import os
+import platform
+import re
+import shutil
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+from chemrefine.engines import backend_env_python
+
+scheduler, checks, programs = SPEC
+
+
+def command(args):
+    env = {k: v for k, v in os.environ.items() if k != "SLURM_CLUSTERS" and not k.startswith("SINFO_")}
+    try:
+        result = subprocess.run(args, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                timeout=25, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode or len(result.stdout) > 256 * 1024:
+        return None
+    return result.stdout.decode().strip()
+
+
+def resource_field(raw, *, gres=False):
+    if raw.lower() in ("", "0", "(null)", "n/a", "none"):
+        return None
+    if gres:
+        key = r"[a-zA-Z0-9_.+-]+"
+        item = rf"{key}(?::{key})?(?::[0-9]+[kmgtKMGT]?)?(?:\([a-zA-Z0-9,:. -]+\))?"
+        if re.fullmatch(rf"{item}(?:,{item})*", raw):
+            return raw
+    elif re.fullmatch("[0-9]+", raw):
+        return int(raw)
+    raise ValueError("Invalid scheduler resource field")
+
+
+def max_minutes(limit):
+    """Conservatively count whole minutes, bounded by the portable job horizon."""
+    if limit.casefold() in ("infinite", "unlimited"):
+        return 10080
+    if limit.casefold() in ("", "n/a", "none", "(null)", "not_set", "unknown"):
+        return None
+    match = re.fullmatch(r"(?:(?:([0-9]+)-)?([0-9]+):)?([0-5]?[0-9]):[0-5][0-9]", limit)
+    if not match:
+        return None
+    days, hours, minutes = match.groups(default="0")
+    return min(10080, int(days) * 1440 + int(hours) * 60 + int(minutes))
+
+
+def partitions():
+    rows = command(["sinfo", "--noheader", "--exact", "--format=%P|%a|%t|%D|%c|%m|%G|%l"])
+    if not rows:
+        raise SystemExit(1)
+    for line in rows.splitlines():
+        name, state, status, nodes, cpus, mb, gres, limit = (s.strip() for s in line.split("|"))
+        yield dict(name=name.rstrip("*"), state=state, node_state=status, nodes=int(nodes),
+                   cpus_per_node=resource_field(cpus), memory_mb_per_node=resource_field(mb),
+                   gres=resource_field(gres, gres=True), max_minutes=max_minutes(limit))
+
+
+def memory_mb():
+    if sys.platform == "darwin":
+        value = command(["/usr/sbin/sysctl", "-n", "hw.memsize"])
+        return int(value) // 1000000 if value and value.isdecimal() else None
+    try:
+        size = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+        return size // 1000000 if size > 0 else None
+    except (AttributeError, ValueError, OSError):
+        return None
+
+
+def mac_devices():
+    # Read only GPU models. Display names, screen IDs and serial numbers stay local.
+    # Unified memory has no independent VRAM capacity.
+    raw = command(["/usr/sbin/system_profiler", "SPDisplaysDataType", "-json"])
+    try:
+        report = json.loads(raw or "{}")
+    except ValueError:
+        return None
+    entries = report.get("SPDisplaysDataType") if isinstance(report, dict) else None
+    if not isinstance(entries, list):
+        return None
+    cards = []
+    for item in entries:
+        model = item.get("sppci_model") if isinstance(item, dict) else None
+        if isinstance(model, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9 .+_()-]{0,127}", model):
+            cards.append(dict(model=model))
+    return cards or None
+
+
+def devices():
+    if sys.platform == "darwin":
+        return mac_devices()
+    rows = command(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"])
+    if not rows:
+        return None
+    cards = []
+    for line in rows.splitlines():
+        name, _, mib = line.rpartition(",")
+        if name and mib.strip().isdecimal():
+            cards.append(dict(model=name.strip(), memory_mb=int(mib) * 1048576 // 1000000))
+    return cards or None
+
+
+# Look up the distributions owning the requested top-level imports. Run once
+# in each active interpreter. No engine package is imported by the check.
+PACKAGES = """
+import importlib.metadata as meta
+import importlib.util
+import json
+import sys
+
+owners = None
+found = {}
+for name in sys.argv[1:]:
+    if not name.isidentifier() or importlib.util.find_spec(name) is None:
+        continue
+    try:
+        package = meta.distribution(name)
+    except meta.PackageNotFoundError:
+        if owners is None:
+            owners = meta.packages_distributions()
+        choices = owners.get(name, [])
+        if len(choices) != 1:
+            continue
+        package = meta.distribution(choices[0])
+    found[name] = [package.metadata["Name"], package.version]
+print(json.dumps(found))
+"""
+
+
+def engines():
+    for program, helpers in programs.items():
+        binary = shutil.which(program)
+        if binary and all((Path(binary).resolve().parent / tool).is_file() for tool in helpers):
+            yield dict(name=program, source="executable")
+    groups = {}
+    for extra, packages in sorted(checks.items()):
+        python = backend_env_python(extra)
+        path = str(python) if python.is_file() else sys.executable
+        groups.setdefault(path, {})[extra] = packages
+    for python, entries in groups.items():
+        names = sorted({p for packages in entries.values() for p in packages})
+        output = command([python, "-I", "-B", "-c", PACKAGES, *names])
+        if not output:
+            continue
+        versions = json.loads(output)
+        for extra, packages in entries.items():
+            if packages and all(name in versions for name in packages):
+                package, version = versions[packages[0]]
+                yield dict(name=extra, source="package", version=version, package=package,
+                           managed=python != sys.executable)
+
+
+version = importlib.metadata.version("chemrefine")
+wheel = Path(sys.prefix) / ("chemrefine-" + version + "-py3-none-any.whl")
+facts = dict(system=platform.system(), architecture=platform.machine(),
+             python_version=platform.python_version(), chemrefine_version=version,
+             engines=list(engines()))
+if wheel.is_file() and not wheel.is_symlink() and wheel.stat().st_size <= 16777216:
+    facts["worker_sha256"] = hashlib.sha256(wheel.read_bytes()).hexdigest()
+if scheduler:
+    facts["partitions"] = list(partitions())
+else:
+    hostname = socket.gethostname().lower()
+    if hostname.split(".")[0].startswith(("g2-l-", "ganymede2")):
+        raise SystemExit(2)
+    facts["hostname_sha256"] = hashlib.sha256(hostname.encode()).hexdigest()
+    cpus = os.cpu_count()
+    available = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else cpus
+    facts.update(cpus=cpus, usable_cpus=available, memory_mb=memory_mb(), gpus=devices(),
+                 free_disk_mb=shutil.disk_usage(Path.home()).free // 1000000)
+print(json.dumps(facts, allow_nan=False))

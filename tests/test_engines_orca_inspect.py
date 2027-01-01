@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from chemrefine.engines.orca.inspect import inspect_template
+from chemrefine.engines.orca.inspect import inspect_template, is_single_gradient
 
 
 @pytest.mark.parametrize(
@@ -325,8 +325,8 @@ def test_extopt_is_an_optimisation():
     assert inspect_template(template.read_text(encoding="utf-8")).operation == "opt_sp"
 
 
-def test_every_shipped_extopt_template_is_an_optimisation():
-    """Whatever the tutorials use, the classification has to hold for all of it."""
+def test_every_shipped_extopt_template_keeps_its_optimisation_or_scan():
+    """Relaxed surface scans also use ExtOpt, but must retain all scan points."""
     templates = sorted(
         p
         for root in ("tests/data/e2e/cases", "examples")
@@ -338,9 +338,12 @@ def test_every_shipped_extopt_template_is_an_optimisation():
         )
     )
     assert templates, "no ExtOpt templates found — has the layout moved?"
-    assert {inspect_template(p.read_text(encoding="utf-8")).operation for p in templates} == {
-        "opt_sp"
-    }
+    for template in templates:
+        body = template.read_text(encoding="utf-8")
+        info = inspect_template(body)
+        scan = any(line.lstrip().lower().startswith("scan ") for line in body.splitlines())
+        assert info.has_extopt, template
+        assert info.operation == ("pes" if scan else "opt_sp"), template
 
 
 def test_a_keyword_merely_containing_opt_is_not_an_optimisation():
@@ -368,3 +371,21 @@ def test_a_template_without_maxcore_declares_no_memory():
 def test_a_commented_maxcore_is_not_a_declaration():
     """The same comment-stripping the keywords get: ``# %maxcore 9000`` declares nothing."""
     assert inspect_template("! B3LYP Opt\n# %maxcore 9000\n").maxcore is None
+
+
+def test_compact_single_gradient_keyword():
+    assert is_single_gradient("  !EnGrad HF STO-3G # Freq")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "! HF # EnGrad",
+        "! EnGrad\n* xyzfile 0 1 alternate.xyz",
+        "! EnGrad\n%coords CTyp xyzfile end",
+        "! EnGrad\n%compound end",
+        "! EnGrad\n%freq NumFreq true end",
+    ],
+)
+def test_single_gradient_requires_a_live_keyword_and_one_geometry(body: str):
+    assert not is_single_gradient(body)

@@ -235,3 +235,18 @@ def test_sparse_density_handles_complex_amplitudes_and_fermionic_signs():
     )
     result = evaluate("T36", i, {"bra": 0, "ket": 1})["D24"]
     assert result["density_origin"] == "transition" and result["one_body"][2][0] == [-1, 0]
+
+
+def test_mode_direction_swaps_displacements_and_requires_an_atom_by_xyz_matrix():
+    sample = examples()["T22"]
+    inputs, settings = deepcopy(sample["inputs"]), sample["settings"]
+    vector = np.asarray(inputs["D05"]["vectors"]["0"])
+    plus, minus = evaluate("T22", inputs, settings)["D01"]
+    inputs["D05"]["vectors"]["0"] = (-vector).tolist()
+    first, second = evaluate("T22", inputs, settings)["D01"]
+    np.testing.assert_allclose(first["xyz"], minus["xyz"])
+    np.testing.assert_allclose(second["xyz"], plus["xyz"])
+    for invalid in (vector.T, vector[:1], np.zeros_like(vector)):
+        inputs["D05"]["vectors"]["0"] = invalid.tolist()
+        with pytest.raises(ConfigError):
+            evaluate("T22", inputs, settings)

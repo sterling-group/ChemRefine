@@ -10,6 +10,13 @@ Config → bootstrap → run_step (cache | engine lifecycle) → filtering → P
 
 ## Core
 
+- [Molecular calculations](calculations.md) — build requests, select providers and recover typed results
+- [Single-point energies](energy.md) — compute an electronic energy directly from XYZ
+- [Portable execution](portable.md) — review, submit and recover one workflow by ID
+- [Provider discovery and qualification](providers.md) — inspect workers and verify completed calculations
+- [Resource broker](broker.md) — match requirements and review a selected provider
+- [Compute provider SDK](provider-sdk.md) — register, test and use external Python adapters
+- [Institutional federation](federation.md) — publish approved services and grant member access
 - [Compute resources](resources.md) — portable job requirements and offline workflow fit
 - [Configuration](config.md) — Pydantic models + YAML loader and legacy normalizer
 - [Introspection](introspect.md) — machine-readable view of the config schema and the

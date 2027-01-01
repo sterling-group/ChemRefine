@@ -25,11 +25,11 @@ import re
 from pathlib import Path
 
 from chemrefine.engines.api import require_whitespace_free
-from chemrefine.engines.orca.inspect import PAL_PATTERNS
+from chemrefine.engines.orca.inspect import pal_declarations
 from chemrefine.ids import StepTemplate
 from chemrefine.io import file_there, write_tree_file
 
-_XYZFILE_DIRECTIVE_RE = re.compile(r"^\s*\*\s+xyzfile.*$", re.MULTILINE)
+_XYZFILE_DIRECTIVE_RE = re.compile(r"^[ \t]*\*[ \t]*xyzfile\b.*$", re.MULTILINE | re.IGNORECASE)
 
 _QUOTED_PATH_RE = re.compile(r'"([^"\n]+)"')
 
@@ -156,12 +156,14 @@ def clamp_pal(text: str, max_pal: int) -> str:
     through unchanged.
     """
 
-    def _sub(m: re.Match[str]) -> str:
-        return m.group(1) + str(min(int(m.group(2)), max_pal))
-
-    for pattern in PAL_PATTERNS:
-        text = pattern.sub(_sub, text)
-    return text
+    pieces: list[str] = []
+    last = 0
+    for start, end, count in pal_declarations(text):
+        if count > max_pal:
+            pieces.extend((text[last:start], str(max_pal)))
+            last = end
+    pieces.append(text[last:])
+    return "".join(pieces)
 
 
 def build_input(

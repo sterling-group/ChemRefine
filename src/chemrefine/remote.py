@@ -118,6 +118,7 @@ def status(run_id: str) -> dict[str, Any]:
         "worker_version": (run.worker or worker_registry.legacy()).version,
         "created": run.created,
         "digest": run.ticket.digest,
+        "payload_sha256": run.ticket.payload,
         "workflows": run.ticket.workflows,
         "sources": run.sources,
         "results": str(path / "results"),

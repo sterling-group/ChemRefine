@@ -37,10 +37,11 @@ def test_build_input_appends_xyzfile_directive(tmp_path: Path):
     assert f"* xyzfile 0 1 {xyz}" in text
 
 
-def test_build_input_strips_existing_xyzfile_line(tmp_path: Path):
+@pytest.mark.parametrize("directive", ["* xyzfile", "   * XYZFILE", "*xyzfile", "*\tXyzFile"])
+def test_build_input_strips_existing_xyzfile_line(tmp_path: Path, directive: str):
     template = _template(
         tmp_path,
-        "! B3LYP def2-SVP\n* xyzfile 0 1 stale.xyz\n",
+        f"! B3LYP def2-SVP\n{directive} 0 1 stale.xyz\n",
     )
     out = tmp_path / "step1.inp"
     xyz = tmp_path / "step1.xyz"
@@ -176,6 +177,37 @@ def test_clamp_pal_rewrites_every_declaration_shape(body: str, expected: str):
 def test_clamp_pal_keeps_declarations_at_or_below_budget():
     assert "nprocs 4" in clamp_pal("%pal\n  nprocs 4\nend\n", 8)
     assert "PAL8" in clamp_pal("! B3LYP PAL8\n", 8)
+
+
+def test_clamp_and_inspect_agree_across_templates_with_quoted_paths_and_comments(tmp_path):
+    aux = tmp_path / "PAL16.gbw"
+    aux.touch()
+    body = '! HF PAL3  # PAL32\n%moinp "PAL16.gbw"\n%pal nprocs 6 end\n'
+    assert inspect_template(body).pal == 6
+    assert inspect_template('%moinp "PAL16.gbw"\n# nprocs 24\n').pal == 1
+    clamped = clamp_pal(body, 4)
+    assert clamped == body.replace("nprocs 6", "nprocs 4")
+    assert clamp_pal(clamped, 4) == clamped
+    out = tmp_path / "job.inp"
+    build_input(
+        template=_template(tmp_path, body),
+        xyz_path=tmp_path / "input.xyz",
+        output_path=out,
+        charge=0,
+        multiplicity=1,
+        max_pal=4,
+    )
+    rendered = out.read_text(encoding="utf-8")
+    assert f'%moinp "{aux}"' in rendered
+    assert inspect_template(rendered).pal == 4
+
+
+def test_pal_ignores_quoted_hashes_and_preserves_original_line_endings():
+    body = '%base "x#nprocs 99"\r\n%pal nprocs 8 end # nprocs 42\r\n! PAL12\r\n'
+    assert inspect_template(body).pal == 12
+    assert clamp_pal(body, 6) == (
+        '%base "x#nprocs 99"\r\n%pal nprocs 6 end # nprocs 42\r\n! PAL6\r\n'
+    )
 
 
 def test_build_input_clamps_template_pal_to_max_pal(tmp_path: Path):

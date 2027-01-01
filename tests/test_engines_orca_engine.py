@@ -148,6 +148,20 @@ def test_prepare_clamps_template_pal_to_max_cores(tmp_path: Path):
     assert "nprocs 16" not in text
 
 
+def test_mixed_pal_forms_reserve_enough_ranks_for_every_rendered_declaration(tmp_path: Path):
+    engine = get_engine("orca")
+    ctx = _ctx(
+        tmp_path,
+        structures=(_seed_structure(),),
+        template="! HF PAL12\n%pal nprocs 3 end\n%maxcore 750\n",
+    )
+    assert engine.pal(ctx) == 12
+    assert engine.slurm_layout(ctx) == (4, 1)
+    assert engine.memory_mb(ctx) == 4000
+    rendered = engine.prepare(ctx).files[0][0].read_text(encoding="utf-8")
+    assert "! HF PAL4\n%pal nprocs 3 end" in rendered
+
+
 def test_run_block_keeps_orca_single_threaded_per_mpi_rank(tmp_path: Path):
     """ORCA parallelises via MPI ranks (``%pal nprocs``), so each rank stays OMP=1 —
     never OMP=pal (that would oversubscribe pal x pal threads)."""

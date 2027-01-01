@@ -6,9 +6,17 @@ write state or authorize a job. The scheduler still owns live admission.
 
 from __future__ import annotations
 
-from typing import Annotated, Literal, Self
+from typing import TYPE_CHECKING, Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
+    from chemrefine.broker import Offers
+    from chemrefine.calculation_request import Operation
+    from chemrefine.provider_evidence import Qualification
+    from chemrefine.providers import ProviderRegistry
 
 ResourceName = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")]
 HostAlias = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,252}$")]
@@ -146,3 +154,70 @@ class ComputeResource(_Value):
             elif request.memory_mb > self.memory_gb * 1000:
                 issues.append(f"Needs {request.memory_mb} MB, limit {self.memory_gb * 1000} MB.")
         return ResourceFit(issues=tuple(issues), unknowns=tuple(unknowns))
+
+
+def discover(
+    *,
+    on: str | Sequence[str] | None = None,
+    live: bool = False,
+    runs: Mapping[str, str] | None = None,
+) -> ProviderRegistry:
+    """List saved workers offline or inspect named machines and past results explicitly."""
+    from chemrefine import providers
+
+    return providers.discover(on=on, live=live, runs=runs)
+
+
+def qualify(run_id: str, *, on: str = "here") -> Qualification:
+    """Verify the sealed reference on a named provider without launching new work."""
+    from chemrefine import providers
+
+    return providers.qualify(run_id, on=on)
+
+
+def find(
+    *,
+    on: str | Sequence[str] | None = None,
+    pool: str | None = None,
+    provider: str | Sequence[str] | None = None,
+    runs: Mapping[str, str] | None = None,
+    engine: str | None = None,
+    engine_version: str | None = None,
+    operation: Operation | None = None,
+    cpus: int = 1,
+    memory_gb: int | None = None,
+    gpus: int = 0,
+    accelerator: str | None = None,
+    partition: str | None = None,
+    walltime_minutes: int | None = None,
+    qualified: bool = False,
+    scope: str | None = None,
+) -> Offers:
+    """Find live offers on this computer or an explicit ordered list or saved pool.
+
+    Only selected profiles are probed. Searches do not transfer study files,
+    allocate workers or start jobs. Use a ResourceBroker for offline comparisons.
+    """
+    from chemrefine import broker
+
+    request = broker.ResourceRequirements(
+        engine=engine,
+        engine_version=engine_version,
+        operation=operation,
+        cpus=cpus,
+        memory_gb=memory_gb,
+        gpus=gpus,
+        accelerator=accelerator,
+        partition=partition,
+        walltime_minutes=walltime_minutes,
+        qualified=qualified,
+        scope=scope,
+    )
+    if provider is not None:
+        from chemrefine import provider_sdk
+        from chemrefine.errors import ConfigError
+
+        if on is not None or pool is not None:
+            raise ConfigError("Choose registered providers separately from profiles or pools.")
+        return provider_sdk.find(provider, request, runs=runs)
+    return broker.find(request, on=on, pool=pool, runs=runs)

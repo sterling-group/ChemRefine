@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -19,6 +20,7 @@ from chemrefine import (
     paths,
     portable_files,
     remote,
+    runtime,
     worker_registry,
     worker_setup,
     worker_wheels,
@@ -156,8 +158,16 @@ def _check_local(name: str, payload: str) -> list[str]:
     return previous
 
 
-def prepare(choice: Selection, stage: Callable[[str], None]) -> Review:
+def prepare(
+    choice: Selection, stage: Callable[[str], None], *, worker_sha256: str | None = None
+) -> Review:
     """Check inputs, worker, scheduler, storage and prior jobs without submitting."""
+    # Standalone Python has no desktop manifest. Pin an independently verified
+    # worker wheel while retaining all package, history and allocation checks.
+    if worker_sha256 is not None and (
+        not choice.water or runtime.bundled() or not re.fullmatch("[0-9a-f]{64}", worker_sha256)
+    ):
+        raise ConfigError("A worker checksum is only valid for standalone water review.")
     job = choice.job
     ref = workflows.slurm_reference()
     stage("Checking the input files and allocation")
@@ -189,7 +199,10 @@ def prepare(choice: Selection, stage: Callable[[str], None]) -> Review:
     }
     revision = None
     if choice.water:
-        revision, seed = worker_setup.desktop_identity()
+        if worker_sha256 is None:
+            revision, seed = worker_setup.desktop_identity()
+        else:
+            seed = worker_sha256
         checks.update(extra=ref["extra"], wheel=seed, pins=_pins(ref["extra"]))
     data = cluster.inspect(host, checks)
     try:
@@ -208,7 +221,7 @@ def prepare(choice: Selection, stage: Callable[[str], None]) -> Review:
         cursor=history.cursor,
         worker_sha256=checks.get("wheel"),
         desktop_revision=revision,
-        desktop_build=worker_setup.desktop_build(),
+        desktop_build=worker_setup.desktop_build() if worker_sha256 is None else "",
     )
     token = plan.pop("approval")
     summary = {

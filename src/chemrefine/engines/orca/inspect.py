@@ -13,8 +13,8 @@ A run kind comes from the ``!`` simple-input keywords and from the ``%`` blocks 
 in their place — a relaxed surface scan's ``%geom … Scan … end``, a docking's ``%docker``, a
 solvation's ``%solvator``, a trajectory's ``%md``. ORCA ``#`` comments (whole-line *and*
 trailing) are stripped first, so a keyword or block that only appears in a comment
-(``# add Opt later``) is never mistaken for a real directive. The PAL count is read from the
-``%pal``/``nprocs``/``PALn`` declaration anywhere in the template.
+(``# add Opt later``) is never mistaken for a real directive. The PAL count is the largest live
+``%pal``/``nprocs``/``PALn`` declaration in the template.
 
 The returned :attr:`OrcaInputInfo.operation` is one of the strings
 :func:`chemrefine.engines.orca.output.parse_output` already understands
@@ -97,14 +97,11 @@ _MD_BLOCK_RE = re.compile(r"%md\b.*?\bend\b", re.IGNORECASE | re.DOTALL)
 _DOCKER_BLOCK_RE = re.compile(r"%docker\b", re.IGNORECASE)
 _SOLVATOR_BLOCK_RE = re.compile(r"%solvator\b", re.IGNORECASE)
 
-# Every spelling of an ORCA PAL declaration, as ``(prefix)(count)`` pairs so :func:`_read_pal`
-# reads the count and :func:`chemrefine.engines.orca.input.clamp_pal` rewrites it in place.
-#
-# Public, not underscored, because that second reader lives in another module: the reader
-# and the rewriter have to agree on what a PAL declaration looks like, and one list is how
-# they cannot drift.
+# Masking preserves the original offsets for the input writer, including CRLF.
+# A quoted filename can itself contain a hash, a PAL keyword or both.
+_QUOTED_OR_COMMENT = re.compile(r'"[^"\r\n]*"?|#[^\r\n]*')
 PAL_PATTERNS = (
-    re.compile(r"(nprocs\s+)(\d+)", re.IGNORECASE),
+    re.compile(r"\b(nprocs\s+)(\d+)\b", re.IGNORECASE),
     re.compile(r"\b(PAL)(\d+)\b", re.IGNORECASE),
     re.compile(r"(^\s*PAL\s+)(\d+)\b", re.IGNORECASE | re.MULTILINE),
 )
@@ -161,13 +158,19 @@ def _strip_orca_comments(text: str) -> str:
     return "\n".join(lines)
 
 
+def pal_declarations(text: str) -> list[tuple[int, int, int]]:
+    """Return each rank count as (start, end, value) in original template order."""
+    surface = _QUOTED_OR_COMMENT.sub(lambda m: " " * len(m[0]), text)
+    return sorted(
+        (m.start(2), m.end(2), int(m[2]))
+        for pattern in PAL_PATTERNS
+        for m in pattern.finditer(surface)
+    )
+
+
 def _read_pal(text: str) -> int:
-    """Return the PAL / ``nprocs`` count declared in ORCA input text (``1`` if none)."""
-    for pattern in PAL_PATTERNS:
-        m = pattern.search(text)
-        if m:
-            return int(m.group(2))
-    return 1
+    """Reserve enough ranks for any active declaration, regardless of their order."""
+    return max((count for _, _, count in pal_declarations(text)), default=1)
 
 
 def _has_geom_scan(decommented: str) -> bool:
@@ -544,7 +547,7 @@ def inspect_template(template_text: str) -> OrcaInputInfo:
         has_freq=any(_FREQ_TOKEN_RE.fullmatch(token) for token in keywords)
         or _has_freq_block(decommented),
         has_extopt="extopt" in keywords,
-        pal=_read_pal(decommented),
+        pal=_read_pal(template_text),
         maxcore=int(maxcore.group(1)) if maxcore else None,
     )
 

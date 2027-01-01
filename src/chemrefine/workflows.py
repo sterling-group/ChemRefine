@@ -221,22 +221,27 @@ def water_inputs() -> dict[str, str]:
         max_cores=4,
         max_gpus=0,
         dispatch="auto",
-        role_plan={
-            "version": 1,
-            "nodes": [
-                {"id": "geometry", "role": "T01"},
-                {"id": "energy", "role": "T05", "step": 1},
-                {"id": "retain", "role": "T28", "step": 1, "settings": {"count": 1}},
-                {"id": "report", "role": "T31", "step": 1},
-            ],
-            "links": [
-                {"source": "geometry", "target": "energy", "record": "D01"},
-                {"source": "energy", "target": "retain", "record": "D03"},
-            ],
-        },
+        role_plan=single_point_roles(),
     )
     inputs["input.yaml"] = yaml.safe_dump(raw, sort_keys=False)
     inputs["templates/cpu.slurm.header"] = (
         "#!/bin/bash\n#SBATCH --partition=cpu-preempt\n#SBATCH --time=00:15:00\n#SBATCH --mem=8G\n"
     )
     return inputs
+
+
+def single_point_roles() -> dict[str, Any]:
+    """Link the seed, one energy evaluation, its retained structure and its report."""
+    return {
+        "version": 1,
+        "nodes": [
+            {"id": "geometry", "role": "T01"},
+            {"id": "energy", "role": "T05", "step": 1},
+            {"id": "retain", "role": "T28", "step": 1, "settings": {"count": 1}},
+            {"id": "report", "role": "T31", "step": 1},
+        ],
+        "links": [
+            {"source": "geometry", "target": "energy", "record": "D01"},
+            {"source": "energy", "target": "retain", "record": "D03"},
+        ],
+    }

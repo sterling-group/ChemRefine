@@ -13,11 +13,64 @@ from __future__ import annotations
 
 from typing import ClassVar
 
+from ase.data import atomic_numbers
+
 from chemrefine.config import StepConfig
 from chemrefine.engines._script import ScriptEngine
 from chemrefine.engines.api import register
+from chemrefine.engines.pyscf._derivatives import DERIVATIVE_TEMPLATE
 from chemrefine.engines.pyscf.backend import PyscfBackend
 from chemrefine.engines.pyscf.options import PyscfOptions
+from chemrefine.errors import ConfigError
+
+_ENERGY_BASES = frozenset(
+    [
+        "sto-3g",
+        "3-21g",
+        "6-31g",
+        "6-31g*",
+        "6-31g**",
+        "6-31g(d)",
+        "6-31g(d,p)",
+        "6-31+g*",
+        "6-31++g**",
+        "6-311g",
+        "6-311g*",
+        "6-311g**",
+        "6-311++g**",
+        "def2-svp",
+        "def2-tzvp",
+        "def2-tzvpp",
+        "def2-qzvp",
+        "cc-pvdz",
+        "cc-pvtz",
+        "cc-pvqz",
+        "aug-cc-pvdz",
+        "aug-cc-pvtz",
+    ]
+)
+
+# The ordinary per-job XYZ rounds coordinates to six decimal places. Keep the
+# composer's validated geometry at full precision through the escaped JSON field.
+_ENERGY_TEMPLATE = """import json
+import math
+
+from pyscf import dft, gto, scf
+
+options = json.loads("$OPTIONS_JSON")
+mol = gto.M(
+    atom=options["extra"]["geometry_angstrom"],
+    unit="Angstrom",
+    basis=options["basis"],
+    charge=$CHARGE,
+    spin=$MULTIPLICITY - 1,
+)
+mf = scf.HF(mol) if options["method"] == "hf" else dft.KS(mol, xc=options["xc"])
+energy_hartree = mf.kernel()
+converged = bool(mf.converged)
+if not converged or not math.isfinite(energy_hartree):
+    raise RuntimeError("Expected a finite energy from a converged SCF calculation.")
+"""
 
 
 @register("pyscf")
@@ -61,6 +114,64 @@ class PyscfEngine(PyscfBackend, ScriptEngine[PyscfOptions]):
         "a step naming no level of theory (`basis`, and `xc` under `method: dft`), the one "
         "engine that would otherwise compute at defaults nobody chose"
     )
+
+    def energy_recipe(
+        self, method: str, basis: str, *, symbols: tuple[str, ...] = ()
+    ) -> tuple[dict[str, object], str]:
+        """Build a CPU single point for a validated geometry in extra.geometry_angstrom.
+
+        This convenience interface accepts named methods and bundled orbital bases.
+        The caller supplies coordinates and thread count before rendering.
+        """
+        if type(method) is not str or method.lower() not in {"hf", "pbe", "pbe0", "b3lyp"}:
+            raise ConfigError("Choose HF, PBE, PBE0 or B3LYP for a PySCF energy.")
+        if type(basis) is not str or basis.lower() not in _ENERGY_BASES:
+            raise ConfigError("Unsupported PySCF energy basis. Choose a bundled basis name.")
+        # These def2 bases require a core potential beyond krypton. This
+        # all-electron recipe must never silently omit that part of the model.
+        if basis.lower().startswith("def2-") and any(atomic_numbers[s] > 36 for s in symbols):
+            raise ConfigError("Use an explicit workflow with a core potential for this def2 basis.")
+        name = method.lower()
+        options: dict[str, object] = {
+            "method": "hf" if name == "hf" else "dft",
+            "basis": basis.lower(),
+            "device": "cpu",
+            "gpu": False,
+            "df": False,
+        }
+        if name != "hf":
+            options["xc"] = name
+        return self.options_cls.from_raw(options).model_dump(exclude_unset=True), _ENERGY_TEMPLATE
+
+    calculation_operations: ClassVar[tuple[str, ...]] = (
+        "energy",
+        "gradient",
+        "optimize",
+        "frequencies",
+    )
+
+    def calculation_recipe(
+        self,
+        operation: str,
+        method: str,
+        basis: str,
+        *,
+        symbols: tuple[str, ...],
+        multiplicity: int,
+    ) -> tuple[dict[str, object], str]:
+        """Build one CPU recipe for a validated, isolated molecular geometry."""
+        if type(operation) is not str or operation not in self.calculation_operations:
+            raise ConfigError("Unknown PySCF calculation operation.")
+        if type(multiplicity) is not int or multiplicity < 1:
+            raise ConfigError("A positive integer spin multiplicity is required.")
+        if not symbols or any(not atomic_numbers.get(s) for s in symbols):
+            raise ConfigError("Expected a nonempty sequence of chemical symbols.")
+        if operation in ("optimize", "frequencies") and len(symbols) < 2:
+            raise ConfigError("Optimization and frequencies need at least two atoms.")
+        options, template = self.energy_recipe(method, basis, symbols=symbols)
+        if operation == "energy":
+            return options, template
+        return options, DERIVATIVE_TEMPLATE.replace("@OPERATION@", operation)
 
     def check_step(self, step_cfg: StepConfig, *, charge: int, multiplicity: int) -> None:
         """Refuse a step that names no level of theory, before anything runs.

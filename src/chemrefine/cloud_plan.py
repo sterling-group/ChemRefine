@@ -160,6 +160,11 @@ def _config(raw: bytes, resource: ComputeResource, notes: set[str]) -> tuple[Con
     return config, yaml.safe_dump(staged, sort_keys=False).encode()
 
 
+def normalized_input(raw: bytes, resource: ComputeResource) -> bytes:
+    """Return the exact configuration bytes for verifying a generated portable study."""
+    return _config(raw, resource, set())[1]
+
+
 def _templates(
     handle: input_tree.Directory, prefix: Path = Path("templates")
 ) -> Iterator[tuple[input_tree.Directory, Path]]:
