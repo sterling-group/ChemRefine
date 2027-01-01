@@ -2953,7 +2953,6 @@
             </label>
             <template x-if="selectedPool()">
               <div class="cloud-profile">
-                <b x-text="selectedPool().policy.strategy === 'time' ? 'Favor speed' : 'Favor lower cost'"></b>
                 <span x-text="poolCount(selectedPool().policy.max_workers, 'worker') + ' · CPU ' + selectedPool().policy.max_cpus + ' · GPU ' + selectedPool().policy.max_gpus + ' · ' + selectedPool().policy.deadline_minutes + ' min · $' + selectedPool().policy.budget_usd + ' budget'"></span>
                 <template x-for="member in selectedPool().members" :key="member.profile">
                   <span x-text="member.profile + ' · ' + member.minutes + ' min per workflow · ' + member.startup_minutes + ' min setup · ' + (poolCloud(member.profile) ? 'cloud profile rate' : '$' + member.hourly_usd + '/hour')"></span>
@@ -2979,7 +2978,6 @@
               <h2 x-text="'$' + pools.plan.estimated_usd.toFixed(2)"></h2>
               <span x-text="pools.plan.forecast_minutes + ' min forecast · ' + pools.plan.max_minutes + ' min reserved'"></span>
             </div>
-            <p class="pool-alternative" x-show="poolComparison(pools.plan)" x-text="poolComparison(pools.plan)"></p>
             <p class="pool-path" x-text="pools.plan.directory"></p>
             <p x-text="poolCount(pools.plan.workflows, 'workflow') + ' · ' + poolCount(pools.plan.workers, 'worker') + ' · CPU ' + pools.plan.cpus + ' · GPU ' + pools.plan.gpus"></p>
             <template x-for="group in pools.plan.assignments" :key="group.profile">
@@ -3041,15 +3039,7 @@
           <label class="pool-first">Pool name
             <input required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]*" x-model="poolDraft.name" placeholder="e.g. lab" autocomplete="off">
           </label>
-          <div class="caps">
-            <label>Prefer
-              <select x-model="poolDraft.strategy">
-                <option value="cost">Lower cost</option>
-                <option value="time">Faster finish</option>
-              </select>
-            </label>
-            <label>Budget (USD)<input required type="number" min="0" step="any" x-model="poolDraft.budget_usd"></label>
-          </div>
+          <label>Budget (USD)<input required type="number" min="0" step="any" x-model="poolDraft.budget_usd"></label>
           <div class="caps">
             <label>Worker limit<input required type="number" min="1" max="256" x-model="poolDraft.max_workers"></label>
             <label>Deadline (min)<input required type="number" min="1" max="10080" x-model="poolDraft.deadline_minutes"></label>

@@ -77,6 +77,7 @@ def test_private_pool_crud_returns_catalog_and_local_receipts(client, actions):
     assert empty.cache_control.no_store and empty.get_json() == {"pools": [], "runs": [_RUN]}
     saved = _post(client, "pools", _POOL)
     assert saved["pools"][0]["name"] == "lab" and saved["runs"] == [_RUN]
+    assert saved["pools"][0]["policy"]["strategy"] == "cost"
     assert client.get("/api/pools", headers=_AUTH).get_json() == saved
     repeated = client.post("/api/pools", headers=_AUTH, json=_POOL)
     assert repeated.status_code == 400 and "already exists" in repeated.get_json()["error"]

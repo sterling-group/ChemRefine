@@ -4300,7 +4300,6 @@ function builder() {
     poolDraft: {
       name: "",
       members: [{ key: 0, profile: "here", minutes: "15", startup_minutes: "0", hourly_usd: "0" }],
-      strategy: "cost",
       max_workers: "1",
       max_cpus: "4",
       max_gpus: "0",
@@ -4310,16 +4309,6 @@ function builder() {
     },
     poolCount(n, unit) {
       return `${n} ${unit}${n === 1 ? "" : "s"}`;
-    },
-    poolComparison(plan) {
-      const other = plan?.comparison;
-      if (
-        !other ||
-        ["workers", "forecast_minutes", "estimated_usd"].every((key) => other[key] === plan[key])
-      )
-        return "";
-      const priority = other.strategy === "time" ? "Favor speed" : "Favor lower cost";
-      return `${priority} · ${this.poolCount(other.workers, "worker")} · ${other.forecast_minutes} min · $${other.estimated_usd.toFixed(2)}`;
     },
     poolTargets() {
       return [
@@ -4357,7 +4346,7 @@ function builder() {
         startup_minutes: Number(item.startup_minutes),
         hourly_usd: this.poolCloud(item.profile) ? 0 : Number(item.hourly_usd),
       }));
-      const policy = { strategy: draft.strategy, allow_cloud: draft.allow_cloud };
+      const policy = { allow_cloud: draft.allow_cloud };
       for (const k of ["max_workers", "max_cpus", "max_gpus", "deadline_minutes", "budget_usd"])
         policy[k] = Number(draft[k]);
       return { name: draft.name.trim(), members, policy };
@@ -4432,7 +4421,7 @@ function builder() {
       this.clearPoolReview();
       const { revision, name, directory } = state;
       state.busy = true;
-      state.message = "Checking inputs and comparing schedules…";
+      state.message = "Checking inputs and planning assignments…";
       try {
         const plan = await this.api("POST", "/api/pools/plan", {
           name,

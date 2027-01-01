@@ -32,10 +32,13 @@ chemrefine pool status RUN_ID
 
 In the [GUI](../workflow/builder.md), go to **Pools → New pool**. Name
 the pool, set the limits and timing estimates, then choose **Save pool**.
-Select the saved pool, enter a folder on the GUI host and choose **Review
-pool plan**. Expand **Assigned folders** under each target and check the
-input list. Approve the plan and choose **Launch batch**. Use **Refresh**
-to check progress and find the returned results.
+New desktop pools favor the lowest estimated cost within your limits.
+Existing pools keep their saved strategy.
+
+Select the saved pool, enter a folder on the GUI host and choose
+**Review pool plan**. Expand **Assigned folders** under each target and
+check the input list. Approve the plan and choose **Launch batch**.
+Use **Refresh** to check progress and find the returned results.
 
 ## Add capacity
 
@@ -73,7 +76,7 @@ slots. The pool charges the selected workers' declared CPU and GPU ceilings
 against the batch limits even when individual steps use fewer resources.
 Use `--workers N` on both plan and launch to lower the worker ceiling for one run.
 
-### Read the comparison
+### Compare strategies in the CLI
 
 The planner counts how many workflows fit on a worker after setup, within
 the deadline and any worker runtime limit. It compares different orders of

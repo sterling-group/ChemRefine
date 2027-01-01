@@ -1348,14 +1348,6 @@ body:has(.workspace:not([style*="display: none"]))::before {
   margin: 0;
   padding: 0;
 }
-.pool-page .pool-alternative {
-  background: #f0f7f7;
-  border-left: 3px solid #177a77;
-  color: #215f60;
-  margin: 8px 0 12px;
-  padding: 8px 12px;
-  font-weight: 600;
-}
 .pool-path {
   overflow-wrap: anywhere;
 }

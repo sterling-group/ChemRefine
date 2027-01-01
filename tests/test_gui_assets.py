@@ -4117,7 +4117,6 @@ def test_pool_form_posts_only_member_rates_and_explicit_cloud_policy():
         for p in ("here", "away")
     ]
     assert payload["policy"] == {
-        "strategy": "cost",
         "allow_cloud": True,
         "max_workers": 3,
         "max_cpus": 4,
@@ -4200,21 +4199,19 @@ def test_pool_recovery_and_graceful_stop_never_submit_or_repeat_a_plan():
     assert stale is None and len(runs) == 1
 
 
-def test_pool_comparison_is_optional_and_only_shows_a_different_forecast():
-    """The other policy is illustrative and never replaces the approved choice."""
-    out = _run_component_in_node("""
-      const b=builder();
-      const plan={workers:1,forecast_minutes:40,estimated_usd:1};
-      const same={...plan,strategy:"time"};
-      const speed={...same,workers:2,forecast_minutes:20,estimated_usd:2};
-      const cost={...same,strategy:"cost",estimated_usd:0.75};
-      console.log(JSON.stringify([undefined,same,speed,cost].map(
-        comparison=>b.poolComparison({...plan,comparison}))));
-    """)
-    absent, same, speed, cost = json.loads(out)
-    assert absent == same == ""
-    assert speed == "Favor speed · 2 workers · 20 min · $2.00"
-    assert cost == "Favor lower cost · 1 worker · 40 min · $0.75"
+def test_pool_review_shows_only_the_selected_schedule():
+    """Desktop leaves scheduling to the saved policy and shows the actual plan."""
+    markup = INDEX.read_text(encoding="utf-8")
+    script = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert "poolComparison(" not in script
+    assert "draft.strategy" not in script
+    assert "Faster finish" not in markup and "Lower cost" not in markup
+    assert "poolDraft.strategy" not in markup
+    assert "selectedPool().policy.strategy" not in markup
+    assert "poolComparison(" not in markup
+    assert "pools.plan.estimated_usd" in markup
+    assert "pools.plan.forecast_minutes" in markup
+    assert "pools.plan.assignments" in markup
 
 
 def test_ssh_transfer_needs_a_review_and_explicit_confirmation_once():
