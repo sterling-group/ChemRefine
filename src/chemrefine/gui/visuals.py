@@ -52,13 +52,13 @@ class _Capture(_Export):
     opacity: float = Field(ge=0.05, le=1)
     plane: int = Field(ge=0, lt=512)
     camera: list[float] = Field(max_length=8)
-    width: int = Field(ge=1, le=3000)
-    height: int = Field(ge=1, le=3000)
-    rgba: str = Field(max_length=32 * MIB)
+    width: int = Field(ge=1, le=4096)
+    height: int = Field(ge=1, le=4096)
+    rgba: str = Field(max_length=86 * MIB)
 
 
-def _body(limit: int) -> Row:
-    """Inspect origin before reading even a portion of a potentially large field."""
+def desktop_body(limit: int) -> Row:
+    """Check local origin before reading a bounded field, spectrum or scene capture."""
     if (
         not current_app.config["CHEMREFINE_DESKTOP"]
         or request.remote_addr != "127.0.0.1"
@@ -85,8 +85,11 @@ def _check(req: _Export, info: Row) -> None:
         raise ConfigError("Review the current preview and confirm the export.")
 
 
-def _save(folder: str, stem: str, meta: Row, payload: dict[str, bytes]) -> Row:
-    """Write the figure and its source notes to a new private directory."""
+def save_capture(folder: str, stem: str, meta: Row, payload: dict[str, bytes]) -> Row:
+    """Write a scene or scientific figure and metadata to a new private directory.
+
+    Callers in this module and scene use fixed internal filename stems and suffixes.
+    """
     dest = Path(io.expand_home(folder))
     if not dest.is_absolute() or "\0" in folder or not io.dir_there(dest):
         raise ConfigError("Choose an existing local folder.")
@@ -106,7 +109,7 @@ def _save(folder: str, stem: str, meta: Row, payload: dict[str, bytes]) -> Row:
 def field() -> Row:
     """Return bounded field data and authenticated metadata in one response."""
     try:
-        data = field_data(FieldFile.model_validate(_body(53 * MIB)))
+        data = field_data(FieldFile.model_validate(desktop_body(53 * MIB)))
         main = data.pop("data")
         potential = data.pop("potential", None)
         # Preserve floating-point spellings through the JavaScript round trip.
@@ -127,12 +130,12 @@ def capture() -> Row:
     from PIL import Image
 
     try:
-        req = _Capture.model_validate(_body(33 * MIB))
+        req = _Capture.model_validate(desktop_body(87 * MIB))
         _check(req, {"receipt": req.receipt})
         info = compute.decode_object(req.receipt.encode("ascii"))
         count = req.width * req.height * 4
         if (
-            count > 24 * MIB
+            count > 64 * MIB
             or len(req.rgba) != 4 * ((count + 2) // 3)
             or req.plane >= info["shape"][2]
         ):
@@ -145,7 +148,7 @@ def capture() -> Row:
     except (ValueError, RecursionError):
         raise ConfigError("Check the preview and its image dimensions before saving.") from None
     record = req.model_dump(exclude={"folder", "confirm", "rgba", "approval", "receipt"})
-    return _save(
+    return save_capture(
         req.folder,
         "field",
         {"version": "chemrefine.field-capture/1", "info": info, **record},
@@ -168,14 +171,14 @@ def _csv(data: Row) -> bytes:
 def spectrum() -> Row:
     """Preview an isolated spectrum or save the exact reviewed trace in all print formats."""
     try:
-        body = _body(3 * MIB)
+        body = desktop_body(3 * MIB)
         if request.path.endswith("/export"):
             req = _SpectrumExport.model_validate(body)
             data = spectrum_data(req.spec)
             _check(req, data)
             files = {fmt: spectrum_plot(data, fmt) for fmt in ("svg", "pdf", "png")}
             files["csv"] = _csv(data)
-            return _save(
+            return save_capture(
                 req.folder, "spectrum", {"version": "chemrefine.spectrum/1", **data}, files
             )
         data = spectrum_data(Spectrum.model_validate(body))

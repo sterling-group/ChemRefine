@@ -106,8 +106,8 @@ class _Export(wire.Record):
     confirm: bool
 
 
-def _sign(domain: str, data: object) -> str:
-    """Bind the atom semantics or the exact export to this desktop session."""
+def sign(domain: str, data: object) -> str:
+    """Bind editor state or a torsion scan to its original desktop session."""
     return hmac.digest(
         current_app.extensions["catalog_review_key"],
         domain.encode() + b"\0" + canonical(data),
@@ -117,26 +117,26 @@ def _sign(domain: str, data: object) -> str:
 
 def _topology(graph: Graph, attrs: object) -> str:
     """Atom or bond changes invalidate all imported bracket and mapping hints."""
-    return _sign(
+    return sign(
         "sketch-atoms-v1", [graph.symbols, graph.charges, graph.isotopes, graph.bonds, attrs]
     )
 
 
-def _coordinates(mol: Any) -> list[_Point]:
-    """Use a JSON round-trip representation, normalizing negative zero."""
+def coordinates(mol: Any) -> list[_Point]:
+    """Give the builder and torsion scans JSON coordinates without negative zero."""
     return [
         (x or 0.0, y or 0.0, z or 0.0) for x, y, z in mol.GetConformer().GetPositions().tolist()
     ]
 
 
-def _graph(mol: Any, kind: _Kind = "explicit") -> Graph:
-    """Retain ordinary, multiple and aromatic bonds; refuse unrepresentable bond classes."""
+def graph(mol: Any, kind: _Kind = "explicit") -> Graph:
+    """Preserve supported bond orders and atom metadata on imports and fragment previews."""
     if mol.GetNumAtoms() > _LIMIT:
         raise ConfigError(f"The sketcher accepts up to {_LIMIT} atoms including hydrogens.")
     atoms = list(mol.GetAtoms())
-    graph = Graph(
+    result = Graph(
         symbols=[a.GetSymbol() for a in atoms],
-        positions=_coordinates(mol),
+        positions=coordinates(mol),
         charges=[a.GetFormalCharge() for a in atoms],
         isotopes=[a.GetIsotope() for a in atoms],
         bonds=[
@@ -149,12 +149,12 @@ def _graph(mol: Any, kind: _Kind = "explicit") -> Graph:
         (a.GetNoImplicit(), a.GetNumExplicitHs(), a.GetNumRadicalElectrons(), a.GetAtomMapNum())
         for a in atoms
     ]
-    hints = _Hints(attributes=attrs, identity=_topology(graph, attrs))
-    return graph.model_copy(update={"hints": hints})
+    hints = _Hints(attributes=attrs, identity=_topology(result, attrs))
+    return result.model_copy(update={"hints": hints})
 
 
-def _build(graph: Graph, warnings: list[str]) -> Any:
-    """Rebuild only data primitives, never unpickle or replay a client-supplied molecule."""
+def build(graph: Graph, warnings: list[str]) -> Any:
+    """Rebuild a draft for the editor, fragment placement and torsion scans from data only."""
     from rdkit import Chem
 
     hints = graph.hints
@@ -196,8 +196,8 @@ def _build(graph: Graph, warnings: list[str]) -> Any:
     return mol
 
 
-def _valid(mol: Any, warnings: list[str]) -> bool:
-    """Return chemistry feedback without exposing native exceptions or user text."""
+def valid(mol: Any, warnings: list[str]) -> bool:
+    """Validate editor, fragment and scan molecules without returning native diagnostics."""
     from rdkit import Chem
 
     charges = [a.GetFormalCharge() for a in mol.GetAtoms()]
@@ -243,8 +243,8 @@ def _infer(graph: Graph) -> Graph:
     )
 
 
-def _embed(mol: Any) -> Any:
-    """Build one reproducible trial conformer while retaining supplied atom order."""
+def embed(mol: Any) -> Any:
+    """Embed sketches and capped substituents reproducibly while preserving atom order."""
     from rdkit import Chem
     from rdkit.Chem import rdDistGeom
 
@@ -283,7 +283,7 @@ def _import(req: _Input, warnings: list[str]) -> Graph:
         warnings.append(
             "XYZ has no bond orders. Original metadata and spin are not carried forward."
         )
-        graph = Graph(
+        draft = Graph(
             symbols=list(f.symbols),
             positions=list(f.positions_angstrom),
             charges=list(f.formal_charges or (0,) * len(f.symbols)),
@@ -291,7 +291,7 @@ def _import(req: _Input, warnings: list[str]) -> Graph:
             bonds=[],
             connectivity="none",
         )
-        return _infer(graph) if req.infer else graph
+        return _infer(draft) if req.infer else draft
     if req.infer:
         raise ConfigError("Distance guides are available for XYZ only.")
     if req.format == "smiles":
@@ -327,9 +327,9 @@ def _import(req: _Input, warnings: list[str]) -> Graph:
     ):
         raise ConfigError("Use concrete elements and single, double, triple or aromatic bonds.")
     if not mol.GetNumConformers() or not mol.GetConformer().Is3D():
-        mol = _embed(mol)
+        mol = embed(mol)
         warnings.append("Generated a 3D geometry with hydrogens. Check stereo and conformation.")
-    return _graph(mol)
+    return graph(mol)
 
 
 def _clean(mol: Any, warnings: list[str]) -> tuple[Any, str]:
@@ -364,13 +364,13 @@ def _remove_h(mol: Any) -> Any:
     return Chem.RemoveHs(mol, params)
 
 
-def _report(graph: Graph, warnings: list[str], field: str = "") -> Row:
-    """Derive displayed chemistry from the returned snapshot, never a previous draft."""
+def report(graph: Graph, warnings: list[str], field: str = "") -> Row:
+    """Derive chemistry and export approval from the current sketch or fragment preview."""
     from rdkit import Chem
     from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
-    mol = _build(graph, warnings)
-    valid = _valid(mol, warnings)
+    mol = build(graph, warnings)
+    accepted = valid(mol, warnings)
     clash = any(
         math.dist(p, q) < 0.32 for i, p in enumerate(graph.positions) for q in graph.positions[:i]
     )
@@ -382,7 +382,7 @@ def _report(graph: Graph, warnings: list[str], field: str = "") -> Row:
         warnings.append("Connectivity is unverified. Review every bond, order and charge.")
     hidden = 0
     formula = smiles = ""
-    if valid:
+    if accepted:
         formula = CalcMolFormula(mol)
         if graph.connectivity == "explicit":
             hidden = sum(a.GetNumImplicitHs() + a.GetNumExplicitHs() for a in mol.GetAtoms())
@@ -405,17 +405,17 @@ def _report(graph: Graph, warnings: list[str], field: str = "") -> Row:
     body = graph.model_dump(exclude_none=True)
     body.setdefault("charges", [0] * len(graph.symbols))
     body.setdefault("isotopes", [0] * len(graph.symbols))
-    allowed = valid and not clash and graph.connectivity == "explicit"
+    allowed = accepted and not clash and graph.connectivity == "explicit"
     return {
         "graph": body,
-        "valid": valid,
+        "valid": accepted,
         "formula": formula,
         "smiles": smiles,
         "charge": sum(graph.charges or []),
         "implicit_h": hidden,
         "force_field": field,
         "warnings": warnings,
-        "approval": _sign("sketch-export-v1", body) if allowed else "",
+        "approval": sign("sketch-export-v1", body) if allowed else "",
     }
 
 
@@ -423,22 +423,22 @@ def _edit(req: _Edit, warnings: list[str]) -> tuple[Graph, str]:
     """Edit a copy; arbitrary drawing intermediates can always be inspected."""
     from rdkit import Chem
 
-    graph = req.graph
+    draft = req.graph
     if req.action == "inspect":
-        return graph, ""
+        return draft, ""
     if req.action == "infer":
-        return _infer(graph), ""
-    if graph.connectivity != "explicit":
+        return _infer(draft), ""
+    if draft.connectivity != "explicit":
         raise ConfigError("Review and accept the graph before changing its chemistry.")
-    mol = _build(graph, warnings)
-    if not _valid(mol, warnings):
+    mol = build(draft, warnings)
+    if not valid(mol, warnings):
         raise ConfigError(warnings[-1])
     if req.action == "generate":
-        mol = _embed(mol)
+        mol = embed(mol)
         warnings.append("Generated a fresh trial conformation with explicit hydrogens.")
     elif req.action == "clean":
         mol, field = _clean(mol, warnings)
-        return _graph(mol), field
+        return graph(mol), field
     elif req.action == "add-h":
         mol = Chem.AddHs(mol, addCoords=True)
     else:
@@ -447,32 +447,32 @@ def _edit(req: _Edit, warnings: list[str]) -> tuple[Graph, str]:
             warnings.append(
                 "Some hydrogens carry isotope or structural information and were retained."
             )
-    return _graph(mol), ""
+    return graph(mol), ""
 
 
 def _save(req: _Export) -> Row:
     """Export fresh private files in a unique directory without replacing user data."""
     from rdkit import Chem, rdBase
 
-    report = _report(req.graph, [])
+    review = report(req.graph, [])
     if (
         not req.confirm
-        or not report["approval"]
-        or not hmac.compare_digest(report["approval"], req.approval)
+        or not review["approval"]
+        or not hmac.compare_digest(review["approval"], req.approval)
     ):
         raise ConfigError("Inspect this exact molecule again and confirm the export.")
     folder = Path(io.expand_home(req.folder))
     if not folder.is_absolute() or "\x00" in req.folder or not io.dir_there(folder):
         raise ConfigError("Choose an existing absolute folder.")
-    mol = _build(req.graph, [])
-    _valid(mol, [])
+    mol = build(req.graph, [])
+    valid(mol, [])
     block = Chem.MolToMolBlock(mol, includeStereo=True, forceV3000=True)
     xyz = io.plain_xyz_text(
         [
             (s, v[0], v[1], v[2])
             for s, v in zip(req.graph.symbols, req.graph.positions, strict=True)
         ],
-        comment=f"charge={report['charge']} visible atoms only",
+        comment=f"charge={review['charge']} visible atoms only",
     )
     dest = folder / ("ChemRefine-sketch-" + secrets.token_hex(5))
     record = {
@@ -487,12 +487,12 @@ def _save(req: _Export) -> Row:
             }
             for a in mol.GetAtoms()
         ],
-        "graph": {k: v for k, v in report["graph"].items() if k != "hints"},
-        "formula": report["formula"],
-        "smiles": report["smiles"],
-        "implicit_h": report["implicit_h"],
-        "charge": report["charge"],
-        "warnings": report["warnings"],
+        "graph": {k: v for k, v in review["graph"].items() if k != "hints"},
+        "formula": review["formula"],
+        "smiles": review["smiles"],
+        "implicit_h": review["implicit_h"],
+        "charge": review["charge"],
+        "warnings": review["warnings"],
     }
     payload = {
         "molecule.mol": block.encode(),
@@ -534,10 +534,10 @@ def sketch() -> Row:
         with rdBase.BlockLogs():
             if request.path.endswith("/import"):
                 graph = _import(_Input.model_validate_json(raw), warnings)
-                return _report(graph, warnings)
+                return report(graph, warnings)
             if request.path.endswith("/edit"):
                 graph, field = _edit(_Edit.model_validate_json(raw), warnings)
-                return _report(graph, warnings, field)
+                return report(graph, warnings, field)
             return _save(_Export.model_validate_json(raw))
     except (ValueError, TypeError, RuntimeError, OverflowError, IndexError):
         raise ConfigError(

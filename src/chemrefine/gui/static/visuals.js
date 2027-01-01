@@ -98,13 +98,13 @@ function visualStudio() {
   function capture(v) {
     const canvas = document.createElement("canvas");
     let camera = [];
-    if (v.view === "slice") slice(canvas, v, 2400);
+    if (v.view === "slice") slice(canvas, v, 4096);
     else {
       camera = viewer.getView().slice(0, 8);
       const original = viewer.getCanvas();
       const ratio = original.width / original.height;
-      const width = ratio >= 1 ? 2400 : Math.max(1, Math.round(2400 * ratio));
-      const height = ratio <= 1 ? 2400 : Math.max(1, Math.round(2400 / ratio));
+      const width = ratio >= 1 ? 4096 : Math.max(1, Math.round(4096 * ratio));
+      const height = ratio <= 1 ? 4096 : Math.max(1, Math.round(4096 / ratio));
       const ratioDpi = Math.max(1, original.width / Math.max(1, original.clientWidth));
       try {
         viewer.setWidth(Math.round(width / ratioDpi));
@@ -201,6 +201,9 @@ function visualStudio() {
     },
     visualName() {
       return label[this.visuals.kind];
+    },
+    visualPixels(canvas) {
+      return encode(canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data);
     },
     visualSigned() {
       return signed(this.visuals.kind);
@@ -332,7 +335,7 @@ function visualStudio() {
         return;
       }
       const showSlice = () => {
-        slice(this.$refs.fieldSlice, v, 1200);
+        slice(this.$refs.fieldSlice, v, 2048);
         plotStamp = stamp(v);
         v.drawn = true;
       };

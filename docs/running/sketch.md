@@ -5,6 +5,47 @@ molecule. The editor handles up to 256 atoms including visible hydrogens. You
 can inspect an unfinished drawing and correct its valence before generating
 coordinates. These operations run locally and submit no jobs.
 
+Home and the builder share one editable structure. Use the shortcuts below
+the dashboard model to [place a fragment](fragments.md), [scan a torsion](torsion.md)
+or measure geometry. A preview stays separate until you choose **Attach group**
+or **Use conformer**. Committing a change clears the linked orbital result.
+Home always shows the committed structure.
+
+## Inspect geometry
+
+Choose **Measure**. Select a bond or click atoms in order. The **Select atom**
+menu also works for atoms that overlap in the current projection.
+
+| Selection | Measurement |
+| --- | --- |
+| A and B | Bond length or through-space distance in Å and pm |
+| A, B and C | Angle at B in degrees, and distance from A to C |
+| A, B, C and D | Signed dihedral about B–C, and distance of D from the ABC plane |
+
+Values use 3D coordinates. A projected arc can look different from the
+actual angle. A collinear triple cannot define a dihedral. Use **Pin
+measurement** for up to eight tracked values. Each updates as the atoms
+move. Changing the topology can remove pins. In a fragment substitution,
+pins on retained atoms follow the renumbering. Undo restores the previous
+structure and its pins.
+
+**XY**, **XZ** and **YZ** align the view to the coordinate axes.
+**Fit** restores the default orientation. Use **Focus view** for a larger
+canvas, then **Exit focus** or Escape to return. The viewer uses depth-tested
+spheres and cylinders with WebGL 2 and a shaded canvas fallback.
+
+## Save an annotated view
+
+Open **Image and measurements**. Choose a transparent or white background,
+an existing local folder, and a 2,048 or 4,096 pixel long edge. The default
+destination is your home folder. **4K PNG** on the canvas uses these same
+settings. A new private folder contains three files.
+
+- `scene.png` shows the current camera view at 600 dpi, including measurement labels.
+- `scene.csv` lists measurements, units and atom labels. Undefined values stay blank.
+- `scene.json` contains the geometry, render options and zero-based atom indices.
+  A preview is marked as such. Use **Export structure** to save the edited molecule.
+
 ## From a structure to a first geometry
 
 Try the SMILES `NC(=O)c1cccnc1` for nicotinamide. Check that the formula is

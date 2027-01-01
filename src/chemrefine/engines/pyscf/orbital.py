@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 Row = dict[str, Any]
-_GRID = 44
+_GRID = 80
 CORES = 2
 TIMEOUT_S = 90
 
@@ -85,14 +85,11 @@ def _frontiers(mf: Any, version: str, ev: float) -> Row:
     return {"table": "\n".join(lines) + "\n", "channels": channels}
 
 
-def calculate(spec: Row, version: str | None, ev: float) -> Row:
-    """Review the basis, or solve the reviewed isolated geometry in the same environment."""
-    backend = importlib.import_module("pyscf")
-    backend.lib.num_threads(CORES)
-    if version is not None and version != backend.__version__:
-        raise Refusal("The local engine changed. Review the calculation again.")
+def _frame(backend: Any, spec: Row, coords: list[Any], run: bool, ev: float) -> Row:
+    """Start a fresh calculation for each geometry without transferring electronic states."""
+    scan = "frames" in spec
     mol = backend.gto.M(
-        atom=list(zip(spec["symbols"], spec["positions"], strict=True)),
+        atom=list(zip(spec["symbols"], coords, strict=True)),
         unit="Angstrom",
         basis=spec["basis"],
         charge=spec["charge"],
@@ -101,11 +98,13 @@ def calculate(spec: Row, version: str | None, ev: float) -> Row:
         max_memory=1024,
     )
     n = mol.nao_nr()
+    if scan and n > 120:
+        raise Refusal("Use a smaller molecule or basis. A scan supports up to 120 basis functions.")
     if n > 240:
         raise Refusal(
             "Use a smaller basis or molecule. This preview supports up to 240 basis functions."
         )
-    if max(mol.nelec) > n or not any(0 < count < n for count in mol.nelec):
+    if max(mol.nelec) > n or (not scan and not any(0 < count < n for count in mol.nelec)):
         raise Refusal(
             "Choose a larger basis to get occupied and vacant orbitals in one spin channel."
         )
@@ -117,13 +116,14 @@ def calculate(spec: Row, version: str | None, ev: float) -> Row:
         "ao_count": n,
         "cores": CORES,
         "timeout_s": TIMEOUT_S,
-        "grid": _GRID,
         "charge": mol.charge,
         "multiplicity": mol.spin + 1,
         "basis": spec["basis"],
         "method": spec["method"],
     }
-    if version is None:
+    if not scan:
+        meta["grid"] = _GRID
+    if not run:
         return meta
     if spec["method"] == "PBE":
         dft = importlib.import_module("pyscf.dft")
@@ -139,7 +139,35 @@ def calculate(spec: Row, version: str | None, ev: float) -> Row:
         raise Refusal(
             "The calculation did not converge. Check the geometry, charge and multiplicity."
         )
-    return {**meta, "converged": True, "energy_hartree": energy, **_frontiers(mf, version, ev)}
+    result = {**meta, "converged": True, "energy_hartree": energy}
+    if not scan:
+        result.update(_frontiers(mf, backend.__version__, ev))
+    return result
+
+
+def calculate(spec: Row, version: str | None, ev: float) -> Row:
+    """Review the basis or solve all reviewed geometries within one worker time limit."""
+    backend = importlib.import_module("pyscf")
+    backend.lib.num_threads(CORES)
+    if version is not None and version != backend.__version__:
+        raise Refusal("The local engine changed. Review the calculation again.")
+    if "frames" not in spec:
+        return _frame(backend, spec, spec["positions"], version is not None, ev)
+    frames = spec["frames"]
+    if not 1 <= len(frames) <= 12:
+        raise Refusal("A local scan supports up to 12 geometries.")
+    # Atom order, elements and basis are fixed throughout the scan. Review only
+    # the first basis, then solve all frames without computing any orbital grids.
+    if version is None:
+        return {**_frame(backend, spec, frames[0], False, ev), "frames": len(frames)}
+    energies = []
+    for i, coords in enumerate(frames, 1):
+        try:
+            info = _frame(backend, spec, coords, True, ev)
+        except Refusal as exc:
+            raise Refusal(f"Geometry {i} of {len(frames)}. {exc}") from None
+        energies.append(info["energy_hartree"])
+    return {"energy_hartree": energies, "converged": True}
 
 
 def main() -> None:

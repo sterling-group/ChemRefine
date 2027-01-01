@@ -19,6 +19,7 @@
 <link rel="stylesheet" href="static/studies.css">
 <link rel="stylesheet" href="static/visuals.css">
 <link rel="stylesheet" href="static/workbench.css">
+<link rel="stylesheet" href="static/design.css">
 <script src="static/forms.js"></script>
 <script src="static/figures.js"></script>
 <script src="static/monitor.js"></script>
@@ -26,6 +27,8 @@
 <script src="static/studies.js"></script>
 <script src="static/visuals.js"></script>
 <script src="static/molecular_scene.js"></script>
+<script src="static/molecular_depth.js"></script>
+<script src="static/design.js"></script>
 <script src="static/workbench.js"></script>
 <script src="static/app.js"></script>
 <script src="static/vendor/js-yaml.min.js"></script>
@@ -141,12 +144,12 @@
           <button type="button" title="Show hydrogen atoms" :aria-pressed="ms.hydrogens" @click="ms.hydrogens=!ms.hydrogens;studioPaint()">H</button>
           <button type="button" title="Show atom numbers" :aria-pressed="ms.labels" @click="ms.labels=!ms.labels;studioPaint()">Labels</button></div>
         <span class="ms-empty" x-show="!ms.g.symbols.length" x-text="ms.loading?'Loading example…':ms.tool==='draw'?'Click to place the first atom':'Select Draw or import a structure'"></span>
-        <div class="ms-viewtools"><button type="button" aria-label="Zoom out" @click="studioZoom(.83)">−</button><button type="button" aria-label="Zoom in" @click="studioZoom(1.2)">+</button>
+        <div class="ms-viewtools"><button type="button" class="de-shot" @click="studioCapture()" title="Save the view and measurements to the builder destination" :disabled="ds.printing||!ms.g.symbols.length" x-text="ds.printing?'Saving…':(ds.edge===4096?'4K':'2K')+' PNG'"></button><button type="button" aria-label="Zoom out" @click="studioZoom(.83)">−</button><button type="button" aria-label="Zoom in" @click="studioZoom(1.2)">+</button>
           <button type="button" title="Reset orientation and zoom" @click="studioFit()"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"></path></svg>Fit</button></div>
         <span class="ms-hover" x-show="ms.hover!==null" x-text="ms.hover!==null?studioLabel(ms.hover):''"></span>
       </div>
         <div class="ms-row ms-pad"><div><strong x-text="ms.g.symbols.length+' atoms · '+ms.g.bonds.length+' bonds'"></strong><small x-text="ms.g.connectivity==='explicit'?'Drag to rotate · Scroll to zoom':'Review connectivity in the builder'"></small></div><button type="button" @click="showPage('sketch')">Edit in 3D →</button></div>
-        <p x-show="ms.error" class="ms-warning" role="alert" x-text="ms.error"></p>
+        <p x-show="ms.error||ds.output" class="ms-warning" role="status" x-text="ms.error||ds.output"></p>
       </article>
       <article class="ms-card ms-gap">
         <div class="ms-row"><div class="ms-overline">Frontier orbitals</div><button type="button" class="ms-link" @click="showPage('orbitals')">Orbitals →</button></div>
@@ -182,6 +185,21 @@
         <small x-show="fo.result" x-text="fo.source==='import'?'Imported levels are independent of the structure.':'Orbital energy difference at this geometry.'"></small>
         <p x-show="fo.error" x-text="fo.error" role="status" class="ms-warning"></p>
       </article>
+    </div>
+    <div class="ms de-dash">
+      <button type="button" @click="designOpen('fragment')" :disabled="ms.loading||ms.busy">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 7v10l8 5 8-5V7ZM12 7v10M7 12h10"></path></svg>
+        <span><b>Place fragments</b><small x-text="ds.placement?fragmentName()+' preview in builder':'29 groups and custom SMILES'"></small></span>
+      </button>
+      <button type="button" @click="designOpen('torsion')" :disabled="ms.loading||ms.busy">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 4v16h20M5 8q4 16 9 3t8-5"></path></svg>
+        <span><b>Torsion scan</b><small x-text="ds.scan?ds.scan.method+' · Minimum at '+ds.scan.points[scanMinimum()].angle+'°':'Rotate a bond and map energy'"></small></span>
+        <svg class="de-mini" aria-hidden="true" x-show="ds.scan" viewBox="0 0 1000 220" preserveAspectRatio="none"><path :d="scanCurve()" vector-effect="non-scaling-stroke"></path></svg>
+      </button>
+      <button type="button" @click="designOpen('measure')" :disabled="ms.loading||ms.busy">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 15 15 3l6 6L9 21ZM7 11l2 2M10 8l3 3M13 5l2 2"></path></svg>
+        <span><b>Measure geometry</b><small x-text="ds.pins.length?ds.pins.length+' pinned · '+probeRead(ds.pins[0],ms.g)?.text:'Distances, angles and dihedrals'"></small></span>
+      </button>
     </div>
     <div class="cr-head ms-study"><h3>Start a study</h3>
       <button type="button" class="text-action" @click="openRolesFromLibrary()" x-text="'Explore '+(schema.roles?.roles?.length||'')+' roles →'"></button>
@@ -238,20 +256,20 @@
       </section>
     </div>
   </section>
-  <section class="ms" x-show="desktopMode && page==='sketch'" aria-label="3D builder">
+  <section class="ms de-builder" :class="{'de-wide':ds.wide}" x-show="desktopMode && page==='sketch'" aria-label="3D builder">
     <div class="workspace-title cr-head">
       <h2>3D builder</h2>
       <div class="ms-actions">
         <button type="button" @click="studioNew()" :disabled="ms.loading||ms.busy||ms.saving">＋ New</button>
         <button type="button" @click="studioUndo()" :disabled="!ms.canUndo||ms.loading||ms.busy||ms.saving" title="Undo (Ctrl or ⌘ Z)">↶ Undo</button>
         <button type="button" @click="studioUndo(true)" :disabled="!ms.canRedo||ms.loading||ms.busy||ms.saving">↷ Redo</button>
-        <button type="button" @click="studioSend()" title="Copy coordinates and charge to Molecules" :disabled="!ms.report?.approval||!!ms.report?.implicit_h||ms.busy||molecule.busy">Use in Molecules</button>
-        <button type="button" class="ms-primary" @click="fo.mode='calculate';showPage('orbitals')">Orbitals →</button>
+        <button type="button" @click="studioSend()" title="Copy coordinates and charge to Molecules" :disabled="designPreview()||!ms.report?.approval||!!ms.report?.implicit_h||ms.busy||molecule.busy">Use in Molecules</button>
+        <button type="button" class="ms-primary" :disabled="designPreview()" @click="fo.mode='calculate';showPage('orbitals')">Orbitals →</button>
       </div>
     </div>
     <div class="ms-grid">
       <div class="ms-stack">
-        <article class="ms-card">
+        <article class="ms-card de-stage" :class="{'de-profile':ms.tool==='torsion'&&ds.scan}">
           <fieldset class="ms-actions ms-toolbar" aria-label="Editing mode">
             <template x-for="toolId in Object.keys(ms.tools)" :key="toolId">
               <button type="button" :aria-pressed="ms.tool===toolId" @click="studioTool(toolId)" :title="ms.tools[toolId][1]">
@@ -274,17 +292,90 @@
           <button type="button" title="Show hydrogen atoms" :aria-pressed="ms.hydrogens" @click="ms.hydrogens=!ms.hydrogens;studioPaint()">H</button>
           <button type="button" title="Show atom numbers" :aria-pressed="ms.labels" @click="ms.labels=!ms.labels;studioPaint()">Labels</button></div>
         <span class="ms-empty" x-show="!ms.g.symbols.length" x-text="ms.loading?'Loading example…':ms.tool==='draw'?'Click to place the first atom':'Select Draw or import a structure'"></span>
+        <div x-show="designPreview()" class="de-preview" x-text="ms.tool==='fragment'?(ds.waiting?'Updating…':'Fragment preview'):ds.angle+'° preview'"></div>
         <div class="ms-viewtools"><button type="button" aria-label="Zoom out" @click="studioZoom(.83)">−</button><button type="button" aria-label="Zoom in" @click="studioZoom(1.2)">+</button>
           <button type="button" title="Reset orientation and zoom" @click="studioFit()"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"></path></svg>Fit</button></div>
-        <span class="ms-hover" x-show="ms.hover!==null" x-text="ms.hover!==null?studioLabel(ms.hover):''"></span>
+        <span class="ms-hover" x-show="ms.hover!==null" x-text="ms.hover!==null?(designView().symbols[ms.hover]||'')+(ms.hover+1):''"></span>
       </div>
           </div>
+          <div class="de-focus-tools ms-row" x-show="ds.wide&&ms.tool==='torsion'&&ds.ids.length===4">
+            <button type="button" x-show="ds.scan" @click="scanPlay()" x-text="ds.playing?'Pause tour':'Play scan'"></button>
+            <input class="ms-flex" type="range" aria-label="Focus torsion" min="0" :max="ds.scan?ds.scan.points.length-1:360" :value="ds.scan?(ds.point??0):ds.angle" :disabled="!!ds.busy" @input="stopTour();ds.scan?chooseAngle(Number($event.target.value)):torsionAngle($event.target.value)">
+            <strong x-text="ds.angle+'°'+(ds.energy?' · '+ds.energy.relative.toFixed(3)+' kcal/mol':'')"></strong>
+          </div>
+          <div class="de-camera ms-row">
+            <div class="ms-actions">
+              <button type="button" @click="studioAlign('xy')">XY</button>
+              <button type="button" @click="studioAlign('xz')">XZ</button>
+              <button type="button" @click="studioAlign('yz')">YZ</button>
+              <button type="button" @click="ds.axes=!ds.axes;studioPaint()" :aria-pressed="ds.axes">Axes</button>
+            </div>
+            <div class="ms-actions">
+              <button type="button" @click="studioWide()" :aria-pressed="ds.wide" x-text="ds.wide?'Exit focus':'Focus view'"></button>
+              <button type="button" @click="studioCapture()" :disabled="ds.printing||!ms.g.symbols.length||ds.waiting||ds.pointBusy" x-text="ds.printing?'Saving…':(ds.edge===4096?'4K':'2K')+' PNG'"></button>
+            </div>
+          </div>
+          <p role="status" class="ms-note" x-text="ds.output" x-show="ds.output"></p>
           <div class="ms-pad ms-instructions" role="status">
             <b x-text="ms.tools[ms.tool][1]"></b>
             <small x-text="ms.tool==='measure' && ms.selection.length ? ms.selection.map(i=>studioLabel(i)).join(' → ')+'   '+studioMeasure():'Alt-drag to pan · Scroll to zoom · Drop an XYZ, MOL or SDF file to import'"></small>
           </div>
         </article>
-        <article class="ms-card ms-pad">
+        <template x-if="ds.scan && ms.tool==='torsion'">
+          <article class="ms-card ms-pad de-results">
+            <div class="ms-row">
+              <div><div class="ms-overline" x-text="ds.scan.method+' · '+ds.scan.mode+' · '+ds.scan.step+'° step'"></div>
+              <h3>Relative energy <span>(kcal/mol)</span></h3></div>
+              <div class="ms-actions">
+                <button type="button" aria-label="Previous frame" @click="stopTour();scanStep(-1)">‹</button>
+                <button type="button" class="de-play" @click="scanPlay()" x-text="ds.playing?'Pause':'Play'" :aria-pressed="ds.playing"></button>
+                <button type="button" aria-label="Next frame" @click="stopTour();scanStep(1)">›</button>
+              </div>
+            </div>
+            <div class="de-plot">
+              <span class="de-y-top" x-text="scanMax().toFixed(2)"></span><span class="de-y-bottom">0</span>
+              <div class="de-chart" @pointerdown="curvePick($event)" @pointermove="curvePick($event)">
+                <svg aria-hidden="true" viewBox="0 0 1000 200" preserveAspectRatio="none">
+                  <defs><linearGradient id="scanFade" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#139589" stop-opacity=".23"></stop><stop offset="1" stop-color="#139589" stop-opacity=".02"></stop></linearGradient></defs>
+                  <path :d="ds.scan?scanCurve()+' L1000 200 H0 Z':''" fill="url(#scanFade)"></path>
+                  <path x-show="comparison()" :d="scanCurve(comparison())" stroke="#9a58ac" stroke-width="2" stroke-dasharray="6 4" fill="none" vector-effect="non-scaling-stroke"></path>
+                  <path :d="scanCurve()" stroke="#097b75" stroke-width="2" fill="none" vector-effect="non-scaling-stroke"></path>
+                </svg>
+                <div class="de-cursor" x-show="ds.point!==null" :style="{left:(100*ds.angle/360)+'%'}"></div>
+                <template x-for="(point,k) in ds.scan.points" :key="ds.scan.approval+'-'+point.angle">
+                  <button type="button" :aria-pressed="ds.point===k" :aria-label="'Inspect '+point.angle+' degrees'" :title="point.angle+'° · '+point.relative.toFixed(4)+' kcal/mol'" :style="{left:(100*point.angle/360)+'%',bottom:(96*point.relative/(scanMax()||1))+'%'}" @click="stopTour();chooseAngle(k)"></button>
+                </template>
+              </div>
+              <div class="de-scale"><span>0°</span><span>90°</span><span>180°</span><span>270°</span><span>360°</span></div>
+            </div>
+            <div class="ms-row">
+              <button type="button" class="ms-link" @click="stopTour();chooseAngle(scanMinimum())" x-text="'Minimum · '+ds.scan.points[scanMinimum()].angle+'°'"></button>
+              <strong x-text="ds.point!=null?ds.angle+'° · '+ds.scan.points[ds.point].relative.toFixed(3)+' kcal/mol':'Select a sample'"></strong>
+              <span x-text="'Range · '+scanRange().toFixed(3)+' kcal/mol'"></span>
+            </div>
+            <div class="ms-row de-compare" x-show="comparison()">
+              <strong x-text="comparison()?.method+(ds.point==null?'':' · '+comparison()?.points[ds.point]?.relative.toFixed(3)+' kcal/mol')"></strong>
+              <button type="button" :disabled="!!ds.busy" @click="compareScan()">Swap profiles</button>
+            </div>
+            <small x-show="comparison()">Both curves use the same geometries, each relative to its own minimum. Export saves the solid curve.</small>
+            <small>Drag across the curve to inspect sampled geometries. The line joins samples and repeats 0° at 360°.</small>
+            <template x-for="note in ds.scan.warnings"><small x-text="note"></small></template>
+            <details class="ms-block"><summary x-text="'Samples · '+ds.scan.points.length"></summary>
+              <table><thead><tr><th>Target</th><th>Actual</th><th>ΔE (kcal/mol)</th><th x-text="ds.scan.quantum?'E (Ha)':'E (kcal/mol)'"></th></tr></thead>
+                <tbody><template x-for="(p,idx) in ds.scan.points" :key="ds.scan.approval+'-'+p.angle">
+                  <tr :class="{'ms-selected':ds.point===idx}"><td><button class="ms-link" type="button" @click="stopTour();chooseAngle(idx)" x-text="p.angle+'°'"></button></td><td x-text="p.actual.toFixed(2)+'°'"></td><td x-text="p.relative.toFixed(4)"></td><td x-text="ds.scan.quantum?ds.scan.quantum.energy_hartree[idx].toFixed(7):p.energy.toFixed(5)"></td></tr>
+                </template></tbody>
+              </table>
+            </details>
+            <div class="ms-row ms-block">
+              <label class="ms-flex">Destination folder<input x-model="ms.folder"></label>
+              <button type="button" :disabled="!!ds.busy" @click="saveScan()">Export profile</button>
+            </div>
+            <small>PDF, SVG, 600 dpi PNG, CSV, XYZ trajectory and calculation record.</small>
+            <p x-text="ds.note" x-show="ds.note" role="status" class="ms-note"></p>
+          </article>
+        </template>
+        <article class="ms-card ms-pad" x-show="!designPreview()">
           <div class="ms-row"><h3>Geometry</h3><span class="ms-sub" x-text="ms.busy?'Preparing geometry…':ms.report?.force_field"></span></div>
           <div class="ms-actions ms-block">
             <button type="button" @click="studioTransform('add-h')" :disabled="ms.busy||!ms.report?.valid||ms.g.connectivity!=='explicit'">Add H</button>
@@ -296,7 +387,157 @@
         </article>
       </div>
       <div class="ms-stack">
-        <article class="ms-card ms-pad">
+        <p class="ms-warning" x-show="ds.error" role="alert" x-text="ds.error"></p>
+        <article class="ms-card ms-pad de-frags" x-show="ms.tool==='fragment'">
+          <div class="ms-row"><h3>Place a fragment</h3><button type="button" class="ms-link" @click="studioTool('orbit')">Done</button></div>
+          <small>Select a hydrogen to replace it, or a parent atom to choose the least crowded site.</small>
+          <div class="de-library">
+            <input type="search" placeholder="Find a group" aria-label="Search fragments" x-model="ds.filter">
+            <select x-model="ds.category" aria-label="Fragment family"><option>All</option><template x-for="family in fragmentCategories()" :key="family"><option :value="family" :selected="family===ds.category" x-text="family"></option></template></select>
+          </div>
+          <div class="de-groups">
+            <template x-for="group in fragmentList()" :key="group.id">
+              <button type="button" :aria-pressed="ds.fragment===group.id" @click="fragmentSelect(group.id)" :title="group.smiles">
+                <strong x-text="'–'+group.formula"></strong><span x-text="group.name"></span>
+              </button>
+            </template>
+            <button type="button" :aria-pressed="ds.fragment==='custom'" @click="fragmentSelect('custom')"><strong>–R</strong><span>Custom SMILES</span></button>
+          </div>
+          <small x-show="ds.fetching">Loading library…</small>
+          <small x-show="!ds.fetching&&!fragmentList().length">No matching groups. Try a different family or a custom group.</small>
+          <div class="ms-block" x-show="ds.fragment==='custom'">
+            <label>Single attachment SMILES<input type="text" maxlength="160" x-model="ds.custom" @input="cancelPlacement()" spellcheck="false" placeholder="*OC"></label>
+            <small>Use one terminal * as the attachment point.</small>
+          </div>
+          <div class="de-attach ms-block">
+            <label>Replace H on<select :value="ds.site??''" @change="fragmentSite($event.target.value===''?null:Number($event.target.value))">
+              <option value="">Pick an atom</option>
+              <template x-for="(sym,i) in ms.g.symbols" :key="i"><option :selected="ds.site===i" :value="i" x-text="studioLabel(i)"></option></template>
+            </select></label>
+            <button type="button" @click="fragmentPose()" :disabled="ds.waiting||ds.site==null||ms.busy" x-text="ds.waiting?'Searching…':'Preview'"></button>
+          </div>
+          <template x-if="ds.placement">
+            <div class="de-pose">
+              <div class="ms-row"><strong x-text="fragmentName()+' · '+ds.placement.formula"></strong>
+                <span class="de-status" :class="{'de-red':ds.placement.placement.clashes}" x-text="ds.placement.placement.clashes?ds.placement.placement.clashes+' close contacts':'No close contacts'"></span>
+              </div>
+              <small x-text="ds.placement.placement.length.toFixed(3)+' Å bond · '+ds.placement.placement.alternatives+' orientations checked'"></small>
+              <template x-for="notice in ds.placement.warnings"><p class="ms-warning" x-text="notice"></p></template>
+            </div>
+          </template>
+          <div x-show="ds.placement||ds.turn!==0">
+            <div class="ms-row ms-block"><strong>Rotation from best fit</strong><span x-text="ds.turn+'°'"></span></div>
+            <input type="range" min="-180" max="180" step="5" aria-label="Rotate fragment" x-model.number="ds.turn" @input="ds.turn=Number($event.target.value);fragmentPose(true)">
+            <div class="ms-row">
+              <button type="button" class="ms-link" @click="ds.turn=0;fragmentPose()">Best fit</button>
+              <button type="button" @click="cancelPlacement();studioFit()">Discard</button>
+              <button type="button" class="ms-primary" @click="fragmentCommit()" :disabled="!ds.placement?.approval||ds.waiting||ms.busy">Attach group</button>
+            </div>
+          </div>
+          <small>Amber outlines mark new atoms. The original scaffold stays fixed. Relax the result after attaching.</small>
+        </article>
+        <article class="ms-card ms-pad de-torsion" x-show="ms.tool==='torsion'">
+          <div class="ms-row"><h3>Torsion scan</h3><button type="button" class="ms-link" @click="studioTool('orbit')">Done</button></div>
+          <small>Choose a bond, or pick A → B → C → D on the model. The C side rotates around B–C.</small>
+          <label class="ms-block">Rotation axis
+            <select @change="torsionSelect($event.target.value===''?[]:ds.axesList[Number($event.target.value)])" :disabled="!!ds.busy">
+              <option value="" :selected="!hasRotation()">Pick four atoms…</option>
+              <template x-for="(axis,i) in ds.axesList" :key="axis.join('-')">
+                <option :value="i" :selected="axis.join()===ds.ids.join()" x-text="probeTitle(axis)"></option>
+              </template>
+            </select>
+          </label>
+          <div class="de-quartet">
+            <template x-for="(letter,k) in ['A','B','C','D']" :key="letter">
+              <select :aria-label="'Torsion atom '+letter" :disabled="!!ds.busy||k>ds.ids.length" @change="torsionSet(k,$event.target.value)">
+                <option value="" :selected="ds.ids[k]==null" x-text="letter"></option>
+                <template x-for="(symbol,i) in ms.g.symbols" :key="i"><option :disabled="ds.ids.includes(i)&&ds.ids[k]!==i" :value="i" :selected="ds.ids[k]===i" x-text="studioLabel(i)"></option></template>
+              </select>
+            </template>
+          </div>
+          <div class="ms-row"><button type="button" class="ms-link" :disabled="!!ds.busy" @click="torsionSelect([])">Clear selection</button>
+            <button type="button" class="ms-link" @click="butaneExample()" :disabled="ms.busy||!!ds.busy">Try butane</button></div>
+          <small x-show="!ds.axesList.length">No eligible central bond found. Use a single bond outside a ring with neighbors on both ends.</small>
+          <div class="de-reading">
+            <div class="ms-row">
+              <span class="ms-overline" x-text="ds.point==null?'Rigid rotation':'Sampled geometry'"></span>
+              <label class="ms-actions"><input type="number" aria-label="Target dihedral" min="0" max="360" step="any" :value="ds.angle" :disabled="ds.ids.length!==4||!!ds.busy" @change="torsionAngle($event.target.value)">°</label>
+            </div>
+            <input type="range" min="0" max="360" step="1" aria-label="Rotate torsion" :value="ds.angle" :disabled="ds.ids.length!==4||!!ds.busy" @input="torsionAngle($event.target.value)">
+            <div class="de-scale"><span>0°</span><span>90°</span><span>180°</span><span>270°</span><span>360°</span></div>
+            <div x-show="ds.energy">
+              <strong x-text="(ds.energy?.relative??0).toFixed(3)+' kcal/mol'"></strong>
+              <small x-text="ds.point==null?(ds.energy?.method||'')+' · Relative to input':(ds.scan?.method||'')+' · Relative to sampled minimum'"></small>
+            </div>
+            <small x-show="!ds.energy" x-text="ds.pointBusy?'Evaluating this rotation…':'Drag for a rigid force-field preview.'"></small>
+            <div class="ms-actions ms-block" x-show="ds.points">
+              <button type="button" @click="torsionReset()" :disabled="!!ds.busy">Original</button>
+              <button type="button" @click="torsionApply()" :disabled="!ds.energy||!!ds.busy||ds.pointBusy" title="Make this frame the editable structure and close the scan">Use conformer</button>
+            </div>
+          </div>
+          <div class="ms-two ms-block">
+            <label>Scan mode<select x-model="ds.mode" :disabled="!!ds.busy"><option value="rigid">Rigid</option><option value="relaxed">Relaxed</option></select></label>
+            <label>Step size<select x-model.number="ds.step" :disabled="!!ds.busy"><template x-for="deg in [5,10,15,30,45,60]"><option :value="deg" :selected="ds.step===deg" x-text="deg+'° · '+360/deg+' points'"></option></template></select></label>
+          </div>
+          <small x-text="ds.mode==='rigid'?'Only the torsion changes. All other internal coordinates stay fixed.':'Relax the remaining coordinates with a force field at each angle.'"></small>
+          <p x-show="ms.report?.implicit_h" class="ms-warning">Add hydrogens before scanning.</p>
+          <button type="button" class="ms-primary ms-block" :disabled="!!ds.busy||ds.ids.length!==4||!ms.report?.approval||!!ms.report?.implicit_h" @click="torsionScan()" x-text="'Run '+(360/ds.step)+'-point scan'"></button>
+          <p role="status" class="ms-note" x-show="ds.busy" x-text="ds.busy"></p>
+          <template x-if="ds.baseScan">
+            <details class="de-quantum ms-block">
+              <summary>Quantum single points</summary>
+              <small>Use the exact sampled geometries for a local electronic energy profile. Select a 30°, 45° or 60° scan for up to 12 points.</small>
+              <div class="ms-two ms-block">
+                <label>Method<select x-model="ds.method" :disabled="!!ds.busy" @change="ds.review=null"><option>HF</option><option>PBE</option></select></label>
+                <label>Basis<select x-model="ds.basis" :disabled="!!ds.busy" @change="ds.review=null"><option>STO-3G</option><option>def2-SVP</option></select></label>
+              </div>
+              <label class="ms-block">Multiplicity<input type="number" min="1" max="7" :disabled="!!ds.busy" x-model.number="ds.spin" @input="ds.review=null"></label>
+              <button type="button" class="ms-block" @click="refineScan(false)" x-show="!ds.review" :disabled="!!ds.busy||ds.baseScan.points.length>12">Review quantum scan</button>
+              <template x-if="ds.review">
+                <div class="ms-note">
+                  <strong x-text="ds.review.engine+' '+ds.review.engine_version+' · '+ds.method+' / '+ds.basis"></strong>
+                  <p x-text="ds.review.electrons+' electrons · '+ds.review.ao_count+' basis functions'"></p>
+                  <p x-text="ds.review.frames+' frames · '+ds.review.atoms+' atoms · Charge '+ds.review.charge+' · Multiplicity '+ds.spin"></p>
+                  <p x-text="ds.review.cores+' CPU threads · '+ds.review.timeout_s+' s limit'"></p>
+                  <button type="button" class="ms-primary" @click="refineScan(true)">Run quantum scan locally</button>
+                </div>
+              </template>
+            </details>
+          </template>
+        </article>
+        <article class="ms-card ms-pad de-ruler" x-show="ms.tool==='measure'||(ds.pins.length&&ms.tool!=='fragment'&&ms.tool!=='torsion')">
+          <div class="ms-row"><h3>Measurements</h3><button type="button" class="ms-link" @click="studioTool('orbit')" x-show="ms.tool==='measure'">Done</button></div>
+          <div x-show="ms.tool==='measure'">
+            <small>Pick any two atoms for a distance. Add a third for an angle and a fourth for a signed dihedral.</small>
+            <div class="de-quartet">
+              <template x-for="(slot,k) in ['A','B','C','D']" :key="slot">
+                <button type="button" :disabled="ms.selection[k]==null" @click="studioPick(ms.selection[k])" :title="'Remove '+slot" x-text="ms.selection[k]!=null?studioLabel(ms.selection[k]):slot"></button>
+              </template>
+            </div>
+            <div x-show="ms.selection.length>=2" class="de-reading">
+              <span class="ms-overline" x-text="probeRead()?.kind"></span><strong x-text="probeRead()?.text"></strong>
+              <small x-text="probeRead()?.other"></small>
+              <template x-for="(_,idx) in ms.selection.slice(1)" :key="idx">
+                <div class="ms-row" x-show="ms.selection.length>2"><span x-text="probeTitle(ms.selection.slice(idx,idx+2))"></span><b x-text="probeRead(ms.selection.slice(idx,idx+2))?.text"></b></div>
+              </template>
+              <div class="ms-actions ms-block">
+                <button type="button" class="ms-primary" :disabled="ds.pins.length>=8||ds.pins.some(ids=>ids.join()===ms.selection.join())" @click="probePin()">Pin measurement</button>
+                <button type="button" x-show="ms.selection.length===4" @click="studioTool('torsion')">Scan torsion</button>
+                <button type="button" @click="studioPick(null)">Clear</button>
+              </div>
+            </div>
+          </div>
+          <div class="ms-row ms-block" x-show="ds.pins.length"><strong x-text="'Pinned · '+ds.pins.length+' / 8'"></strong><button type="button" class="ms-link" @click="ds.pins=[];studioPaint()">Clear pins</button></div>
+          <template x-for="(pin,idx) in ds.pins" :key="pin.join('-')">
+            <div class="de-pin" :style="{borderLeft:'3px solid '+probeColor(idx),paddingLeft:'5px'}">
+              <button type="button" @click="probeSelect(pin)" class="ms-link" x-text="probeTitle(pin)"></button>
+              <b x-text="probeRead(pin)?.text"></b>
+              <button type="button" class="ms-link" :aria-label="'Unpin '+probeTitle(pin)" @click="probeDelete(idx)">×</button>
+            </div>
+          </template>
+          <small>Pinned values track coordinate changes. Export the view for a CSV of the measurements.</small>
+        </article>
+        <article class="ms-card ms-pad" x-show="!designPreview()">
           <div class="ms-overline" x-text="ms.example?'Computed example':'Structure'"></div>
           <div class="ms-row"><h3 x-text="ms.name"></h3><span class="ms-chemical" x-text="studioFormula()"></span></div>
           <div class="ms-sub" x-text="ms.g.symbols.length+' atoms · '+ms.g.bonds.length+' bonds · Charge '+(ms.report?.charge??'—')"></div>
@@ -308,11 +549,11 @@
             <button type="button" x-show="ms.g.connectivity==='none'" @click="studioTransform('infer')" :disabled="ms.busy">Suggest bonds</button>
             <button type="button" @click="studioVerify()" :disabled="ms.busy">Confirm bonds &amp; charges</button>
           </div>
-          <div class="ms-row ms-block">
+          <div class="ms-row ms-block" x-show="!['torsion','fragment'].includes(ms.tool)">
             <select class="ms-flex" aria-label="Inspect atom" :value="studioSelected()??''" @change="studioPick($event.target.value===''?null:Number($event.target.value))">
               <option value="">Select atom</option><template x-for="(sym,i) in ms.g.symbols" :key="i"><option :selected="studioSelected()===i" :value="i" x-text="sym+(i+1)"></option></template>
             </select>
-            <select class="ms-flex" aria-label="Inspect bond" :value="ms.bond??''" @change="ms.bond=$event.target.value===''?null:Number($event.target.value);ms.selection=[];studioPaint()">
+            <select class="ms-flex" aria-label="Inspect bond" :value="ms.bond??''" @change="studioBondPick($event.target.value)">
               <option value="">Select bond</option><template x-for="(pair,j) in ms.g.bonds" :key="j"><option :value="j" :selected="ms.bond===j" x-text="studioLabel(pair[0])+' – '+studioLabel(pair[1])"></option></template>
             </select>
           </div>
@@ -351,13 +592,23 @@
             <button type="submit" :disabled="!ms.smiles.trim()||ms.busy">Build</button>
           </form>
           <div class="ms-actions ms-block">
-            <template x-for="preset in [['Ethanol','CCO'],['Benzene','c1ccccc1'],['Caffeine','Cn1c(=O)c2c(ncn2C)n(C)c1=O']]">
+            <template x-for="preset in [['Butane','CCCC'],['Ethanol','CCO'],['Benzene','c1ccccc1'],['Caffeine','Cn1c(=O)c2c(ncn2C)n(C)c1=O']]">
               <button type="button" class="ms-link" :disabled="ms.busy" x-text="preset[0]" @click="studioTransform('import','smiles',preset[1],preset[0])"></button>
             </template>
             <button type="button" class="ms-link" @click="studioExample()" :disabled="ms.busy||ms.loading">Nicotinamide</button>
           </div>
         </article>
-        <article class="ms-card ms-pad">
+        <details class="ms-card ms-pad de-capture">
+          <summary>Image and measurements</summary>
+          <small>Save the displayed pose, pinned values and current measurements. The figure follows your zoom and orientation.</small>
+          <div class="ms-two ms-block">
+            <label>Long edge<select x-model.number="ds.edge"><option value="4096">4,096 px</option><option value="2048">2,048 px</option></select></label>
+            <label>Background<select :value="ds.paper?'white':'clear'" @change="ds.paper=$event.target.value==='white'"><option value="clear">Transparent</option><option value="white">White</option></select></label>
+          </div>
+          <label class="ms-block">Destination folder<input x-model="ms.folder"></label>
+          <button type="button" class="ms-block" @click="studioCapture()" :disabled="ds.printing||!ms.g.symbols.length||ds.waiting||ds.pointBusy">Save PNG, CSV and JSON</button>
+        </details>
+        <article class="ms-card ms-pad" x-show="!designPreview()">
           <h3>Export structure</h3>
           <label class="ms-block">Destination folder<input x-model="ms.folder" placeholder="Absolute path or ~"></label>
           <button type="button" class="ms-block" :disabled="!ms.report?.approval||ms.busy||ms.saving" @click="studioSave()">Save MOL, SDF and XYZ</button>
@@ -2755,7 +3006,7 @@
             <label>Save in <input type="text" x-model="visuals.folder" maxlength="4096" placeholder="Existing folder"></label>
             <button type="button" @click="visualSave()" :disabled="visuals.busy || visuals.saving" x-text="visuals.saving?'Saving…':'Export figure'"></button>
           </div>
-          <p class="vs-note" x-text="visuals.tab==='field'?'PNG view up to 2,400 px plus a JSON record of source hashes and display settings.':'Editable SVG, vector PDF, 600 dpi PNG, CSV data and JSON settings.'"></p>
+          <p class="vs-note" x-text="visuals.tab==='field'?'PNG view up to 4,096 px plus a JSON record of source hashes and display settings.':'Editable SVG, vector PDF, 600 dpi PNG, CSV data and JSON settings.'"></p>
         </div>
       </div>
     </div>

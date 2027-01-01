@@ -28,7 +28,8 @@ from chemrefine.quantities import HARTREE_TO_EV
 
 routes = Blueprint("orbital_run", __name__, url_prefix="/api/orbital-run")
 Row = dict[str, Any]
-_LOCK = threading.Lock()
+# scan_quantum shares this limit with orbital previews on the same desktop.
+WORKER_LOCK = threading.Lock()
 _PENDING = "orbital_review"
 _Coord = Annotated[float, Field(ge=-1e4, le=1e4, allow_inf_nan=False)]
 _Point = Annotated[list[_Coord], Field(min_length=3, max_length=3)]
@@ -45,8 +46,8 @@ class _Spec(wire.Record):
     basis: Literal["STO-3G", "def2-SVP"]
 
 
-def _spec(body: Row) -> Row:
-    """Apply the calculation API's isolated-molecule checks before importing an engine."""
+def checked_spec(body: Row) -> Row:
+    """Check one isolated molecule, reused by scan_quantum for every input geometry."""
     try:
         req = _Spec.model_validate(body)
     except ValidationError:
@@ -74,8 +75,8 @@ def _spec(body: Row) -> Row:
     return req.model_dump()
 
 
-def _worker(spec: Row, version: str | None) -> Row:
-    """Run the registered CPU worker in disposable storage, without inheriting user settings."""
+def run_worker(spec: Row, version: str | None) -> Row:
+    """Run validated orbital or scan_quantum inputs in the same isolated, bounded CPU worker."""
     runtime.require_execution()
     modules = [cls.orbital_module for cls in ENGINES.values() if hasattr(cls, "orbital_module")]
     if len(modules) != 1:
@@ -141,8 +142,8 @@ def orbitals(run: bool) -> Row:
     if run:
         approval = body.pop("approval", None)
         confirmed = body.pop("confirm", None)
-    spec = _spec(body)
-    if not _LOCK.acquire(blocking=False):
+    spec = checked_spec(body)
+    if not WORKER_LOCK.acquire(blocking=False):
         raise ConfigError("A local orbital calculation is in progress. Try again when it finishes.")
     try:
         if run:
@@ -158,9 +159,9 @@ def orbitals(run: bool) -> Row:
                     "Review this geometry and settings, then confirm within 5 minutes."
                 )
             del current_app.extensions[_PENDING]
-            return linked_result(_worker(spec, previous[3]), spec)
+            return linked_result(run_worker(spec, previous[3]), spec)
         current_app.extensions.pop(_PENDING, None)
-        info = _worker(spec, None)
+        info = run_worker(spec, None)
         token = secrets.token_hex(32)
         current_app.extensions[_PENDING] = (
             token,
@@ -170,4 +171,4 @@ def orbitals(run: bool) -> Row:
         )
         return {**info, "approval": token}
     finally:
-        _LOCK.release()
+        WORKER_LOCK.release()

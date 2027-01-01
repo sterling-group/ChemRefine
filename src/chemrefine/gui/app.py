@@ -56,16 +56,20 @@ from chemrefine.gui.catalog import routes as catalog_routes
 from chemrefine.gui.cluster import routes as cluster_routes
 from chemrefine.gui.compute import routes as compute_routes
 from chemrefine.gui.fleet import routes as fleet_routes
+from chemrefine.gui.fragments import routes as fragments_routes
 from chemrefine.gui.frontier import routes as frontier_routes
 from chemrefine.gui.geometry import routes as geometry_routes
 from chemrefine.gui.monitor import routes as monitor_routes
 from chemrefine.gui.orbital_run import routes as orbital_run_routes
 from chemrefine.gui.reference import routes as reference_routes
 from chemrefine.gui.roles import routes as role_routes
+from chemrefine.gui.scan_quantum import routes as scan_quantum_routes
+from chemrefine.gui.scene import routes as scene_routes
 from chemrefine.gui.sketch import routes as sketch_routes
 from chemrefine.gui.studies import routes as study_routes
 from chemrefine.gui.team import routes as team_routes
 from chemrefine.gui.telemetry import routes as telemetry_routes
+from chemrefine.gui.torsion import routes as torsion_routes
 from chemrefine.gui.visuals import routes as visual_routes
 from chemrefine.io import expand_user_path
 
@@ -453,9 +457,13 @@ def create_app(
     app.register_blueprint(compute_routes)
     app.register_blueprint(fleet_routes)
     app.register_blueprint(frontier_routes)
+    app.register_blueprint(fragments_routes)
     app.register_blueprint(geometry_routes)
     app.register_blueprint(orbital_run_routes)
     app.register_blueprint(reference_routes)
+    app.register_blueprint(scan_quantum_routes)
+    app.register_blueprint(scene_routes)
+    app.register_blueprint(torsion_routes)
     app.register_blueprint(sketch_routes)
     app.register_blueprint(monitor_routes)
     app.register_blueprint(study_routes)

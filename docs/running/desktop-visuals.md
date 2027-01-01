@@ -84,7 +84,7 @@ sample. Click to hold the reading or use the slider.
 
 Choose an existing folder, click **Export figure** and confirm. Every export
 creates a new private subfolder. Electronic fields save a PNG of the current
-view up to 2,400 pixels on its long side, plus a JSON record of the source
+view up to 4,096 pixels on its long side, plus a JSON record of the source
 hashes, coordinates, field assignment and rendering settings. Retain the
 original cubes and check the exported image before publication.
 

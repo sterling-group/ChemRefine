@@ -91,7 +91,7 @@ occupations and energies in Hartree. Multiplying energy differences by
 | HOMO–LUMO gap | 3.3220298481 eV |
 
 The displayed fields come from the same converged coefficient matrix.
-PySCF `cubegen.orbital` sampled each column on a 44 × 44 × 44 grid with a
+PySCF `cubegen.orbital` sampled each column on a 80 × 80 × 80 grid with a
 4 bohr margin on each side. The displayed digits document this calculation.
 Small numerical differences across systems, and changes of orbital phase,
 are expected.

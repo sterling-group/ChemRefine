@@ -197,6 +197,7 @@ def test_field_capture_names_units_and_explicit_confirmation(browser, tmp_path):
         {"confirm": 1},
         {"confirm": False},
         {"width": 3001},
+        {"width": 4097, "rgba": base64.b64encode(bytes(4097 * 3 * 4)).decode()},
         {"width": 1},
         {"rgba": "!" * 32},
         {"plane": 2},
@@ -215,19 +216,24 @@ def test_field_capture_names_units_and_explicit_confirmation(browser, tmp_path):
     assert record["info"] == json.loads(field["receipt"]) and record["view"] == "slice"
     assert "approval" not in record and "rgba" not in record and "folder" not in record
     assert portable_files.is_private(d, directory=True)
+    rgba = base64.b64encode(bytes(4096 * 3 * 4)).decode()
+    large = _post(browser, action, {**payload, "width": 4096, "rgba": rgba})
+    with Image.open(Path(large["path"]) / "field.png") as image:
+        assert image.size == (4096, 3) and image.mode == "RGBA"
 
 
 @pytest.mark.parametrize("which", ["field", "spectrum", "field/export", "spectrum/export"])
 def test_only_authenticated_local_desktop(browser, which):
     path = "/api/visuals/" + which
     assert browser.post(path, json={}, base_url=_SITE).status_code == 401
-    for kwargs in [
+    cases: list[dict[str, object]] = [
         {"query_string": {"foreign": "1"}},
         {"headers": {**_HEADERS, "Origin": "http://other"}},
         {"base_url": "http://evil.example:42731"},
         {"environ_base": {"REMOTE_ADDR": "192.0.2.9"}},
         {"data": "bad"},
-    ]:
+    ]
+    for kwargs in cases:
         opt = {"headers": _HEADERS, "base_url": _SITE}
         if "data" not in kwargs:
             opt["json"] = {}

@@ -146,7 +146,7 @@ def test_one_time_confirmation_and_private_worker(browser, monkeypatch):
 
 
 def test_single_worker_and_missing_engine(browser, monkeypatch):
-    with orbital_run._LOCK:
+    with orbital_run.WORKER_LOCK:
         _post(browser, _REVIEW, _H2, 400)
     monkeypatch.setattr(orbital, "__file__", None)
     _post(browser, _REVIEW, _H2, 400)
@@ -172,7 +172,7 @@ def test_worker_refusals_are_private_and_release_the_lock(browser, monkeypatch, 
 
     monkeypatch.setattr(orbital_run.subprocess, "run", fail)
     _post(browser, _REVIEW, _H2, 400)
-    assert not orbital_run._LOCK.locked()
+    assert not orbital_run.WORKER_LOCK.locked()
 
 
 def test_backend_discovery_without_install(monkeypatch):
@@ -223,7 +223,7 @@ def engine(tmp_path, monkeypatch):
         return mol
 
     def grid(molecule, filename, col, **kwargs):
-        assert kwargs == {"nx": 44, "ny": 44, "nz": 44, "resolution": None, "margin": 4}
+        assert kwargs == {"nx": 80, "ny": 80, "nz": 80, "resolution": None, "margin": 4}
         state.columns.append(col.tolist())
         Path(filename).write_text("label\ntimestamp\nfield data\n")
         return state.field
@@ -302,7 +302,7 @@ def test_cli_version_check(engine, monkeypatch, capsys):
 
 
 def test_nicotinamide_reference_is_complete_and_offline(browser, monkeypatch):
-    monkeypatch.setattr(orbital_run, "_worker", lambda *args: pytest.fail("unexpected worker"))
+    monkeypatch.setattr(orbital_run, "run_worker", lambda *args: pytest.fail("unexpected worker"))
     info = _post(browser, _REFERENCE, {})
     graph = Graph.model_validate_json(json.dumps(info["graph"]))
     result = info["result"]
@@ -332,7 +332,7 @@ def test_nicotinamide_reference_is_complete_and_offline(browser, monkeypatch):
     for role in ("homo", "lumo"):
         cube = _post(browser, _REFERENCE, {"role": role})["cube"]
         ch = field_data(FieldFile(cube=cube, kind=role))
-        assert ch["shape"] == [44] * 3 and ch["minimum"] < 0 < ch["maximum"]
+        assert ch["shape"] == [80] * 3 and ch["minimum"] < 0 < ch["maximum"]
         assert ch["digest"] == hashlib.sha256(cube.encode()).hexdigest()
         hashes.add(ch["digest"])
         assert [a[0] for a in ch["atoms"]] == graph.symbols

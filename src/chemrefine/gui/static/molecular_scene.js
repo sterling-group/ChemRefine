@@ -1,7 +1,7 @@
 // Orthographic camera with independent view, hit testing and edits in molecular coordinates.
 "use strict";
 // biome-ignore lint/correctness/noUnusedVariables: used by the desktop workbench script
-function molecularScene() {
+function molecularScene(depth = molecularDepth()) {
   const add = (a, b) => a.map((x, i) => x + b[i]);
   const sub = (a, b) => a.map((x, i) => x - b[i]);
   const mul = (a, k) => a.map((x) => x * k);
@@ -59,6 +59,7 @@ function molecularScene() {
     base = 0,
     center = [0, 0],
     zoom = 1;
+  let orbitBounds = null;
   let atoms = [],
     bonds = [],
     stamp = "";
@@ -74,6 +75,7 @@ function molecularScene() {
     rotation = [normalize(a), normalize(cross(axis, a)), axis];
   }
   function fit(graph, angle = true) {
+    orbitBounds = null;
     const pos = graph.positions;
     origin = pos.length ? mul(pos.reduce(add, [0, 0, 0]), 1 / pos.length) : [0, 0, 0];
     zoom = 1;
@@ -112,21 +114,33 @@ function molecularScene() {
   }
   function paint(canvas, graph, opts, chemistry, preview = null) {
     if (!canvas) return;
-    const box = canvas.getBoundingClientRect(),
+    const box = opts.box || canvas.getBoundingClientRect(),
       w = box.width,
       h = box.height;
     if (!w || !h) return;
-    const dpr = Math.min(3, Math.max(1.5, window.devicePixelRatio || 1));
-    const key = [w, h, dpr].join("/");
+    const dpr =
+      opts.resolution ||
+      Math.min(
+        4,
+        Math.sqrt(9200000 / (w * h)),
+        Math.max(opts.drafting ? 1.5 : 3, window.devicePixelRatio || 1),
+      );
+    const key = [w, h].join("/");
     if (stamp !== key) {
       base = 0;
+      stamp = key;
+    }
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
-      stamp = key;
     }
     const ctx = canvas.getContext("2d");
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
+    if (opts.paper) {
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, w, h);
+    }
     const coords = graph.positions.map(rotated);
     if (!coords.length) {
       atoms = [];
@@ -141,7 +155,9 @@ function molecularScene() {
     if (!base) {
       const extent = Math.max(1.55, ...graph.positions.map((p) => norm(sub(p, origin)) + 0.48));
       const maxY = Math.max(1.25, ...coords.map((p) => Math.abs(p[1]) + 0.55));
-      base = Math.min(128, (w - 50) / (2 * extent), (h - 44) / (2 * Math.max(extent * 0.54, maxY)));
+      const margin = opts.style === "space" ? 1 : 0;
+      const [sx, sy] = orbitBounds || [extent, Math.max(extent * 0.5, maxY)];
+      base = Math.min(150, (w - 50) / (2 * (sx + margin)), (h - 54) / (2 * (sy + margin)));
     }
     if (!opts.freezeScale) size = Math.max(1, base) * zoom;
     center = [w / 2 + shift[0], h / 2 + shift[1]];
@@ -169,8 +185,9 @@ function molecularScene() {
         r: Math.max(2, size * r),
       };
     });
+    const allH = !all.some((b) => b.element !== "H");
     const visible = (a) =>
-      opts.hydrogens || a.element !== "H" || !all.some((b) => b.element !== "H");
+      opts.hydrogens || a.element !== "H" || allH || opts.selection.includes(a.i);
     atoms = all.filter(visible).sort((a, b) => b.z - a.z);
     bonds = [];
     const layers = atoms.map((a) => ({ z: a.z, a }));
@@ -278,19 +295,52 @@ function molecularScene() {
       ctx.strokeStyle = tint(color, -0.28);
       ctx.stroke();
     }
-    for (const obj of layers.sort((a, b) => a.z - b.z)) {
-      if (obj.a) ball(obj.a);
-      else stick(obj.stick);
+    const items = [];
+    const normal = (c) => rgb(c).map((channel) => channel / 255);
+    for (const a of atoms) {
+      const p = [a.x, a.y, a.z * size],
+        c = normal(a.color);
+      items.push(...p, ...p, ...c, ...c, a.r, 0, 0);
     }
-    if (opts.tool === "measure" && sel.length > 1) {
-      ctx.save();
-      ctx.lineWidth = 2;
-      ctx.setLineDash([5, 4]);
-      ctx.strokeStyle = "#009a94";
+    // Each pair of bicolour half-bonds becomes one depth-tested cylinder.
+    for (const obj of layers) {
+      if (!obj.stick) continue;
+      const { u, v, idx, offset, dashed, order } = obj.stick;
+      if (graph.bonds[idx][0] !== u.i) continue;
+      const dx = v.x - u.x,
+        dy = v.y - u.y;
+      const move = (offset * size) / (Math.hypot(dx, dy) || 1);
+      const p = (a) => [a.x - dy * move, a.y + dx * move, a.z * size];
+      const color = (a) =>
+        normal(idx === selected ? "#00b4a8" : a.element === "H" ? "#b3c1d2" : a.color);
+      const rad = Math.max(
+        1.5,
+        size * (lines ? 0.027 : order === 1 ? 0.088 : order === 3 ? 0.047 : 0.057),
+      );
+      items.push(
+        ...p(u),
+        ...p(v),
+        ...color(u),
+        ...color(v),
+        rad + (idx === selected ? 1.8 : 0),
+        dashed ? rad * 3.15 : 0,
+        0,
+      );
+    }
+    if (!depth(ctx, w, h, dpr, items)) {
+      for (const obj of layers.sort((a, b) => a.z - b.z)) {
+        if (obj.a) ball(obj.a);
+        else stick(obj.stick);
+      }
+    }
+    for (const a of atoms) {
+      const added = opts.newAtoms?.includes(a.i);
+      if (!added && !sel.includes(a.i) && opts.hover !== a.i) continue;
       ctx.beginPath();
-      for (const i of sel) ctx.lineTo(all[i].x, all[i].y);
+      ctx.arc(a.x, a.y, a.r + 5, 0, 2 * Math.PI);
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = added ? "#e58c24" : sel.includes(a.i) ? "#038277" : "#75a0bd";
       ctx.stroke();
-      ctx.restore();
     }
     if (preview) {
       ctx.save();
@@ -325,11 +375,61 @@ function molecularScene() {
       ctx.fillStyle = "#153e52";
       ctx.fillText(text, a.x, a.y);
     }
+    if (opts.annotations?.length) measurementOverlay(ctx, all, w, h, opts.annotations);
+    if (opts.axes) {
+      const ox = 36,
+        oy = h - 36;
+      ctx.save();
+      ctx.font = "bold 10px system-ui";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.lineWidth = 1.8;
+      for (const i of [0, 1, 2].sort((i, j) => rotation[2][i] - rotation[2][j])) {
+        const dx = rotation[0][i],
+          dy = -rotation[1][i];
+        ctx.strokeStyle = ctx.fillStyle = ["#c84337", "#007265", "#336ad1"][i];
+        ctx.beginPath();
+        ctx.moveTo(ox, oy);
+        ctx.lineTo(ox + 20 * dx, oy + 20 * dy);
+        ctx.stroke();
+        ctx.fillText("XYZ"[i], ox + 28 * dx, oy + 28 * dy);
+      }
+      ctx.restore();
+    }
   }
   return {
     fit,
     spin,
     paint,
+    align(graph, plane) {
+      fit(graph, false);
+      const [x, y, z] = axes();
+      rotation = plane === "xz" ? [x, z, mul(y, -1)] : plane === "yz" ? [y, z, x] : axes();
+    },
+    track(graph, ids, frames) {
+      // Keep a common scale across a full turn and all relaxed geometries.
+      const [a, b, c] = ids.map((i) => graph.positions[i]);
+      const x = normalize(sub(c, b)),
+        z = normalize(cross(x, sub(a, b)));
+      if (norm(z) < 0.9) return;
+      fit(graph, false);
+      rotation = [x, cross(z, x), z];
+      origin = mul(add(b, c), 0.5);
+      let left = 0,
+        right = 0,
+        r = 0;
+      for (const xyz of [graph.positions, ...frames]) {
+        for (const p of xyz) {
+          const [u, v, w] = rotated(p);
+          left = Math.min(left, u);
+          right = Math.max(right, u);
+          r = Math.max(r, Math.hypot(v, w));
+        }
+      }
+      origin = add(origin, mul(x, (left + right) * 0.5));
+      orbitBounds = [(right - left) * 0.5 + 0.58, r + 0.42];
+      spin(0, -44);
+    },
     world,
     hit,
     move,

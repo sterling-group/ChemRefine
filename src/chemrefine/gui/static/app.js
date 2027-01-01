@@ -2013,7 +2013,11 @@ function moleculeScenes() {
     if (!rect.width || !rect.height) return;
     const w = rect.width,
       h = rect.height,
-      ratio = Math.min(2, window.devicePixelRatio || 1);
+      ratio = Math.min(
+        4,
+        Math.sqrt(9_200_000 / (w * h)),
+        Math.max(3, window.devicePixelRatio || 1),
+      );
     canvas.width = Math.round(w * ratio);
     canvas.height = Math.round(h * ratio);
     const ctx = canvas.getContext("2d");
@@ -3007,7 +3011,11 @@ function resultExplorer() {
         list = chart.data;
       const w = canvas.offsetWidth,
         h = canvas.offsetHeight,
-        dpr = Math.min(2, window.devicePixelRatio || 1);
+        dpr = Math.min(
+          4,
+          Math.sqrt(9_200_000 / (w * h)),
+          Math.max(3, window.devicePixelRatio || 1),
+        );
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
       const ctx = canvas.getContext("2d");
@@ -5725,6 +5733,7 @@ function builder() {
       this.stopSeries();
       this.stopMolecule();
       this.molecule.revision++;
+      if (this.page !== page) this.studioLeave();
       this.page = page;
       if (this.desktopMode && !this.staticMode && ["home", "sketch", "orbitals"].includes(page))
         this.openWorkbench();

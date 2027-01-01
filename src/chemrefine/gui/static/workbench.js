@@ -13,7 +13,8 @@ function moleculeStudio() {
     bonds: [],
     connectivity: "explicit",
   });
-  const views = { home: molecularScene(), sketch: molecularScene() };
+  const depth = molecularDepth();
+  const views = { home: molecularScene(depth), sketch: molecularScene(depth) };
   const undo = [],
     redo = [];
   let gesture = null,
@@ -21,7 +22,12 @@ function moleculeStudio() {
     reference = null,
     checkTimer,
     importID = 0;
-  const snapshot = (m) => ({ graph: copy(m.g), name: m.name, example: m.example });
+  const snapshot = (m, pins) => ({
+    graph: copy(m.g),
+    name: m.name,
+    example: m.example,
+    pins: copy(pins),
+  });
   const bound = (stack, item) => {
     stack.push(item);
     if (stack.length > 60) stack.shift();
@@ -48,8 +54,18 @@ function moleculeStudio() {
     ],
     measure: [
       "Measure",
-      "Pick 2, 3 or 4 atoms in sequence for distance, angle or dihedral.",
+      "Select a bond or pick 2, 3 or 4 atoms for distance, angle or dihedral.",
       "M3 15 15 3l6 6L9 21ZM7 11l2 2M10 8l3 3M13 5l2 2",
+    ],
+    fragment: [
+      "Fragments",
+      "Select a hydrogen or its parent. Drag to inspect the proposed attachment.",
+      "M12 2 4 7v10l8 5 8-5V7ZM12 7v10M7 12h10",
+    ],
+    torsion: [
+      "Torsion",
+      "Pick a central bond or four connected atoms in order. Drag to orbit.",
+      "M3 16l5-5 8 2 5-5M9 5a8 8 0 0 1 9 4M8 19a8 8 0 0 0 9-2M5 8l4-3-1-4",
     ],
     erase: [
       "Erase",
@@ -62,6 +78,7 @@ function moleculeStudio() {
   }
   return {
     ...frontierStudio(),
+    ...designStudio(),
     ms: {
       g: empty(),
       rev: 0,
@@ -108,6 +125,12 @@ function moleculeStudio() {
       if (!this.ms.initial && !this.ms.loading) this.studioExample();
       this.$nextTick?.(() => this.studioPaint());
     },
+    studioLeave() {
+      gesture = null;
+      this.stopTour();
+      this.ds.wide = false;
+      this.ms.hover = null;
+    },
     async studioExample() {
       const m = this.ms;
       if (m.loading || m.busy || m.saving || this.fo.busy) return;
@@ -150,23 +173,107 @@ function moleculeStudio() {
         const canvas = this.page === "home" ? this.$refs?.studioHome : this.$refs?.studioSketch;
         if (!canvas) return;
         const active = gesture?.page === this.page ? gesture : null;
-        const opts = {
-          style: m.style,
-          hydrogens: m.hydrogens,
-          labels: m.labels,
-          tool: this.page === "home" ? "orbit" : m.tool,
-          hover: m.hover,
-          selection: m.selection,
-          bond: m.bond,
-          freezeScale: !!active,
-        };
-        cam.paint(canvas, active?.preview || m.g, opts, this.chemistry, active?.line);
+        const graph = active?.preview || this.designView();
+        const opts = this.studioOptions(graph);
+        opts.hover = m.hover;
+        opts.freezeScale = !!active;
+        opts.drafting = !!active?.drag || this.ds.playing;
+        cam.paint(canvas, graph, opts, this.chemistry, active?.line);
       };
       if (typeof requestAnimationFrame === "function") requestAnimationFrame(paint);
       else paint();
     },
+    studioOptions(graph) {
+      const m = this.ms,
+        d = this.ds;
+      const tool = this.page === "home" && m.tool !== "measure" ? "orbit" : m.tool;
+      let selection = m.selection;
+      if (tool === "torsion") selection = d.ids;
+      if (tool === "fragment")
+        selection = d.placement ? [d.placement.placement.site] : d.site == null ? [] : [d.site];
+      const annotations = this.probeList(graph);
+      return {
+        style: m.style,
+        hydrogens: m.hydrogens,
+        labels: m.labels,
+        axes: d.axes,
+        annotations,
+        selection,
+        tool,
+        bond: m.bond,
+        newAtoms: tool === "fragment" ? d.placement?.placement.added : null,
+      };
+    },
+    studioWide() {
+      this.ds.wide = !this.ds.wide;
+      this.$nextTick(() => this.studioPaint());
+    },
+    studioAlign(axis) {
+      views[this.page]?.align(this.designView(), axis);
+      this.studioPaint();
+    },
+    studioFrame(graph) {
+      views.sketch.fit(graph, false);
+      this.studioPaint();
+    },
+    async studioCapture() {
+      const d = this.ds,
+        m = this.ms;
+      if (d.printing || !m.g.symbols.length || d.waiting || d.pointBusy) return;
+      this.stopTour();
+      const graph = this.designView(),
+        opts = this.studioOptions(graph);
+      const box = (
+        this.page === "home" ? this.$refs.studioHome : this.$refs.studioSketch
+      ).getBoundingClientRect();
+      const canvas = document.createElement("canvas");
+      const camera = views[this.page];
+      d.output = "Rendering…";
+      d.printing = true;
+      const rev = m.rev;
+      try {
+        camera.paint(
+          canvas,
+          graph,
+          { ...opts, box, resolution: d.edge / Math.max(box.width, box.height), paper: d.paper },
+          this.chemistry,
+        );
+        const { width, height } = canvas;
+        const rgba = this.visualPixels(canvas);
+        const result = await this.studioPost("scene/export", {
+          graph,
+          style: m.style,
+          hydrogens: m.hydrogens,
+          labels: m.labels,
+          probes: opts.annotations.map((p) => p.ids),
+          preview: this.designPreview(),
+          folder: m.folder,
+          confirm: true,
+          width,
+          height,
+          rgba,
+        });
+        if (rev === m.rev)
+          d.output = "Saved " + width + " × " + height + " PNG and measurements in " + result.path;
+      } catch (e) {
+        if (m.rev === rev) d.output = e.message;
+      } finally {
+        canvas.width = 1;
+        d.printing = false;
+        this.studioPaint();
+      }
+    },
+    studioTrack() {
+      views.sketch.track(
+        this.ms.g,
+        this.ds.ids,
+        this.ds.scan?.points.map((p) => p.positions) || [],
+      );
+    },
     studioFit() {
-      views[this.page]?.fit(this.ms.g);
+      if (this.page === "sketch" && this.ms.tool === "torsion" && this.ds.ids.length === 4)
+        this.studioTrack();
+      else views[this.page]?.fit(this.designView());
       this.studioPaint();
     },
     studioZoom(factor) {
@@ -175,10 +282,11 @@ function moleculeStudio() {
     },
     studioTool(tool) {
       const m = this.ms;
+      if (tool === m.tool && tool !== "measure") return;
       gesture = null;
+      this.designPickTool(tool);
       m.tool = tool;
       m.hover = m.bond = null;
-      m.selection = [];
       this.studioPaint();
     },
     studioFormula() {
@@ -193,10 +301,19 @@ function moleculeStudio() {
     },
     studioPick(i) {
       const m = this.ms;
+      if (this.page === "sketch" && m.tool === "fragment") {
+        this.fragmentSite(i);
+        return;
+      }
+      if (this.page === "sketch" && m.tool === "torsion") {
+        this.torsionPick(i);
+        return;
+      }
       m.bond = null;
       if (i == null) m.selection = [];
-      else if (m.tool !== "measure" || m.selection.length === 4) m.selection = [i];
+      else if (m.tool !== "measure") m.selection = [i];
       else if (m.selection.includes(i)) m.selection = m.selection.filter((n) => n !== i);
+      else if (m.selection.length === 4) m.selection = [i];
       else m.selection.push(i);
       this.studioPaint();
     },
@@ -251,7 +368,7 @@ function moleculeStudio() {
       const tool =
         e.altKey || e.button === 1
           ? "pan"
-          : this.page === "home" || m.busy || m.loading || m.saving
+          : (this.page === "home" && m.tool !== "measure") || m.busy || m.loading || m.saving
             ? "orbit"
             : m.tool;
       gesture = {
@@ -323,6 +440,12 @@ function moleculeStudio() {
           else this.studioAdd(cam.world(x, y, m.g.positions[g.atom]), g.atom);
         }
       } else if (g.tool === "erase") this.studioErase(g.atom, g.bond);
+      else if (g.tool === "fragment") {
+        const placement = this.ds.placement?.placement;
+        const i = placement ? placement.mapping.indexOf(g.atom) : g.atom;
+        if (i !== -1) this.fragmentSite(i);
+      } else if (g.tool === "torsion" && g.bond != null) this.torsionBond(g.bond);
+      else if (g.tool === "measure" && g.bond != null) m.selection = m.g.bonds[g.bond].slice(0, 2);
       else if (g.bond != null && g.tool !== "measure") {
         m.bond = g.bond;
         m.selection = [];
@@ -331,12 +454,17 @@ function moleculeStudio() {
     studioKeys(e) {
       const m = this.ms;
       if (e.key === "Escape") {
+        if (this.ds.wide) {
+          this.studioWide();
+          return;
+        }
         gesture = null;
         this.studioPick(null);
         return;
       }
       if (e.key === "Delete" || e.key === "Backspace") {
-        if (this.page === "sketch") this.studioErase(this.studioSelected(), m.bond);
+        if (this.page === "sketch" && !["torsion", "fragment"].includes(m.tool))
+          this.studioErase(this.studioSelected(), m.bond);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && this.page === "sketch")
         this.studioUndo(e.shiftKey);
       else if (e.key === "+" || e.key === "=" || e.key === "-")
@@ -362,9 +490,14 @@ function moleculeStudio() {
       clearTimeout(checkTimer);
       gesture = null;
       if (opts.remember !== false) {
-        bound(undo, snapshot(m));
+        bound(undo, snapshot(m, this.ds.pins));
         redo.length = 0;
       }
+      this.designReset(
+        opts.fit || opts.topologyReplaced || m.g.symbols.length !== graph.symbols.length,
+      );
+      if (opts.pins) this.ds.pins = opts.pins;
+      if (["torsion", "fragment"].includes(m.tool)) m.tool = "orbit";
       if (opts.topology) this.studioTopology(graph);
       m.rev++;
       importID++;
@@ -394,7 +527,7 @@ function moleculeStudio() {
       const stack = forward ? redo : undo,
         m = this.ms;
       if (!stack.length || m.loading || m.busy || m.saving) return;
-      bound(forward ? undo : redo, snapshot(m));
+      bound(forward ? undo : redo, snapshot(m, this.ds.pins));
       const old = stack.pop();
       this.studioCommit(old.graph, { ...old, fit: true, remember: false });
       if (old.example && reference)
@@ -515,6 +648,7 @@ function moleculeStudio() {
         this.studioCommit(value.graph, {
           name: name || (m.example ? "Edited structure" : m.name),
           report: value,
+          pins: action === "clean" ? copy(this.ds.pins) : [],
           fit: true,
         });
         this.studioTool("orbit");
