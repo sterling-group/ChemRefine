@@ -201,3 +201,75 @@ def test_real_angle_and_signed_torsion(client):
     post(client, "draft", dict(DRAFT, index=4), 400)
     post(client, "draft", dict(DRAFT, title="bad\nname"), 400)
     post(client, "draft", dict(DRAFT, unknown="OTHER"), 400)
+
+
+def test_archive_limits_and_discontinuous_identity(client, monkeypatch):
+    """Do not silently treat unrelated, periodic or reordered atoms as comparable."""
+    record = scientific("a", "e", (0, 1, 2))
+    base = record.steps[0].observations[0]
+    chosen = geo._Source(pick=geo.Pick(revision=record.revision, step=1, index=0))
+
+    def snapshot(rows, anchor=base):
+        step = record.steps[0].model_copy(update={"observations": tuple(rows)})
+        monkeypatch.setattr(
+            geo.Pick,
+            "read",
+            lambda *args: (record.model_copy(update={"steps": (step,)}), step, anchor),
+        )
+
+    other = base.model_copy(update={"structure_id": "foreign"})
+    periodic = base.model_copy(update={"pbc": (True, False, False)})
+    snapshot(
+        [
+            base,
+            other,
+            periodic,
+            base.model_copy(update={"atom_ids": ("O", "H1", "D")}),
+            base.model_copy(update={"source_rows": (1, 2, 0)}),
+            base.model_copy(update={"isotopes": (0, 2, 0)}),
+        ]
+    )
+    report = geo.trajectory(chosen)
+    assert report["skipped"] == 4 and len(report["frames"]) == 1
+    snapshot([other])
+    with pytest.raises(ConfigError, match="correspondence"):
+        geo.trajectory(chosen)
+    snapshot([periodic], periodic)
+    with pytest.raises(ConfigError, match="isolated"):
+        geo.trajectory(chosen)
+    snapshot([base] * 501)
+    with pytest.raises(ConfigError, match="frame limit"):
+        geo.trajectory(chosen)
+
+
+def test_bad_contact_counts_and_inconsistent_measurement(monkeypatch):
+    """Avoid unbounded contact lists or silently moving a constrained atom."""
+    dense = {"symbols": ["Cs"] * 20, "positions": [[i % 4, i // 4, 0] for i in range(20)]}
+    with pytest.raises(ConfigError, match="dense"):
+        geo._contacts(dense)
+    water = geo.Frame.model_validate(H2O)
+    contacts = iter([set(), {(1, i) for i in range(501)}])
+    monkeypatch.setattr(geo, "_contacts", lambda row: next(contacts))
+    with pytest.raises(ConfigError, match="Too many contacts"):
+        geo.trajectory(geo._Source(frames=[water, water], reviewed_order=True))
+    monkeypatch.setattr(geo, "_measure", lambda *_: None)
+    with pytest.raises(ConfigError, match="Select a distance"):
+        geo.constrain(water, [geo._Rule(rows=[1, 2], target=1.34)])
+
+
+def test_contact_table_in_unconstrained_export(client, tmp_path):
+    changed = copy.deepcopy(H2O)
+    changed["positions"][1] = [1.6, 0, 0]
+    source = {"frames": [H2O, changed, H2O], "reviewed_order": True}
+    draft = dict(DRAFT, source=source, labels=False)
+    preview = post(client, "draft", draft)
+    approved = dict(draft, folder=str(tmp_path), approval=preview["approval"], confirm=True)
+    destination = Path(post(client, "save", approved)["path"])
+    assert not (destination / "constraints.txt").exists()
+    text = (destination / "contacts.csv").read_text()
+    assert "2,1,2,lost" in text and "3,1,2,gained" in text
+    # Distant hydrogens and a heavy element exercise both label-space limits.
+    frame = {"symbols": ["H"] * 101 + ["Cs"], "positions": [[i * 0.42, 0, 0] for i in range(102)]}
+    post(client, "draft", dict(DRAFT, source={"frames": [frame]}))
+    frame["positions"][-1] = [130, 0, 0]
+    post(client, "draft", dict(DRAFT, source={"frames": [frame]}))
