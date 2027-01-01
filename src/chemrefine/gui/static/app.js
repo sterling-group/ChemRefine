@@ -3079,7 +3079,12 @@ function resultExplorer() {
       if (clear) this.analysis.baseline = null;
       else if (s && r) {
         const { observations: _observations, paths: _paths, ...context } = s;
-        const details = { row: r, step: context, summary: this.catalog.detail.summary };
+        const details = {
+          row: r,
+          step: context,
+          summary: this.catalog.detail.summary,
+          index: this.catalog.rowIndex,
+        };
         this.analysis.baseline = JSON.parse(JSON.stringify(details));
       }
       this.paintResult(true);
@@ -3138,6 +3143,7 @@ function builder() {
     ...rolePlanner(),
     ...planCanvas(),
     ...resultExplorer(),
+    ...figureStudio(),
     ...desktopStart(),
     ...moleculeScenes(),
     ...moleculeWorkbench(),

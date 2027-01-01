@@ -130,6 +130,29 @@ def detail() -> dict[str, Any]:
     return {"summary": result.summary(), "manifest": manifest, **stage_metadata(manifest)}
 
 
+@routes.post("/figure")
+@routes.post("/figure/export")
+def figure() -> dict[str, Any]:
+    """Render or export a reviewed figure in the authenticated local desktop only."""
+    if (
+        not current_app.config["CHEMREFINE_DESKTOP"]
+        or request.remote_addr != "127.0.0.1"
+        or not request.host.startswith("127.0.0.1:")
+        or request.origin != f"http://{request.host}"
+        or request.mimetype != "application/json"
+        or request.args
+        or not 0 < (request.content_length or 0) <= 65536
+    ):
+        raise ConfigError("Use the local ChemRefine desktop to prepare a figure.")
+    from chemrefine.gui import figures
+
+    return figures.handle(
+        compute.decode_object(request.get_data(cache=False)),
+        current_app.extensions["catalog_review_key"],
+        export=request.path.endswith("/export"),
+    )
+
+
 @routes.post("/verify")
 def verify() -> dict[str, Any]:
     """Check stored evidence without connecting to a remote service."""

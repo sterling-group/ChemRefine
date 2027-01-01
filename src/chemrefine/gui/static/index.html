@@ -16,6 +16,7 @@
      (at /) and from the docs site's /playground/ copy. -->
 <link rel="stylesheet" href="static/style.css">
 <script src="static/forms.js"></script>
+<script src="static/figures.js"></script>
 <script src="static/app.js"></script>
 <script src="static/vendor/js-yaml.min.js"></script>
 <script src="static/vendor/alpine.min.js" defer></script>
@@ -1782,6 +1783,261 @@
       <span x-text="catalog.integrity"></span>
       <span class="err" x-text="catalog.error"></span>
     </div>
+    <!-- Analysis uses archived observations only. Selecting a state never starts a run. -->
+    <template x-if="desktopMode">
+      <div class="fig-studio" x-ref="figureBox">
+        <nav class="fig-tabs" aria-label="Results views">
+          <button type="button" :aria-pressed="figure.mode===''" @click="figureOpen('')">Archived results</button>
+          <button type="button" :aria-pressed="figure.mode==='reaction'" @click="figureOpen('reaction')">Reaction diagram</button>
+          <button type="button" :aria-pressed="figure.mode==='overlay'" @click="figureOpen('overlay')">Structure overlay</button>
+        </nav>
+        <template x-if="figure.mode">
+          <div class="fig-work">
+            <div class="fig-inputs">
+              <label>Archived run
+                <select :value="catalog.selected" :disabled="catalog.loading || !catalog.rows.length" @change="showResult($event.target.value)">
+                  <template x-for="run in catalog.rows" :key="run.revision">
+                    <option :value="run.revision" :selected="catalog.selected===run.revision" x-text="run.label+' · '+run.revision.slice(0,7)"></option>
+                  </template>
+                </select>
+              </label>
+              <label>Step
+                <select :value="catalog.stepIndex" @change="selectResultStep($event.target.value)" :disabled="!catalog.detail">
+                  <template x-for="(stage,si) in catalog.detail?.manifest.steps || []" :key="si">
+                    <option :value="si" :selected="si===catalog.stepIndex" x-text="stage.number+' · '+(stage.name||stage.operation||stage.engine)"></option>
+                  </template>
+                </select>
+              </label>
+              <label>Structure
+                <select :value="catalog.rowIndex" @change="showObservation($event.target.value)" :disabled="!resultStep()">
+                  <template x-for="(mol,mi) in resultStep()?.observations || []" :key="mi">
+                    <option :value="mi" :selected="mi===catalog.rowIndex" x-text="(mi+1)+' · '+mol.structure_id"></option>
+                  </template>
+                </select>
+              </label>
+              <div class="fig-actions" x-show="figure.mode==='reaction'">
+                <button type="button" @click="figureAdd()" :disabled="!resultRow() || figurePath().points.length>=12">+ Add state</button>
+                <button type="button" class="secondary" @click="figureAdd(true)" :disabled="!resultRow() || !figureState()">Replace selected</button>
+              </div>
+              <div class="fig-actions" x-show="figure.mode==='overlay'">
+                <button type="button" class="secondary" @click="figureSetFit('fixed')" :disabled="!resultRow()">Set reference</button>
+                <button type="button" @click="figureSetFit('mobile')" :disabled="!resultRow()">Set comparison</button>
+              </div>
+            </div>
+            <p class="fig-help" x-show="!catalog.rows.length">Archive a completed run, or adjust the search below to choose a source.</p>
+            <div class="fig-layout">
+              <aside class="fig-settings">
+                <label>Figure title
+                  <input type="text" x-model="figure.titles[figure.mode]" @input="figureChange()" maxlength="60">
+                </label>
+                <template x-if="figure.mode==='reaction'">
+                  <div class="fig-stack">
+                    <div class="fig-pair">
+                      <label>Energy
+                        <select x-model="figure.field" @change="figureChange()">
+                          <template x-for="metric in fieldsOfEnergy" :key="metric.id"><option :value="metric.id" :selected="figure.field===metric.id" x-text="metric.title"></option></template>
+                        </select>
+                      </label>
+                      <label>Units
+                        <select x-model="figure.unit" @change="figureChange()">
+                          <option value="kcal">kcal/mol</option><option value="kj">kJ/mol</option><option value="ha">Hartree</option>
+                        </select>
+                      </label>
+                    </div>
+                    <label x-show="figure.paths.length>1">Energy zero
+                      <select x-model="figure.reference" @change="figureChange()">
+                        <option value="first">First state of first path</option>
+                        <option value="each">First state of each path</option>
+                      </select>
+                    </label>
+                    <div class="fig-strip">
+                      <template x-for="(pathway,pi) in figure.paths" :key="pi">
+                        <button class="fig-path" type="button" :style="{'--path-color':figureColors[pi]}" :aria-pressed="figure.path===pi" @click="figureFocus(pi,0)" x-text="pathway.name||'Untitled'"></button>
+                      </template>
+                    </div>
+                    <label>Path name
+                      <input type="text" x-model="figure.paths[figure.path].name" @input="figureChange()" maxlength="24">
+                    </label>
+                    <div class="fig-actions">
+                      <button class="text-action" type="button" :disabled="figure.paths.length>=3" @click="figureEditPath('add')">+ New path</button>
+                      <button class="text-action" type="button" :disabled="figure.paths.length>=3 || !figureState()" @click="figureEditPath('copy')">Duplicate</button>
+                      <button class="text-action" type="button" :disabled="figure.paths.length===1" @click="figureEditPath('remove')">Remove path</button>
+                    </div>
+                    <div class="fig-states" x-show="figureState()">
+                      <template x-for="(level,li) in figurePath().points" :key="li">
+                        <div class="fig-level" :class="{'is-selected':li===figure.index}" @dragover.prevent @drop.prevent="figureDrop(li)">
+                          <button type="button" draggable="true" @dragstart="figure.drag=li; $event.dataTransfer.setData('text/plain',String(li))" @dragend="figure.drag=null" class="fig-grip" @click="figureFocus(figure.path,li)" :aria-label="'Inspect state '+(li+1)" x-text="li+1"></button>
+                          <input type="text" maxlength="18" :aria-label="'State '+(li+1)+' label'" x-model="level.label" @input="figureChange()" @focus="figureFocus(figure.path,li)">
+                          <select :aria-label="'State '+(li+1)+' role'" x-model="level.role" @change="figureChange()" @focus="figureFocus(figure.path,li)">
+                            <template x-for="role in figureRoles" :key="role.value">
+                              <option :value="role.value" :selected="level.role===role.value" x-text="role.title"></option>
+                            </template>
+                          </select>
+                          <div class="fig-order">
+                            <button type="button" :aria-label="'Move state '+(li+1)+' up'" @click="figureMove(li,li-1)" :disabled="!li">↑</button>
+                            <button type="button" :aria-label="'Move state '+(li+1)+' down'" @click="figureMove(li,li+1)" :disabled="li===figurePath().points.length-1">↓</button>
+                            <button type="button" :aria-label="'Remove state '+(li+1)" @click="figureRemove(li)">×</button>
+                          </div>
+                          <small x-text="figureDescription(level.source)"></small>
+                        </div>
+                      </template>
+                    </div>
+                    <p class="fig-help">Drag a state number or use the arrows. Check the proposed roles before reading barriers. Up to 12 states per path.</p>
+                    <details x-show="figureState()">
+                      <summary>Step compatibility</summary>
+                      <template x-for="(pathway,pi) in figure.paths" :key="pi">
+                        <div>
+                          <b x-text="pathway.name"></b>
+                          <template x-for="(level,li) in pathway.points" :key="li"><p x-text="level.label+' · '+level.source.method+' · '+level.source.fingerprint.slice(0,10)"></p></template>
+                        </div>
+                      </template>
+                      <label class="fig-check"><input type="checkbox" x-model="figure.reviewed" @change="figureChange()">I checked settings, solvent and conditions for differing step fingerprints or operations.</label>
+                    </details>
+                  </div>
+                </template>
+                <template x-if="figure.mode==='overlay'">
+                  <div class="fig-stack">
+                    <div class="fig-key">
+                      <p><b>Reference</b><span x-text="figureDescription(figure.fit.fixed)"></span></p>
+                      <p><b>Comparison</b><span x-text="figureDescription(figure.fit.mobile)"></span></p>
+                    </div>
+                    <button type="button" class="text-action" x-show="analysis.baseline && resultRow()" @click="figureUsePin()">Use pinned and current structures</button>
+                    <label>Atom correspondence
+                      <select x-model="figure.fit.mode" @change="figure.fit.confirmed=false; figureChange()">
+                        <option value="auto">Shared source atom IDs</option>
+                        <option value="manual">Review row mapping</option>
+                      </select>
+                    </label>
+                    <template x-if="figure.fit.mode==='manual' && figure.fit.fixed && figure.fit.mobile">
+                      <div class="fig-map">
+                        <label>Comparison rows in reference order
+                          <textarea x-model="figure.fit.mapping" @input="figure.fit.confirmed=false; figureChange()" rows="2" maxlength="9600" placeholder="1, 3, 2"></textarea>
+                        </label>
+                        <section class="fig-rows" aria-label="Check reference and comparison atoms">
+                          <template x-for="(match,mi) in figureFitRows()" :key="mi"><span x-text="match"></span></template>
+                        </section>
+                        <label class="fig-check"><input type="checkbox" x-model="figure.fit.confirmed" @change="figureChange()">I verified which atoms correspond, including identical elements.</label>
+                      </div>
+                    </template>
+                    <div class="fig-pair">
+                      <label>Fit atoms
+                        <input type="text" placeholder="All atoms" maxlength="9600" x-model="figure.fit.subset" @input="figureChange()">
+                      </label>
+                      <label>Measure pair
+                        <input type="text" placeholder="e.g. 1, 2" maxlength="16" x-model="figure.fit.pair" @input="figureChange()">
+                      </label>
+                    </div>
+                    <p class="fig-help">Use reference row numbers starting at 1. A fit subset needs at least three noncollinear atoms. Drag the figure to rotate.</p>
+                    <label>Horizontal rotation <span x-text="figure.fit.yaw+'°'"></span>
+                      <input type="range" min="-180" max="180" x-model.number="figure.fit.yaw" @input="figureChange()">
+                    </label>
+                    <label>Vertical rotation <span x-text="figure.fit.pitch+'°'"></span>
+                      <input type="range" min="-90" max="90" x-model.number="figure.fit.pitch" @input="figureChange()">
+                    </label>
+                    <div class="fig-actions">
+                      <label class="fig-check"><input type="checkbox" x-model="figure.fit.arrows" @change="figureChange()">Arrows</label>
+                      <label class="fig-check"><input type="checkbox" x-model="figure.fit.labels" @change="figureChange()">Labels</label>
+                      <button type="button" class="text-action" @click="figureResetView()">Reset view</button>
+                    </div>
+                  </div>
+                </template>
+              </aside>
+              <div class="fig-preview">
+                <div class="fig-empty" x-show="!figure.preview">
+                  <div x-show="!figure.busy && !figure.error">
+                    <h3 x-text="figure.mode==='reaction'?'Build a reaction profile':'Align two structures'"></h3>
+                    <p x-text="figure.mode==='reaction'?'Choose a structure above and add the reactant, transition states and products in order. Compare up to three paths.':'Set the reference and comparison from the structures above, or pin one in Archived results and select another.'"></p>
+                  </div>
+                  <p role="status" x-show="figure.busy">Preparing figure…</p>
+                  <p class="fig-problem" role="alert" x-show="figure.error" x-text="figure.error"></p>
+                </div>
+                <div class="fig-scroll" :aria-busy="figure.busy">
+                  <template x-if="figure.preview">
+                    <div class="fig-art" :class="{'fig-rotatable':figure.mode==='overlay'}"
+                        :style="figure.mode==='reaction'?{minWidth:figureWidth()}:{}"
+                        @pointerdown="figureSpinStart($event)" @pointermove="figureSpin($event)" @pointerup="figureSpinEnd()" @pointercancel="figureSpinEnd()">
+                      <img :src="figure.preview?.image" alt="Scientific figure preview" :alt="figure.preview?.result?.title" draggable="false">
+                      <template x-for="spot in figure.preview?.spots || []" :key="spot.path+'-'+spot.index">
+                        <button type="button" class="fig-spot" :aria-label="figureSpot(spot)" :title="figureSpot(spot)"
+                          :aria-pressed="figure.path===spot.path && figure.index===spot.index"
+                          :style="{left:(100*spot.x)+'%',top:(100*spot.y)+'%','--path-color':figureColors[spot.path]}"
+                          @click="figureFocus(spot.path,spot.index)"></button>
+                      </template>
+                    </div>
+                  </template>
+                </div>
+                <template x-if="figure.mode==='reaction' && figureState()">
+                  <div class="fig-inspector">
+                    <div class="cr-result-scene" x-show="figureState()?.source.geometry">
+                      <canvas x-ref="figureImage" aria-label="Selected state geometry" @pointerdown="rotateStart('figureImage',$event)" @pointermove="rotateView('figureImage',$event)" @pointerup="rotateEnd('figureImage',$event)" @pointercancel="rotateEnd('figureImage',$event)"></canvas>
+                    </div>
+                    <div>
+                      <b x-text="figureState()?.label+' · '+figureDescription(figureState()?.source)"></b>
+                      <small x-text="figureState()?.source.method+' · '+figureState()?.source.revision.slice(0,10)"></small>
+                      <button type="button" class="text-action" x-show="figure.index>0" @click="figureCompareFirst()">Overlay with first state →</button>
+                      <template x-if="figurePoint()">
+                        <div class="fig-stats">
+                          <div><span>Relative energy</span><strong x-text="figureEnergy(figurePoint()?.value)+' '+(figure.preview?.result?.unit||'')"></strong></div>
+                          <div x-show="figurePoint()?.barrier!==null"><span>Forward barrier</span><strong x-text="figureEnergy(figurePoint()?.barrier)+' '+(figure.preview?.result?.unit||'')"></strong></div>
+                          <div><span>Path change</span><strong x-text="figureEnergy(figure.preview?.result?.paths?.[figure.path]?.net)+' '+(figure.preview?.result?.unit||'')"></strong></div>
+                        </div>
+                      </template>
+                    </div>
+                  </div>
+                </template>
+                <template x-if="figure.preview?.result?.warnings?.length">
+                  <details class="fig-caution">
+                    <summary x-text="'Review evidence · '+figure.preview?.result?.warnings?.length+(figure.preview?.result?.warnings?.length===1?' note':' notes')"></summary>
+                    <template x-for="(warning,wi) in figure.preview?.result?.warnings || []" :key="wi"><p x-text="warning"></p></template>
+                  </details>
+                </template>
+                <template x-if="figure.mode==='overlay' && figure.preview">
+                  <div>
+                    <template x-for="fit in (figure.preview?.result?.mapping ? [figure.preview.result] : [])">
+                      <div>
+                        <div class="fig-stats">
+                          <div><span>All-atom RMSD</span><strong x-text="fit.rmsd.toFixed(4)+' Å'"></strong></div>
+                          <div><span>Fit RMSD</span><strong x-text="fit.fit_rmsd.toFixed(4)+' Å'"></strong></div>
+                          <div><span>Largest shift</span><strong x-text="fit.max_displacement.toFixed(4)+' Å'"></strong></div>
+                          <template x-if="fit.distance">
+                            <div><span x-text="'Distance '+fit.distance?.pair.join('–')"></span><strong x-text="fit.distance?.before.toFixed(3)+' → '+fit.distance?.after.toFixed(3)+' Å'"></strong><small x-text="'Δ '+(fit.distance?.delta>=0?'+':'')+fit.distance?.delta.toFixed(4)+' Å'"></small></div>
+                          </template>
+                        </div>
+                        <details>
+                          <summary x-text="'Largest atomic shifts · '+fit.correspondence"></summary>
+                          <div class="fig-rows">
+                            <template x-for="shift in figureShifts()" :key="shift.index">
+                              <span x-text="shift.symbol+' '+shift.index+' → '+shift.current+' · '+shift.distance.toFixed(4)+' Å'"></span>
+                            </template>
+                          </div>
+                        </details>
+                      </div>
+                    </template>
+                  </div>
+                </template>
+                <div class="fig-export" x-show="figure.preview">
+                  <label>Export
+                    <select x-model="figure.format">
+                      <option value="all">SVG + PDF + PNG</option>
+                      <option value="svg">Editable SVG</option>
+                      <option value="pdf">Vector PDF</option>
+                      <option value="png">PNG · 600 dpi</option>
+                    </select>
+                  </label>
+                  <label>Save in
+                    <input type="text" x-model="figure.folder" maxlength="4096" placeholder="Existing folder, e.g. ~/Desktop">
+                  </label>
+                  <button type="button" @click="figureExport()" :disabled="figure.busy || figure.saving || !figure.preview" x-text="figure.saving?'Saving…':'Save figure'"></button>
+                </div>
+                <p class="fig-help" x-show="figure.preview">Each export includes a CSV table and a JSON record of the sources, settings and measurements. Drafts stay in this session.</p>
+                <p role="alert" class="fig-problem" x-show="figure.error && figure.preview" x-text="figure.error"></p>
+                <p role="status" class="fig-success" x-show="figure.message" x-text="figure.message"></p>
+              </div>
+            </div>
+          </div>
+        </template>
+      </div>
+    </template>
     <div class="result-layout">
       <div class="sheet result-browser">
         <form @submit.prevent="searchCatalog()" class="result-filters">
@@ -1884,6 +2140,7 @@
                   <div class="desk-controls">
                     <button type="button" class="secondary" @click="pinResult()" x-text="analysis.baseline?'Replace pin':'Pin structure'"></button>
                     <button type="button" class="text-action" x-show="analysis.baseline" @click="pinResult(true)">Unpin</button>
+                    <button type="button" class="text-action" x-show="analysis.baseline" @click="figureUsePin();figureOpen('overlay')">Overlay pair</button>
                   </div>
                 </div>
                 <div class="cr-pair" :class="{'cr-split':analysis.baseline}">

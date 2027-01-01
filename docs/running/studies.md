@@ -107,3 +107,77 @@ the lowest included value in the selected series. The comparison reads
 
 See [scientific evidence](catalog-capture.md) for provenance limits and
 [project versions](team-gui.md) for sharing or restoring a workflow.
+
+## Build a reaction energy diagram
+
+Open `chemrefine gui` on your computer, then choose **Results → Reaction
+diagram**. This workspace reads [archived results](catalog.md). It never
+submits calculations. If the list is empty, use **Archive a run** first.
+
+1. Choose a run, step and structure. **Add state** adds one archived observation.
+   Add the reactant, transition state, intermediates and product in order.
+   For a run on another catalog page, use the search and page controls below.
+2. Edit the labels and check each role. Drag a state number or use the arrows to
+   change its position. Click a level in the diagram to inspect its geometry,
+   energy and source. **Replace selected** keeps its label and role.
+3. Choose electronic energy, Gibbs energy, enthalpy or energy with zero-point
+   correction. Choose kcal/mol, kJ/mol or hartree. All three scales show
+   differences. The first state defines zero.
+4. **Duplicate** a path to compare alternatives with the same endpoints.
+   Select a different archived structure, click the alternative transition
+   state and choose **Replace selected**. Each of the three paths holds up
+   to twelve states. With separate zeros, each path starts at its own first
+   state. Compare changes within each path, especially for different catalysts.
+
+The forward barrier is the selected transition state's energy minus the
+immediately preceding reactant or intermediate. The path change is final
+product minus initial reactant. A user-assigned role is a hypothesis. Inspect
+imaginary modes in [Builder](../workflow/builder.md#the-structure-pane)
+and check connectivity, convergence and thermodynamic conditions before
+interpreting a barrier. Dashed segments show the chosen order and do not
+establish a continuous reaction trajectory.
+
+Each level needs an evaluated energy in the chosen field. Failed or carried
+values are excluded. A comparison requires matching element and isotope
+counts, cell, periodicity, charge, multiplicity, software and recorded
+method fields within a reference group. Different step fingerprints or
+operations require explicit review under **Step compatibility**. This
+cannot waive those other checks. Represent each state by one complete
+observation. The diagram cannot sum separate fragments or apply
+concentration, temperature or standard-state corrections for you.
+
+## Overlay structures
+
+From a reaction diagram, select any state after the first and choose
+**Overlay with first state**. Alternatively, use **Results → Structure overlay**
+and choose **Set reference** and **Set comparison**. You can also use
+**Overlay pair** with a pinned and current structure in Archived results.
+
+ChemRefine fits the comparison onto the reference using an unweighted
+translation and proper rotation. It never mirrors the molecule. Both
+structures must be isolated, with at most 1,500 atoms. Automatic matching
+requires corresponding atom IDs from the same verified source frame.
+Otherwise check the atom pairs and enter the comparison row numbers in
+reference order. For example, `1, 3, 2` pairs the first atom with the first
+and swaps the second and third. Confirm the mapping after inspecting the
+structures. Equivalent elements alone cannot establish atom identity.
+
+Use **Fit atoms** to focus on a rigid core, and **Measure pair** to follow
+a particular distance. Use reference rows starting at 1. The figure shows
+the all-atom and fit RMSD, the largest shift and any requested distance
+change in ångströms. Measurements use 3D coordinates. Drag to rotate or
+use the sliders. Connection lines are distance guides. For readability,
+arrows highlight up to 12 visible shifts and labels cover up to 32 atoms.
+The CSV records every displacement.
+
+## Save a publication figure
+
+Review the figure and any evidence notes, choose an existing folder and
+click **Save figure**. Select editable SVG, vector PDF, 600 dpi PNG or
+all three. A new private folder also contains numeric CSV data and a
+JSON record with the archive references, settings and measurements.
+The CSV observation index starts at zero. Atom numbers start at one.
+Check the JSON before sharing it because it includes identifiers and,
+for overlays, molecular coordinates. The desktop verifies the selected
+records again before saving. Export before closing the session to keep
+your work.

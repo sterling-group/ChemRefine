@@ -103,7 +103,7 @@ server = [
 mcp = ["mcp>=2.1,<3"]
 # Both GUI entry points use the same native renderer. Headless hosts need only [server].
 gui = ["chemrefine[desktop]"]
-desktop = ["chemrefine[server]", "pynacl>=1.6.2,<2", "pywebview>=5.4,<7", "certifi>=2025.1.31", "keyring>=25.6,<27"]
+desktop = ["chemrefine[server]", "pynacl>=1.6.2,<2", "pywebview>=5.4,<7", "certifi>=2025.1.31", "keyring>=25.6,<27", "matplotlib>=3.8"]
 # The embedded chat agent (`chemrefine agent`) — PydanticAI's slim install with
 # the openai extra, which covers every OpenAI-compatible endpoint (OpenAI itself,
 # Ollama, vLLM, OpenRouter, Groq). Other native providers are their own
