@@ -51,7 +51,7 @@ from werkzeug.exceptions import HTTPException
 
 from chemrefine import agent_tools, introspect, io, platforms, workflows
 from chemrefine.errors import ChemRefineError, ConfigError
-from chemrefine.gui import STATIC_DIR
+from chemrefine.gui import STATIC_DIR, appearance
 from chemrefine.gui.catalog import routes as catalog_routes
 from chemrefine.gui.catalyst import routes as catalyst_routes
 from chemrefine.gui.cluster import routes as cluster_routes
@@ -451,10 +451,17 @@ def create_app(
         app.extensions["vendor_setup"] = vendor_setup.Session()
         app.extensions["diagnostics"] = diagnostics.Session()
         app.extensions["launch_reviews"] = trust.Reviews()
-        app.config["DESKTOP_UPDATE_CHECKS"] = tools.automatic()
         app.extensions["worker_setup"] = DesktopSetup()
         app.extensions["slurm_desk"] = Session()
         app.extensions["electronic_jobs"] = electronic_jobs.Session()
+        tools.bind_window(
+            native=heartbeat is None,
+            occupied=lambda: any(
+                app.extensions[task].running()
+                for task in ("worker_setup", "electronic_jobs", "vendor_setup")
+            ),
+        )
+        app.config["DESKTOP_UPDATE_CHECKS"] = tools.automatic()
     app.register_blueprint(team_routes)
     app.register_blueprint(catalog_routes)
     app.register_blueprint(catalyst_routes)
@@ -563,6 +570,11 @@ def create_app(
             )
         return response
 
+    @app.post("/api/desktop/theme")
+    def save_theme() -> dict[str, str]:
+        """Remember an explicit appearance choice across desktop launches."""
+        return appearance.save()
+
     @app.post("/api/desktop/ping")
     def ping() -> Response:
         """An authenticated heartbeat keeps the browser fallback available."""
@@ -596,6 +608,7 @@ def create_app(
         import socket
 
         from chemrefine import worker_setup, worker_wheels
+        from chemrefine.gui.molecules import display_data
 
         initial = (
             _config_payload(config_path)
@@ -608,16 +621,14 @@ def create_app(
             "host": socket.gethostname(),
             "capabilities": platforms.capabilities(),
             "desktop": desktop,
+            "theme": appearance.preferred() if desktop else None,
             "update_checks": app.config.get("DESKTOP_UPDATE_CHECKS", False),
             "worker_catalog": worker_wheels.options() if desktop else {},
             "water_reference": workflows.slurm_reference() if desktop else None,
             "desktop_build": worker_setup.desktop_build() if desktop else None,
             "heartbeat": heartbeat is not None,
+            "chemistry": display_data(),  # Workflow previews also render in browser mode.
         }
-        if desktop:
-            from chemrefine.gui.molecules import display_data
-
-            payload["chemistry"] = display_data()
         if getattr(g, "issue_token", False):
             payload["session_token"] = token
         return jsonify(payload)

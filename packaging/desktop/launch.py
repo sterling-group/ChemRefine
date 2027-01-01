@@ -40,6 +40,7 @@ def prepare() -> Path:
 
 def self_test(exe: Path, workspace: Path) -> None:
     """Exercise the installed program with only disposable data, offline."""
+    os.environ["CHEMREFINE_NO_UPDATE_CHECK"] = "1"
     for area in ("CONFIG", "DATA", "STATE"):
         os.environ[f"XDG_{area}_HOME"] = str(workspace / area)
     os.environ.update(

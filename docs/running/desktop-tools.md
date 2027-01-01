@@ -11,6 +11,12 @@ A source or wheel installation provides diagnostics in Tools. It lacks the
 bundled application and worker checksums needed to install or switch engines.
 Install the desired Python extras in that environment directly if using a wheel.
 
+## Light and dark mode
+
+Use the sun and moon switch beside **Host details**. The first launch follows
+the system appearance. ChemRefine remembers your choice on this computer.
+Exported figures retain their original colors.
+
 ## Find work after a restart
 
 Open **Jobs** and search by profile, run ID, destination, or job number. Filter by
@@ -220,30 +226,60 @@ stored integrals at 0.735 Å. Its FCI reference includes nuclear repulsion.
 
 ## Updates and rollback
 
-**Tools → Updates** starts in manual mode. Choose **Check and notify** or
-**Check and download in the background** and save the preference to check
-on startup when the last successful check was at least 24 hours ago.
-Choose **Check for updates** for an immediate check. Only the matching
-edition, OS, architecture and installer format are considered.
+New standalone QUAC builds check the public releases of `quac88/ChemRefine`
+once a day, at startup and while the app stays open. You can keep working
+offline. A check requests release metadata and signatures from GitHub. No
+project files, workflow inputs or credentials are uploaded.
 
-An upgrade keeps an installer for the current revision before staging a
-new one. If the original is unavailable, keep a verified copy from the
-release page. The automatic path stops without a rollback copy. Personal
-projects, databases and workers are separate from the installation.
-[Back up your data](team.md#storage-and-recovery) before replacing a build.
+The first switch from an older preview such as r1002 requires a manual
+installation. Older builds do not contain the new publisher verification
+key. On a Mac, drag **ChemRefine.app** into Applications, eject the image
+and open the installed copy. Do not run from the disk image.
 
-- Preview releases use GitHub asset checksums. **Show verified download**
-  rechecks the bytes and reveals the folder. The user installs the file.
-- Signed channels check the publisher's update signature as well. Choose
-  **Open signed installer** after saving work. Honor any operating-system
-  prompts. Portable Linux archives open in their folder for manual installation.
-- To return to an older version, review the **Rollback** entry and use the
-  same installation process. Check the relevant worker, engine environments
-  and existing receipts after changing versions.
+### Choose when to download
 
-The desktop does not silently replace a running application. Restoring an
-installer does not reverse changes to scientific data or independently
-administered databases.
+In **Tools → Updates**, choose **Check and notify** (the new default),
+**Check manually**, or **Check and download in the background**, then
+**Save preferences**. Explicit choices survive upgrades. Choose
+**Check for updates** to check immediately. For an offline deployment,
+set `CHEMREFINE_NO_UPDATE_CHECK=1` before launch to suppress startup and
+periodic checks. You can still check manually.
+
+1. When a newer build is offered, choose **Review update**. **Later** dismisses
+   this session's notice. You can return through **Tools → Updates**.
+2. Choose **Download and verify** if the package is not already staged.
+   ChemRefine fetches the full installer for your operating system and
+   architecture. It checks the signature against the key bundled in your
+   app, then verifies file size and SHA-256. A matching cached package is
+   reused. Downloads never authorize installation.
+3. Save your work and finish active tasks, including local engine setup.
+   Inspect unresolved jobs in **Jobs** first.
+4. On a Mac, choose **Install on quit**, confirm, and wait for the ready
+   message. The app mounts the disk image read-only, verifies the bundle,
+   and prepares a separate copy next to the installed app. Choose
+   **Cancel installation** to keep the existing version. Otherwise quit
+   normally, then reopen ChemRefine. A forced quit does not apply the update.
+   If the destination isn't writable, choose **Open disk image instead**.
+5. On Windows and packaged Linux, **Open verified installer** starts the
+   system handoff. Follow the OS prompts. For portable Linux use **Show
+   verified download** and extract into a new folder.
+
+### Recovery
+
+The Mac checks the application seals and job state again after the window
+closes. A single filesystem exchange puts the new app in place and keeps
+the previous copy in a private hidden folder named `.ChemRefine-…` beside
+the app. In Finder, press Shift-Command-period to see hidden items. To
+restore, quit ChemRefine, move the new app aside and move the previous
+**ChemRefine.app** back into its original location. Only remove backup
+copies once you have tested the new build. Other installer paths keep a
+verified previous package where available. Check **Tools → Updates** for
+rollback packages.
+
+QUAC signs the update record. Apple notarization and Windows publisher
+signatures are separate. Respect system security prompts. Version changes
+do not undo edits to projects, databases or worker environments. [Back up
+your work](team.md#storage-and-recovery) before an upgrade.
 
 ## Prepare a support report
 

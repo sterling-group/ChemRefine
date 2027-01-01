@@ -80,7 +80,7 @@ def test_molecule_inspection_uses_supplied_bonds_and_keeps_atom_rows_read_only()
     assert abs(float(out["torsion"].strip("°"))) == 90
 
 
-def test_library_xyz_preview_does_not_draw_links_for_close_atoms():
+def test_library_xyz_preview_without_element_radii_does_not_invent_links():
     out = _run(r"""
       const gradient={addColorStop(){}};
       let links=0, atoms=0;

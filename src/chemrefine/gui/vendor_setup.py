@@ -155,6 +155,13 @@ class Session:
         except ValidationError:
             raise ConfigError("Check the installer request and try again.") from None
 
+    def running(self) -> bool:
+        """Report whether closing this window would interrupt program setup."""
+        with self._lock:
+            return self._state["phase"] not in _INACTIVE or bool(
+                self._thread and self._thread.is_alive()
+            )
+
     def _idle(self) -> None:
         """Guard file dialogs too, including simultaneous requests in two views."""
         if (

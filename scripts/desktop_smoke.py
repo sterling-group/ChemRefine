@@ -17,7 +17,10 @@ def main() -> None:
             os.environ[name] = temp
         # Mesa may otherwise create new shader cache files during WebKit shutdown.
         os.environ.update(
-            PYWEBVIEW_GUI="gtk", LIBGL_ALWAYS_SOFTWARE="1", MESA_SHADER_CACHE_DISABLE="true"
+            PYWEBVIEW_GUI="gtk",
+            LIBGL_ALWAYS_SOFTWARE="1",
+            MESA_SHADER_CACHE_DISABLE="true",
+            CHEMREFINE_NO_UPDATE_CHECK="1",
         )
         # Ubuntu 24.04's system GTK bindings match the Python 3.12 desktop job.
         if "--bundled" not in sys.argv:

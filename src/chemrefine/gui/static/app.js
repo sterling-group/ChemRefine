@@ -1104,6 +1104,7 @@ function jobCenter() {
 }
 
 function desktopTools() {
+  let updateCheckTimer;
   return {
     tools: {
       tab: "engines",
@@ -1121,6 +1122,11 @@ function desktopTools() {
       suites: [],
       releases: [],
       identity: null,
+      native_window: false,
+      publisher_key: false,
+      queued_update: "",
+      update_failure: "",
+      dismissed: "",
       preferences: null,
       channel: "preview",
       mode: "manual",
@@ -1863,6 +1869,12 @@ function desktopTools() {
           mode: value.preferences?.mode ?? "manual",
           channel: value.preferences?.channel ?? "preview",
         });
+        if (d.identity && d.mode !== "manual" && !updateCheckTimer) {
+          updateCheckTimer = setInterval(() => this.checkWhenDue(), 3600000);
+        } else if (d.mode === "manual" && updateCheckTimer) {
+          clearInterval(updateCheckTimer);
+          updateCheckTimer = undefined;
+        }
         if (
           this.page === "tools" &&
           value.program_guides?.length &&
@@ -1970,26 +1982,75 @@ function desktopTools() {
         ? ["preview"]
         : ["stable", "beta", "nightly"];
     },
+    upgradeOffer() {
+      return this.tools.releases.find((r) => r.action === "upgrade") || null;
+    },
+    async viewUpdate() {
+      if (this.page !== "tools") await this.showPage("tools");
+      if (this.page === "tools") this.vendorTab("updates");
+    },
+    canSwapMac(item) {
+      const d = this.tools;
+      return !!(
+        d.native_window &&
+        d.publisher_key &&
+        item?.authenticated &&
+        item.action === "upgrade" &&
+        d.identity?.channel === "preview" &&
+        d.identity.edition === "main" &&
+        d.identity.target.startsWith("macos-")
+      );
+    },
+    installerLabel(item) {
+      if (!item.downloaded) return "Download and verify";
+      if (this.canSwapMac(item)) return "Install on quit";
+      const app = this.tools.identity;
+      if (app?.portable || (app?.channel === "preview" && !item.authenticated))
+        return "Show verified download";
+      return "Open verified installer";
+    },
+    checkWhenDue() {
+      const d = this.tools;
+      if (
+        !this.desktopMode ||
+        !d.identity ||
+        d.busy ||
+        d.queued_update ||
+        !d.preferences ||
+        d.preferences.mode === "manual" ||
+        d.preferences.mode !== d.mode ||
+        d.preferences.channel !== d.channel ||
+        Date.now() / 1000 - d.preferences.checked < 86400
+      )
+        return;
+      return this.toolTask({ action: "due" });
+    },
     setUpdateMode() {
       const d = this.tools;
       if (this.page !== "tools" || d.busy || !this.preferenceChannels().includes(d.channel)) return;
       return this.toolTask({ action: "settings", channel: d.channel, mode: d.mode, confirm: true });
     },
-    updateAction(item) {
+    updateAction(item, manual = false) {
       const d = this.tools;
-      if (this.page !== "tools" || d.busy) return;
-      const action = item.downloaded ? "open" : "download";
-      const open = d.identity?.channel === "preview" || d.identity?.portable;
+      if (this.page !== "tools" || d.busy || d.queued_update) return;
+      const mac = this.canSwapMac(item);
+      const action = !item.downloaded ? "download" : mac && !manual ? "install-update" : "open";
+      const open =
+        (d.identity?.channel === "preview" && !item.authenticated) || d.identity?.portable;
       const detail =
-        action === "download"
-          ? "Download and verify " +
-            item.name +
-            "? For upgrades the current installer is saved for rollback first."
-          : open
-            ? "Recheck the checksum and show the installer folder? Finish local work before replacing the app."
-            : "Verify and open the signed installer for " +
-              item.build +
-              "? Save your work first. The operating system may require confirmation.";
+        action === "install-update"
+          ? "Install " +
+            item.build +
+            " when you quit ChemRefine? Save your work first. The current application will be kept for recovery. macOS may ask you to approve the new app."
+          : action === "download"
+            ? "Download and verify " +
+              item.name +
+              " from quac88/ChemRefine? Installation needs a separate confirmation."
+            : open
+              ? "Recheck the checksum and show the installer folder? Finish local work before replacing the app."
+              : "Verify and open the installer for " +
+                item.build +
+                "? Save your work first. The operating system may require confirmation.";
       if (!window.confirm(detail)) return;
       return this.toolTask({ action, revision: item.revision, sha256: item.sha256, confirm: true });
     },
@@ -3547,7 +3608,8 @@ function resultExplorer() {
       const sx = (i) => (list.length === 1 ? w / 2 : 16 + (i * (w - 32)) / (list.length - 1));
       const sy = (v) => (!range ? h / 2 : h - 24 - ((h - 46) * (v - chart.low)) / range);
       ctx.lineWidth = 1;
-      ctx.strokeStyle = "#d8e6ed";
+      const dark = this.theme === "dark";
+      ctx.strokeStyle = dark ? "#32475b" : "#d8e6ed";
       for (let i = 0; i < 4; i++) {
         const y = 22 + ((h - 46) * i) / 3;
         ctx.beginPath();
@@ -3557,7 +3619,7 @@ function resultExplorer() {
       }
       ctx.beginPath();
       ctx.lineWidth = 2;
-      ctx.strokeStyle = "#167b80";
+      ctx.strokeStyle = dark ? "#6bdfd2" : "#167b80";
       let gap = true;
       list.forEach((v, i) => {
         if (v === null) {
@@ -3571,7 +3633,7 @@ function resultExplorer() {
       ctx.stroke();
       list.forEach((v, i) => {
         if (v === null) return;
-        ctx.fillStyle = "#147c82";
+        ctx.fillStyle = dark ? "#6bdfd2" : "#147c82";
         ctx.beginPath();
         ctx.arc(sx(i), sy(v), list.length > 110 ? 1.2 : 3, 0, Math.PI * 2);
         ctx.fill();
@@ -3581,18 +3643,18 @@ function resultExplorer() {
       ctx.moveTo(x, 11);
       ctx.lineTo(x, h - 18);
       ctx.lineWidth = 1;
-      ctx.strokeStyle = "#204c77";
+      ctx.strokeStyle = dark ? "#8bcaff" : "#204c77";
       ctx.stroke();
       if (chart.value !== null) {
         ctx.beginPath();
         ctx.arc(x, sy(chart.value), 5, 0, Math.PI * 2);
-        ctx.fillStyle = "#154975";
+        ctx.fillStyle = dark ? "#8bcaff" : "#154975";
         ctx.fill();
         ctx.lineWidth = 2;
         ctx.strokeStyle = "#fff";
         ctx.stroke();
       }
-      ctx.fillStyle = "#466276";
+      ctx.fillStyle = dark ? "#c9d9ec" : "#466276";
       ctx.font = "11px system-ui";
       ctx.textAlign = "center";
       ctx.fillText("1", sx(0), h - 6);
@@ -3711,6 +3773,44 @@ function builder() {
     serverHost: "",
     capabilities: null,
     desktopMode: false,
+    theme: "light",
+    themeNotice: "",
+    themeSaving: false,
+    setTheme(mode) {
+      const dark =
+        mode === "dark" ||
+        (mode !== "light" && window.matchMedia?.("(prefers-color-scheme: dark)")?.matches);
+      this.theme = dark ? "dark" : "light";
+      if (globalThis.document?.documentElement) document.documentElement.dataset.theme = this.theme;
+    },
+    async toggleTheme() {
+      this.setTheme(this.theme === "dark" ? "light" : "dark");
+      this.themeNotice = "";
+      this.$nextTick?.(() => this.plotSeries());
+      if (!this.desktopMode) {
+        storage("localStorage", "setItem", "cr-theme", this.theme);
+        return;
+      }
+      // Native windows use a different port each time. Serialize writes so a slower
+      // first response cannot undo the last choice made while switching rapidly.
+      if (this.themeSaving) return;
+      this.themeSaving = true;
+      try {
+        let selected;
+        do {
+          selected = this.theme;
+          const saved = await this.api(
+            "POST",
+            "/api/desktop/theme",
+            { theme: selected },
+            { quiet: true },
+          );
+          this.themeNotice = saved?.theme === selected ? "" : "Theme could not be saved.";
+        } while (this.theme !== selected);
+      } finally {
+        this.themeSaving = false;
+      }
+    },
     workerCatalog: {},
     hostDetails: false,
     supports(feature) {
@@ -6478,13 +6578,70 @@ function builder() {
         this.library.copying = false;
       }
     },
-    // The workflow library provides Cartesian coordinates without connectivity.
+    // Library thumbnails only. Use the Geometry viewer's 3D distance criterion before
+    // projecting the first frame. These guides never become model bonds or bond orders.
+    seedGuides(atoms) {
+      const pairs = [];
+      for (const [i, a] of atoms.entries()) {
+        if (!a.radius) continue;
+        for (let j = i + 1; j < atoms.length; j++) {
+          const b = atoms[j];
+          if (!b.radius) continue;
+          const distance = Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+          // The H₃ scans start with H₂ at 0.74–0.76 Å and a distant H atom.
+          const limit = a.el === "H" && b.el === "H" ? 0.8 : 1.18 * (a.radius + b.radius);
+          if (distance > 0.32 && distance < limit) pairs.push([i, j]);
+        }
+      }
+      return pairs;
+    },
+    // The thumbnail cannot be rotated by hand. Prefer a view where the spheres
+    // do not eclipse one another or hide a bond end-on (e.g. the water seed).
+    seedView(points) {
+      const views = [
+        [0.64, -0.93],
+        [0.64, 0.93],
+        [-0.64, -0.93],
+        [-0.64, 0.93],
+        [0, 0],
+        [0, Math.PI / 2],
+        [Math.PI / 2, 0],
+      ];
+      let best = points,
+        leastOverlap = Infinity;
+      for (const [yaw, pitch] of views) {
+        const c = Math.cos(yaw),
+          s = Math.sin(yaw),
+          u = Math.cos(pitch),
+          v = Math.sin(pitch);
+        const view = points.map((a) => {
+          const t = a.x * s - a.z * c;
+          return { ...a, x: a.x * c + a.z * s, y: a.y * u + t * v, z: a.y * v - t * u };
+        });
+        let overlap = 0;
+        for (let i = 1; i < view.length && overlap < leastOverlap; i++) {
+          const a = view[i];
+          for (let j = 0; j < i; j++) {
+            const b = view[j];
+            const gap = Math.hypot(a.x - b.x, a.y - b.y) / (a.size + b.size);
+            overlap += Math.max(0, 1.5 - gap) ** 2;
+          }
+        }
+        if (overlap < leastOverlap) {
+          best = view;
+          leastOverlap = overlap;
+          if (!overlap) break;
+        }
+      }
+      return best;
+    },
     drawSeed(xyz) {
       if (!xyz) return;
       const canvas = this.$refs.seed;
       const ctx = canvas.getContext("2d");
       const { width, height } = canvas;
       ctx.clearRect(0, 0, width, height);
+      const dark = this.theme === "dark";
       const colors = {
         H: "#e7edf3",
         O: "#db5056",
@@ -6494,20 +6651,20 @@ function builder() {
         P: "#ed923d",
         Fe: "#ad634d",
       };
-      const atoms = xyz
-        .split("\n")
-        .slice(2)
-        .map((line) => {
-          const [el, ...coords] = line.trim().split(/\s+/);
-          const [x, y, z] = coords.map(Number);
-          return {
-            el,
-            x: 0.8 * x + 0.6 * z,
-            y: 0.6 * y + 0.8 * (0.6 * x - 0.8 * z),
-            z: 0.8 * y - 0.6 * (0.6 * x - 0.8 * z),
-          };
-        })
-        .sort((a, b) => a.z - b.z);
+      const lines = xyz.split("\n");
+      const count = Number(lines[0]);
+      if (!Number.isInteger(count) || count < 1 || count + 2 > lines.length) return;
+      const points = lines.slice(2, count + 2).map((line) => {
+        const [el, ...coords] = line.trim().split(/\s+/);
+        const [x, y, z] = coords.map(Number);
+        const [, radius, tint] = this.chemistry.elements[el] || [];
+        const size = el === "H" ? 0.205 : 0.32;
+        return { el, x, y, z, radius, size, color: colors[el] || tint || "#7395ac" };
+      });
+      if (points.some((a) => ![a.x, a.y, a.z].every(Number.isFinite))) return;
+      const atoms = this.seedView(points);
+      const guides = this.seedGuides(points).map(([i, j]) => [atoms[i], atoms[j]]);
+      atoms.sort((a, b) => a.z - b.z);
       const bounds = (key) => {
         const values = atoms.map((a) => a[key]);
         const min = Math.min(...values);
@@ -6534,19 +6691,66 @@ function builder() {
       const scale = Math.min((width - 90) / w, (height - 24) / h);
       const px = (a) => width / 2 + (a.x - cx) * scale;
       const py = (a) => height / 2 - (a.y - cy) * scale;
-      for (const a of atoms) {
-        // At dissociation limits even a hydrogen can be hundreds of Å from its partners.
-        const r = Math.max(atoms.length <= 8 ? 8 : 2, scale * (a.el === "H" ? 0.205 : 0.32));
-        const x = px(a),
-          y = py(a);
+      // Paint short cylinders behind both spheres, so the bond never obscures an atom.
+      ctx.lineCap = "round";
+      const diameter = Math.max(2.5, 0.14 * scale);
+      for (const [a, b] of guides.sort(([a, b], [c, d]) => a.z + b.z - c.z - d.z)) {
+        const dx = px(b) - px(a);
+        const dy = py(b) - py(a);
+        const length = Math.hypot(dx, dy);
+        if (length < 1) continue;
+        const nx = (dy * diameter) / (2 * length);
+        const ny = (-dx * diameter) / (2 * length);
+        const shade = ctx.createLinearGradient(px(a) - nx, py(a) - ny, px(a) + nx, py(a) + ny);
+        shade.addColorStop(0, dark ? "#7990a9" : "#526e87");
+        shade.addColorStop(0.6, dark ? "#d6e8f9" : "#b6cbdc");
+        shade.addColorStop(1, dark ? "#90a7bd" : "#607f99");
+        ctx.beginPath();
+        ctx.moveTo(px(a), py(a));
+        ctx.lineTo(px(b), py(b));
+        ctx.lineWidth = diameter;
+        ctx.strokeStyle = shade;
+        ctx.stroke();
+      }
+      const ball = (a, x, y, r) => {
         const surface = ctx.createRadialGradient(x - r * 0.32, y - r * 0.4, 0, x, y, r);
         surface.addColorStop(0, "#ffffff");
-        surface.addColorStop(0.48, colors[a.el] || "#7395ac");
+        surface.addColorStop(0.48, a.color);
         surface.addColorStop(1, a.el === "H" ? "#9eb0c4" : "#273f56");
         ctx.fillStyle = surface;
         ctx.beginPath();
         ctx.arc(x, y, r, 0, Math.PI * 2);
         ctx.fill();
+      };
+      for (const a of atoms) {
+        ball(a, px(a), py(a), Math.max(atoms.length <= 8 ? 8 : 2, scale * a.size));
+      }
+      // Keep a dissociated third atom at its true separation. Add a magnified
+      // key when the two remaining spheres hide their entire stick at this scale.
+      if (atoms.length === 3 && guides.length === 1) {
+        const [a, b] = guides[0];
+        const distance = Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+        if (distance * scale >= 16) return;
+        const x = width / 2;
+        const y = height / 2;
+        ctx.save();
+        ctx.fillStyle = dark ? "#152739" : "#f7fbff";
+        ctx.fillRect(x - 166, y - 87, 332, 174);
+        ctx.strokeStyle = dark ? "#94b6ce" : "#7493ac";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x - 166, y - 87, 332, 174);
+        ctx.lineWidth = 16;
+        ctx.beginPath();
+        ctx.moveTo(x - 53, y - 21);
+        ctx.lineTo(x + 53, y - 21);
+        ctx.stroke();
+        ball(a, x - 53, y - 21, 36);
+        ball(b, x + 53, y - 21, 36);
+        ctx.font = "25px system-ui";
+        ctx.textAlign = "center";
+        ctx.fillStyle = dark ? "#deedff" : "#26465d";
+        ctx.fillText(`Detail · ${a.el}–${b.el} · ${distance.toFixed(3)} Å`, x, y + 56);
+        ctx.restore();
       }
     },
 
@@ -6772,6 +6976,7 @@ function builder() {
       } catch {
         // Connection refused — a dead port, not the docs copy; handled below.
       }
+      this.setTheme(data?.desktop ? data.theme : storage("localStorage", "getItem", "cr-theme"));
       if (status === 401) {
         this.fatal = this.token
           ? "This tab's session token is stale — the server was restarted. Open the " +

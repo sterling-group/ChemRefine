@@ -1,0 +1,141 @@
+/* Set the browser canvas and native controls as well as the application palette.
+   The original light colors remain the fallbacks in each workspace. */
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --night-bg: #0d1620;
+  --night-panel: #152231;
+  --night-layer: #1e2e41;
+  --night-hover: #263a50;
+  --night-focus: #204261;
+  --night-edge: #32475b;
+  --night-rule: #293d51;
+  --night-rim: #4c6c89;
+  --night-ink: #e9f1ff;
+  --night-body: #c9d9ec;
+  --night-muted: #9eb4cb;
+  --night-blue: #8bcaff;
+  --night-teal: #6bdfd2;
+  --night-green: #8fe0b2;
+  --night-gold: #ffc07d;
+  --night-red: #ffa5ad;
+  --night-purple: #c2b2ff;
+  --night-aqua-fill: #113b40;
+  --night-green-fill: #173a35;
+  --night-gold-fill: #433324;
+  --night-red-fill: #472836;
+  --night-purple-fill: #302e51;
+  --night-action: #196798;
+  --night-action-teal: #0c706c;
+  --night-frost: #152231ed;
+  --night-reflection: #b6ccef0a;
+  --night-reflection-fade: #b6ccef00;
+  --night-brand: #a9d9ff;
+  --brand-navy: var(--night-brand);
+  background: var(--bg);
+}
+:root[data-theme="dark"] body {
+  accent-color: var(--night-teal);
+}
+:root[data-theme="dark"] body::before {
+  opacity: 0.11;
+}
+:root[data-theme="dark"] ::placeholder {
+  color: var(--night-muted);
+  opacity: 1;
+}
+:root[data-theme="dark"] a {
+  color: var(--night-blue);
+}
+:root[data-theme="dark"] dialog {
+  color: var(--ink);
+  background: var(--panel);
+}
+:root[data-theme="dark"] :focus-visible {
+  outline-color: var(--night-blue);
+}
+:root[data-theme="dark"]
+  :is(input, select, textarea):not(
+    [type="checkbox"],
+    [type="radio"],
+    [type="range"],
+    [type="color"],
+    #yaml
+  ) {
+  background-color: var(--night-bg);
+  border-color: var(--night-rim);
+  color: var(--night-ink);
+}
+:root[data-theme="dark"] :is(input, select, textarea):focus-visible {
+  outline: 2px solid var(--night-blue);
+  outline-offset: 1px;
+}
+:root[data-theme="dark"] .cr-desktop header .brand img {
+  filter: brightness(1.6);
+}
+:root[data-theme="dark"] .ct-sites button b {
+  color: var(--night-bg);
+}
+:root[data-theme="dark"] .cr-desktop .workspace-nav button:hover {
+  background: var(--night-hover);
+  color: var(--night-ink);
+}
+:root[data-theme="dark"] .cr-desktop .workspace-nav button[aria-pressed="true"] {
+  background: var(--night-aqua-fill);
+  color: var(--night-teal);
+}
+:root[data-theme="dark"] .cr-desktop .host-toggle::before {
+  background: var(--night-teal);
+}
+:root[data-theme="dark"] :is(.preview-top, .ms-scene) {
+  background:
+    radial-gradient(#8fb0cb42 0.85px, transparent 1px) 0 0 / 18px 18px,
+    linear-gradient(115deg, #142c3a, #1e344b);
+}
+
+.appearance-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+header .theme-switch {
+  display: inline-flex;
+  flex: none;
+  padding: 3px;
+  gap: 2px;
+  background: var(--bg);
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  align-items: center;
+}
+.theme-switch svg {
+  width: 28px;
+  height: 26px;
+  padding: 5px 6px;
+  border-radius: 999px;
+}
+.theme-switch[aria-checked="false"] svg:first-child,
+.theme-switch[aria-checked="true"] svg:last-child {
+  background: var(--night-focus, #fff);
+  color: var(--night-blue, #135777);
+  box-shadow: 0 1px 3px #0a223c30;
+}
+.theme-switch:hover {
+  border-color: var(--muted);
+}
+.theme-note {
+  font-size: 12px;
+  color: var(--warn);
+}
+@media (max-width: 480px) {
+  .cr-desktop header .brand img {
+    width: 44px;
+  }
+  .appearance-tools {
+    gap: 6px;
+  }
+}

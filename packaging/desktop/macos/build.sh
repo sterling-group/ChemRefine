@@ -155,4 +155,11 @@ mounted=0
     fi
 )
 codesign --verify --deep --strict "$installed"
+if [[ ${QUAC_STERLING_SOURCE:-} == 1 ]]; then
+    # Exercise the actual updater against a disposable installation, after the
+    # image has passed the native launch checks. Neither copy is executed here.
+    env -i HOME="$work/home" TMPDIR="$work/temp" PATH=/usr/bin:/bin LANG=en_US.UTF-8 \
+        "$installed/Contents/Resources/python/bin/python3" -I -B -X utf8 \
+        "$here/check_update.py" "$installed" "$image"
+fi
 mv "$image" "$out/$stem.dmg"

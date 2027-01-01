@@ -1,4 +1,4 @@
-"""Opt-in desktop updates, isolated by edition. Never replace a running application."""
+"""QUAC release checks and verified, user-approved installation handoffs."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
 from packaging.version import Version
@@ -23,6 +23,9 @@ from pydantic import Field
 from chemrefine import compute, io, paths, portable_files
 from chemrefine import remote_wire as wire
 from chemrefine.errors import ConfigError
+
+if TYPE_CHECKING:
+    from chemrefine.desktop_macos import Prepared
 
 Channel = Literal["stable", "beta", "nightly", "preview"]
 Edition = Literal["main", "python"]
@@ -44,6 +47,7 @@ class Desktop(wire.Record):
     channel: Channel = "preview"
     public_key: wire.Digest | None = None
     portable: bool = False
+    check_daily: bool = False
 
 
 class Artifact(wire.Record):
@@ -84,7 +88,7 @@ class Offer(wire.Record):
 
 
 class Preferences(wire.Record):
-    """Checking and staging are separate opt-ins. Installation always requires a decision."""
+    """A background check never authorizes installation."""
 
     channel: Channel
     mode: Literal["manual", "notify", "download"] = "manual"
@@ -104,6 +108,7 @@ def identity() -> Desktop:
             revision=raw["revision"],
             channel=raw.get("channel", "preview"),
             public_key=raw.get("update_public_key"),
+            check_daily=raw.get("check_daily", False),
             portable=raw["target"] == "linux-x86_64"
             and Path(sys.prefix).parent.parent != Path("/opt"),
         )
@@ -133,12 +138,14 @@ def _private(folder: Path) -> None:
 
 
 def settings(app: Desktop) -> Preferences:
-    """An unconfigured desktop stays offline."""
+    """Honor saved preferences, including explicit manual-only choices on earlier builds."""
     path = _home(app) / "preferences.json"
     if io.absent(path):
-        return Preferences(channel=app.channel)
+        return Preferences(channel=app.channel, mode="notify" if app.check_daily else "manual")
     prefs = wire.load(path, Preferences)
-    if prefs.revision and prefs.revision != app.revision:
+    if (prefs.revision and prefs.revision != app.revision) or (
+        app.channel == "preview" and app.public_key and any(not r.signature for r in prefs.offers)
+    ):
         return Preferences(channel=prefs.channel, mode=prefs.mode)
     for offer in prefs.offers:
         _trusted(app, offer)
@@ -153,6 +160,30 @@ def configure(app: Desktop, prefs: Preferences) -> None:
     with io.user_write(root):
         _private(root)
         wire.save(root / "preferences.json", prefs)
+
+
+class _Attempt(wire.Record):
+    """Remember a failed handoff for the original revision only."""
+
+    current: str = Field(pattern="^[0-9a-f]{40}$")
+    build: str = Field(pattern="^" + _BUILD + "$", max_length=48)
+
+
+def record_failure(app: Desktop, offer: Offer) -> None:
+    """Record a failed exchange without storing a local path or process error."""
+    root = _home(app)
+    with io.user_write(root):
+        _private(root)
+        wire.save(root / "attempt.json", _Attempt(current=app.revision, build=offer.build))
+
+
+def last_failure(app: Desktop) -> str:
+    """Warn on the next launch if the application could not install on quit."""
+    note = _home(app) / "attempt.json"
+    if io.absent(note):
+        return ""
+    attempt = wire.load(note, _Attempt)
+    return attempt.build if attempt.current == app.revision else ""
 
 
 @contextmanager
@@ -207,9 +238,9 @@ def _read(url: str, limit: int) -> bytes:
 
 def _trusted(app: Desktop, offer: Offer) -> None:
     """Authenticate signed packages before staging and again before opening, including rollback."""
-    if app.channel == offer.channel == "preview":
-        return
-    if not app.public_key or offer.channel == "preview" or app.channel == "preview":
+    if app.channel == offer.channel == "preview" and not app.public_key:
+        return  # Legacy preview builds can only reveal files, never install them.
+    if not app.public_key or (offer.channel == "preview") != (app.channel == "preview"):
         raise ConfigError("Missing trusted update key or incompatible channel.")
     from nacl.exceptions import BadSignatureError
     from nacl.signing import VerifyKey
@@ -260,6 +291,15 @@ def _candidate(app: Desktop, channel: Channel, release: dict[str, Any]) -> Offer
     tag = f"desktop-{app.edition}-{middle}{rev[:12]}"
     if release["tag_name"] != tag or release["prerelease"] != (channel != "stable"):
         return None
+    if channel == "preview" and app.public_key:
+        # Legacy releases predate publisher signatures. Never let an unsigned
+        # installer from an old cache or an unrelated release become executable.
+        proofs = [a for a in release["assets"] if a["name"] == "desktop-update.json"]
+        if not markers or len(proofs) != 1 or proofs[0].get("state") != "uploaded":
+            return None
+        proof_url = f"https://github.com/{_REPO}/releases/download/{tag}/desktop-update.json"
+        if proofs[0].get("browser_download_url") != proof_url:
+            return None
     names = []
     for item in release["assets"]:
         ext = r"tar\.gz" if app.portable else "(dmg|exe|deb)"
@@ -272,6 +312,10 @@ def _candidate(app: Desktop, channel: Channel, release: dict[str, Any]) -> Offer
     if len(names) != 1:
         return None
     build, asset = names[0]
+    if not isinstance(asset.get("digest"), str) or not re.fullmatch(
+        "sha256:[a-f0-9]{64}", asset["digest"]
+    ):
+        return None
     details = Artifact(size=asset["size"], sha256=asset["digest"].removeprefix("sha256:"))
     offer = Offer(build=build, revision=rev, channel=channel, artifact=details)
     if asset["state"] != "uploaded" or asset["browser_download_url"] != offer.url(app):
@@ -281,7 +325,7 @@ def _candidate(app: Desktop, channel: Channel, release: dict[str, Any]) -> Offer
 
 def _signed(app: Desktop, offer: Offer) -> Offer:
     """Download only a candidate's small signed envelope, never an executable on check."""
-    if offer.channel != "preview":
+    if offer.channel != "preview" or app.public_key:
         url = offer.url(app).rsplit("/", 1)[0] + "/desktop-update.json"
         envelope = compute.decode_object(_read(url, 65536))
         offer = Offer(
@@ -336,32 +380,36 @@ def stage(app: Desktop, offer: Offer, progress: Progress) -> None:
     dest = _location(app, offer)
     with io.user_write(dest):
         _private(dest.parent)
-        if io.absent(dest) or io.absent(dest.parent / "receipt.json"):
-            with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
-                scratch = Path(tmp) / "payload"
-                total = offer.artifact.size
-                with (
-                    _response(offer.url(app)) as source,
-                    os.fdopen(portable_files.open_private(scratch, exclusive=True), "wb") as output,
-                ):
-                    remaining = total
-                    while remaining:
-                        block = source.read(min(remaining, 1024**2))
-                        if not block:
-                            raise ConfigError(
-                                "Download incomplete. The installed app was not changed."
-                            )
-                        output.write(block)
-                        remaining -= len(block)
-                        progress(
-                            f"{offer.build} · {100 * (total - remaining) // total}% downloaded"
-                        )
-                    if source.read(1):
-                        raise ConfigError("Unexpected bytes after the update package.")
-                    output.flush()
-                    os.fsync(output.fileno())
-                _verify(scratch, offer.artifact)
-                scratch.replace(dest)
+        if not io.absent(dest) and not io.absent(dest.parent / "receipt.json"):
+            try:
+                _verify(dest, offer.artifact)
+            except ConfigError:
+                # A damaged file may be replaced only by a freshly verified copy.
+                pass
+            else:
+                wire.save(dest.parent / "receipt.json", offer)
+                return
+        with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+            scratch = Path(tmp) / "payload"
+            total = offer.artifact.size
+            with (
+                _response(offer.url(app)) as source,
+                os.fdopen(portable_files.open_private(scratch, exclusive=True), "wb") as output,
+            ):
+                remaining = total
+                while remaining:
+                    block = source.read(min(remaining, 1024**2))
+                    if not block:
+                        raise ConfigError("Download incomplete. The installed app was not changed.")
+                    output.write(block)
+                    remaining -= len(block)
+                    progress(f"{offer.build} · {100 * (total - remaining) // total}% downloaded")
+                if source.read(1):
+                    raise ConfigError("Unexpected bytes after the update package.")
+                output.flush()
+                os.fsync(output.fileno())
+            _verify(scratch, offer.artifact)
+            scratch.replace(dest)
         _verify(dest, offer.artifact)
         wire.save(dest.parent / "receipt.json", offer)
 
@@ -376,6 +424,8 @@ def cached(app: Desktop) -> list[Offer]:
                 offer = wire.load(note, Offer)
                 if offer.revision != folder.name:
                     raise ConfigError("Update receipt does not match its folder.")
+                if app.channel == "preview" and app.public_key and not offer.signature:
+                    continue
                 if (offer.channel == "preview") == (app.channel == "preview"):
                     _trusted(app, offer)
                     saved.append(offer)
@@ -393,6 +443,7 @@ def describe(app: Desktop, offer: Offer) -> dict[str, Any]:
     )
     return {
         "revision": offer.revision,
+        "authenticated": bool(app.public_key and offer.signature),
         "build": offer.build,
         "channel": offer.channel,
         "name": offer.filename(app),
@@ -409,7 +460,9 @@ def open_installer(app: Desktop, offer: Offer) -> None:
     _trusted(app, offer)
     file = _location(app, offer)
     _verify(file, offer.artifact)
-    path = file.parent if app.channel == "preview" or app.portable else file
+    path = (
+        file.parent if (app.channel == "preview" and not app.public_key) or app.portable else file
+    )
     if sys.platform == "win32":
         os.startfile(str(path))  # type: ignore[attr-defined]  # noqa: S606
     else:
@@ -421,3 +474,22 @@ def open_installer(app: Desktop, offer: Offer) -> None:
             stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
+
+
+def prepare_mac(app: Desktop, offer: Offer) -> Prepared:
+    """Require the exact publisher-approved build before mounting a downloaded image."""
+    from chemrefine import desktop_macos
+
+    if (
+        not app.public_key
+        or app.edition != "main"
+        or app.channel != "preview"
+        or app.target not in ("macos-arm64", "macos-x86_64")
+        or offer.revision == app.revision
+        or _order(offer.build) <= _order(app.build)
+    ):
+        raise ConfigError("Install on quit requires a newer, signed QUAC Mac update.")
+    _trusted(app, offer)
+    image = _location(app, offer)
+    _verify(image, offer.artifact)
+    return desktop_macos.prepare(app, offer, image)

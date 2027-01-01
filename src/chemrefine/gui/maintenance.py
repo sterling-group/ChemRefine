@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import secrets
 import threading
 import time
@@ -11,8 +12,8 @@ from typing import Any, Literal
 
 from pydantic import Field, ValidationError
 
+from chemrefine import desktop_macos, engine_programs, environments, qualification
 from chemrefine import desktop_updates as updates
-from chemrefine import engine_programs, environments, qualification
 from chemrefine import remote_wire as wire
 from chemrefine.errors import ChemRefineError, ConfigError
 from chemrefine.gui import engine_setup, jobs, program_setup
@@ -50,7 +51,7 @@ class _Settings(wire.Record):
 class _Asset(wire.Record):
     """Bind a download or OS handoff to the specific displayed artifact."""
 
-    action: Literal["download", "open"]
+    action: Literal["download", "open", "install-update"]
     revision: str = Field(pattern=r"^[0-9a-f]{40}$")
     sha256: wire.Digest
     confirm: Literal[True]
@@ -63,6 +64,11 @@ class Session:
         self._lock = threading.RLock()
         self._view: Row = {"busy": False, "message": "", "operation": "", "action": "idle"}
         self._offers: list[updates.Offer] = []
+        self._queued: tuple[updates.Desktop, updates.Offer, desktop_macos.Prepared] | None = None
+        self._closing = False
+        self._last_attempt = 0
+        self._native = False
+        self._occupied: Callable[[], bool] = lambda: False
         self._report: Row | None = None
         self._reports: list[Row] = []
         self._review: engine_setup.Review | None = None
@@ -81,15 +87,24 @@ class Session:
                 self._programs = None
             return result
 
+    def bind_window(self, *, native: bool, occupied: Callable[[], bool]) -> None:
+        """Bind local activity checks without giving the webview control of their result."""
+        self._native = native
+        self._occupied = occupied
+
     def automatic(self) -> bool:
-        """Only check on startup after opt-in. A failed or absent setup never stops startup."""
+        """Fetch at most once a day; an offline launch must always remain usable."""
         try:
+            if os.environ.get("CHEMREFINE_NO_UPDATE_CHECK") == "1":
+                return False
             app = updates.identity()
             prefs = updates.settings(app)
             self._offers = prefs.offers
             if prefs.mode == "manual":
                 return False
-            if int(time.time()) - prefs.checked >= 86400:
+            now = int(time.time())
+            if now - max(prefs.checked, self._last_attempt) >= 86400:
+                self._last_attempt = now
                 self.request({"action": "check"})
             return True
         except (OSError, ChemRefineError):
@@ -101,6 +116,8 @@ class Session:
         if self._review and time.monotonic() >= self._review.expires:
             self._review = None
         view.update(
+            native_window=self._native,
+            queued_update=self._queued[1].build if self._queued else "",
             engine_batch=self._batch,
             engine_review=self._review.token if self._review and not view["busy"] else "",
             program_report=self._programs,
@@ -129,6 +146,8 @@ class Session:
             items = {v.revision: v for v in [*cached, *self._offers]}
             view.update(
                 identity=app.model_dump(exclude={"public_key"}),
+                publisher_key=bool(app.public_key),
+                update_failure=updates.last_failure(app),
                 preferences=updates.settings(app).model_dump(exclude={"offers", "revision"}),
                 releases=[updates.describe(app, v) for v in items.values()],
                 inventory=environments.inventory(),
@@ -156,6 +175,22 @@ class Session:
                 return self._snapshot()
             if self._view["busy"]:
                 raise ConfigError("Another maintenance task is already running.")
+            if self._closing:
+                raise ConfigError("ChemRefine is closing.")
+            if body == {"action": "due"}:
+                if not self._queued:
+                    self.automatic()
+                return self._snapshot()
+            if self._queued:
+                if (
+                    body == {"action": "cancel-update", "confirm": True}
+                    and body.get("confirm") is True
+                ):
+                    self._queued[2].cancel()
+                    self._queued = None
+                    self._view.update(message="Update cancelled. The verified download is saved.")
+                    return self._snapshot()
+                raise ConfigError("Cancel the pending update or quit to install it.")
             # Reject package operations before starting work or saving preferences.
             app = updates.identity()
             if body != {"action": "check"}:
@@ -186,7 +221,7 @@ class Session:
                         self._programs = None
                         self._checked = None
                         body = {"action": kind, "query": query}
-                    elif kind in ("download", "open"):
+                    elif kind in ("download", "open", "install-update"):
                         _Asset.model_validate(body)
                     elif kind == "check-local":
                         body = _LocalChecks.model_validate(body).model_dump()
@@ -214,7 +249,7 @@ class Session:
 
     def _stage(self, app: updates.Desktop, target: updates.Offer) -> str:
         """Retain the original installer before downloading an upgrade."""
-        if updates.describe(app, target)["action"] == "upgrade":
+        if updates.describe(app, target)["action"] == "upgrade" and not self._direct(app):
             original = next(
                 (v for v in [*self._offers, *updates.cached(app)] if v.revision == app.revision),
                 None,
@@ -226,6 +261,49 @@ class Session:
             updates.stage(app, original, self._progress)
         updates.stage(app, target, self._progress)
         return "Download verified. Review the installer before changing the application."
+
+    def _direct(self, app: updates.Desktop) -> bool:
+        """The native Mac installer keeps the old application instead of a second DMG."""
+        return bool(
+            self._native
+            and app.public_key
+            and app.channel == "preview"
+            and app.edition == "main"
+            and app.target.startswith("macos-")
+        )
+
+    def _require_idle(self) -> None:
+        """Decline a handoff while a job, installation or unresolved receipt needs attention."""
+        if self._occupied():
+            raise ConfigError("Finish active calculations and setup before updating.")
+        current = jobs.overview()
+        if current["warnings"] or any(
+            r["active"] or r["state"] == "unresolved" for r in current["rows"]
+        ):
+            raise ConfigError("Review active or incomplete jobs before opening the installer.")
+
+    def shutdown(self, *, normal: bool) -> None:
+        """Consume a pending Mac handoff once, after a clean close with no active work."""
+        with self._lock:
+            self._closing = True
+            queued, self._queued = self._queued, None
+        if not queued:
+            return
+        app, offer, prepared = queued
+        try:
+            if not normal or self._view["busy"] or not self._direct(app):
+                prepared.cancel()
+                return
+            self._require_idle()
+            if updates.identity() != app:
+                raise ConfigError("The running installation changed.")
+            prepared.exchange(app, offer)
+        except Exception:
+            # A failed update must never launch the browser fallback or open another job.
+            with contextlib.suppress(Exception):
+                prepared.cancel()
+            with contextlib.suppress(Exception):
+                updates.record_failure(app, offer)
 
     def _local_checks(self, body: Row) -> str:
         """Run only the installed CPU suite catalog and exactly the approved downloads."""
@@ -347,14 +425,20 @@ class Session:
             if (item.revision, item.artifact.sha256) == (body["revision"], body["sha256"]):
                 if action == "download":
                     return self._stage(app, item)
-                if app.channel != "preview" and not app.portable:
-                    current = jobs.overview()
-                    if current["warnings"] or any(
-                        r["active"] or r["state"] == "unresolved" for r in current["rows"]
-                    ):
-                        raise ConfigError(
-                            "Review active or incomplete jobs before opening the installer."
-                        )
+                if action == "install-update":
+                    if not self._direct(app):
+                        raise ConfigError("Open the installed Mac desktop to apply this update.")
+                    self._require_idle()
+                    self._progress("Preparing the application. Keep this window open.")
+                    prepared = updates.prepare_mac(app, item)
+                    with self._lock:
+                        if self._closing:
+                            prepared.cancel()
+                            return "Update cancelled."
+                        self._queued = (app, item, prepared)
+                    return "Ready. Quit ChemRefine normally to install, then reopen it."
+                if (app.public_key or app.channel != "preview") and not app.portable:
+                    self._require_idle()
                 updates.open_installer(app, item)
                 return "Opened the verified download. Existing projects and workers are unchanged."
         raise ConfigError("This release changed or expired. Check for updates again.")

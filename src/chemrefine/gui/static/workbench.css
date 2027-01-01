@@ -1,10 +1,10 @@
 /* Molecular workspace. Keep form and scene rules local to the desktop. */
 .ms {
-  --ocean: #00756e;
-  --ink: #143650;
-  --dim: #506b80;
-  --line: #d8e4ea;
-  --hot: #af461b;
+  --ocean: var(--night-teal, #00756e);
+  --ink: var(--night-ink, #143650);
+  --dim: var(--night-muted, #506b80);
+  --line: var(--night-edge, #d8e4ea);
+  --hot: var(--night-gold, #af461b);
   color: var(--ink);
   font-size: 14px;
   line-height: 1.48;
@@ -32,7 +32,7 @@
   gap: 16px;
 }
 .ms-card {
-  background: white;
+  background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 16px;
   overflow: hidden;
@@ -75,10 +75,10 @@
   font: inherit;
   font-size: 13px;
   line-height: 1.35;
-  background: #fff;
-  color: #22445d;
+  background: var(--panel);
+  color: var(--night-ink, #22445d);
   border-radius: 8px;
-  border: 1px solid #cbdbe3;
+  border: 1px solid var(--night-edge, #cbdbe3);
   padding: 8px 11px;
   min-height: 35px;
   margin: 0;
@@ -120,8 +120,8 @@
 }
 .ms button:hover:not(:disabled) {
   color: var(--ocean);
-  border-color: #76c4ba;
-  background: #f2fbf9;
+  border-color: var(--night-teal, #76c4ba);
+  background: var(--night-aqua-fill, #f2fbf9);
 }
 .ms button:disabled {
   opacity: 0.56;
@@ -129,29 +129,29 @@
 }
 .ms :is(button.ms-primary, button.ms-primary:hover:not(:disabled)) {
   color: white;
-  background: var(--ocean);
+  background: var(--night-action-teal, var(--ocean));
   border-color: var(--ocean);
 }
 .ms button.ms-primary:hover:not(:disabled) {
   background: #095958;
 }
 .ms button.ms-link {
-  color: #006e6c;
+  color: var(--night-teal, #006e6c);
   border-color: transparent;
   padding: 3px 4px;
   background: transparent;
   min-height: 26px;
 }
 .ms button[aria-pressed="true"] {
-  background: #e2f5f0;
-  color: #006458;
-  border-color: #70b9ae;
+  background: var(--night-aqua-fill, #e2f5f0);
+  color: var(--night-teal, #006458);
+  border-color: var(--night-teal, #70b9ae);
 }
 .ms input:focus,
 .ms textarea:focus,
 .ms select:focus,
 .ms canvas:focus-visible {
-  outline: 2px solid #008878;
+  outline: 2px solid var(--night-teal, #008878);
   outline-offset: -2px;
 }
 .ms button .cr-icon {
@@ -194,7 +194,7 @@
   font-size: 18px;
   font-weight: 550;
   font-variant-numeric: tabular-nums;
-  color: #315472;
+  color: var(--night-body, #315472);
 }
 .ms .ms-note,
 .ms .ms-warning {
@@ -203,12 +203,12 @@
   margin: 10px 0 0;
   border-radius: 8px;
   font-size: 13px;
-  background: #edf7f8;
-  color: #164e5b;
+  background: var(--night-aqua-fill, #edf7f8);
+  color: var(--night-teal, #164e5b);
 }
 .ms .ms-warning {
-  background: #ffefdd;
-  color: #89421c;
+  background: var(--night-gold-fill, #ffefdd);
+  color: var(--night-gold, #89421c);
 }
 .ms .ms-note p {
   margin: 6px 0;
@@ -236,9 +236,13 @@
   flex: auto;
   height: clamp(335px, 53vh, 650px);
   background:
-    radial-gradient(circle at 54% 43%, #fff9 0%, #fff1 62%),
+    radial-gradient(
+      circle at 54% 43%,
+      var(--night-reflection, #fff9) 0%,
+      var(--night-reflection-fade, #fff1) 62%
+    ),
     radial-gradient(#63859c32 0.8px, transparent 1px) 0 0 / 18px 18px,
-    linear-gradient(125deg, #edf7f8, #f6f9ff);
+    linear-gradient(125deg, var(--night-aqua-fill, #edf7f8), var(--night-layer, #f6f9ff));
   border-bottom: 1px solid var(--line);
 }
 .ms-overview .ms-scene {
@@ -287,7 +291,7 @@
   pointer-events: none;
   font-weight: 600;
   color: var(--ocean);
-  background: white;
+  background: var(--panel);
   border-radius: 6px;
   padding: 4px 8px;
 }
@@ -295,8 +299,8 @@
   min-height: 29px;
   padding: 5px 8px;
   font-size: 12px;
-  border-color: #c7d9e1;
-  background: #ffffffed;
+  border-color: var(--night-rim, #c7d9e1);
+  background: var(--night-frost, #ffffffed);
 }
 .ms-viewtools button:not(:last-child) {
   font-size: 18px;
@@ -308,7 +312,7 @@
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-  color: #315572;
+  color: var(--night-body, #315572);
   pointer-events: none;
 }
 .ms .ms-gap {
@@ -384,7 +388,7 @@
   top: 24px;
   bottom: 24px;
   left: calc(50% - 24px);
-  border-left: 1.5px solid #627f96;
+  border-left: 1.5px solid var(--night-blue, #627f96);
 }
 .ms-arrow:before,
 .ms-arrow:after {
@@ -394,7 +398,7 @@
   position: absolute;
   left: -4px;
   top: 0;
-  border: solid #627f96;
+  border: solid var(--night-blue, #627f96);
   border-width: 1.5px 1.5px 0 0;
   transform: rotate(-45deg);
 }
@@ -405,7 +409,7 @@
 }
 .ms button.ms-homo,
 .ms .ms-homo-metric b {
-  color: #00756c;
+  color: var(--night-teal, #00756c);
 }
 .ms button.ms-lumo,
 .ms .ms-lumo-metric b {
@@ -419,12 +423,12 @@
   flex: auto;
 }
 .ms-cubes button.ms-homo {
-  background: #f0faf7;
-  border-color: #b9dfda;
+  background: var(--night-aqua-fill, #f0faf7);
+  border-color: var(--night-rim, #b9dfda);
 }
 .ms-cubes button.ms-lumo {
-  background: #fff7f0;
-  border-color: #f3d6bd;
+  background: var(--night-gold-fill, #fff7f0);
+  border-color: var(--night-rim, #f3d6bd);
 }
 .ms-cubes svg {
   height: 20px;
@@ -458,7 +462,7 @@
 }
 .ms .ms-smiles {
   display: block;
-  background: #f1f6f8;
+  background: var(--night-layer, #f1f6f8);
   padding: 9px 11px;
   border-radius: 6px;
   margin-top: 12px;
@@ -466,7 +470,7 @@
   white-space: pre-wrap;
 }
 .ms .ms-switch {
-  background: #eef4f7;
+  background: var(--night-layer, #eef4f7);
   padding: 4px;
   border-radius: 10px;
 }
@@ -476,7 +480,7 @@
   flex: auto;
 }
 .ms-switch button[aria-pressed="true"] {
-  background: white;
+  background: var(--panel);
   color: var(--ocean);
   box-shadow: 0 1px 4px #12385b1a;
 }
@@ -496,7 +500,7 @@
   color: var(--dim);
 }
 .ms-metrics div {
-  background: #f3f7fa;
+  background: var(--night-layer, #f3f7fa);
   padding: 10px 13px;
   border-radius: 8px;
   font-variant-numeric: tabular-nums;
@@ -559,7 +563,7 @@
   border-bottom: 1px solid var(--line);
 }
 .ms-selected {
-  background: #edf6f8;
+  background: var(--night-aqua-fill, #edf6f8);
 }
 .ms-pin {
   display: grid;

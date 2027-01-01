@@ -8,8 +8,8 @@
   gap: 11px;
 }
 .ms.de-dash > button:nth-child(4) > svg {
-  background: #ede9fa;
-  color: #6350a0;
+  background: var(--night-purple-fill, #ede9fa);
+  color: var(--night-muted, #6350a0);
 }
 .ms.de-builder .ms-toolbar {
   padding: 9px;
@@ -42,7 +42,7 @@
 .ct-legend {
   padding: 8px 15px;
   border-bottom: 1px solid var(--line);
-  background: #f9fbfd;
+  background: var(--night-layer, #f9fbfd);
 }
 .ms .ct-legend button {
   padding: 5px 9px;
@@ -50,16 +50,16 @@
   min-height: 29px;
 }
 .ct-free {
-  --site: #00736b;
-  --tint: #e0f6f0;
+  --site: var(--night-teal, #00736b);
+  --tint: var(--night-aqua-fill, #e0f6f0);
 }
 .ct-filled {
-  --site: #25496d;
-  --tint: #e7eff7;
+  --site: var(--night-blue, #25496d);
+  --tint: var(--night-layer, #e7eff7);
 }
 .ct-gold {
-  --site: #ad510f;
-  --tint: #fff0d7;
+  --site: var(--night-gold, #ad510f);
+  --tint: var(--night-gold-fill, #fff0d7);
 }
 .ct-legend span {
   display: flex;
@@ -78,7 +78,7 @@
   border-radius: 50%;
 }
 .ct-legend span.ct-free:before {
-  background: white;
+  background: var(--panel);
 }
 .ct-panel {
   padding: 18px;
@@ -104,8 +104,8 @@
   align-items: flex-end;
 }
 .ms .ct-review {
-  background: #f1f8f9;
-  border: 1px solid #cfe6e6;
+  background: var(--night-aqua-fill, #f1f8f9);
+  border: 1px solid var(--night-edge, #cfe6e6);
   border-radius: 11px;
   padding: 13px;
   margin-top: 15px;
@@ -149,10 +149,10 @@
   display: flex;
   justify-content: space-between;
   width: 100%;
-  background: white;
+  background: var(--panel);
   border: 0;
   border-radius: 0;
-  border-bottom: 1px solid #e7eff3;
+  border-bottom: 1px solid var(--night-rule, #e7eff3);
   padding: 11px 2px;
 }
 .ms .ct-starters small,
@@ -178,7 +178,7 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   margin-top: 8px;
-  border: 1px solid #dce6ec;
+  border: 1px solid var(--night-rule, #dce6ec);
   border-radius: 9px;
   padding: 4px;
 }
@@ -195,8 +195,8 @@
   display: grid;
   place-items: center;
   border-radius: 50%;
-  color: #5b529a;
-  background: #f0edfc;
+  color: var(--night-muted, #5b529a);
+  background: var(--night-purple-fill, #f0edfc);
   font-size: 11px;
   font-style: normal;
   width: 20px;
@@ -243,9 +243,9 @@
   font-weight: 500;
 }
 .ms .ct-site-list button[aria-pressed="true"] {
-  background: #fff2dc;
-  color: #a54e12;
-  border-color: #db9845;
+  background: var(--night-gold-fill, #fff2dc);
+  color: var(--night-gold, #a54e12);
+  border-color: var(--night-gold, #db9845);
 }
 .ms .ct-fit {
   width: 100%;
@@ -258,16 +258,16 @@
   justify-content: space-between;
   width: 100%;
   padding: 7px 10px;
-  background: #f4f8fb;
+  background: var(--night-layer, #f4f8fb);
   border-color: transparent;
 }
 .ms button.ct-group[aria-pressed="true"] {
-  background: #fff2dc;
-  color: #a54e12;
+  background: var(--night-gold-fill, #fff2dc);
+  color: var(--night-gold, #a54e12);
 }
 .ct-group span {
   font-size: 12px;
-  color: #416783;
+  color: var(--night-body, #416783);
 }
 .ct-summary {
   display: grid;
@@ -279,7 +279,7 @@
 .ct-summary > div {
   padding: 10px 11px;
   border-radius: 8px;
-  background: #f4f8fa;
+  background: var(--night-layer, #f4f8fa);
 }
 .ct-summary strong {
   font-size: 17px;
@@ -327,7 +327,7 @@
 .ct-tables table th {
   position: sticky;
   top: 0;
-  background: white;
+  background: var(--panel);
 }
 .ct-tables table :is(th, td) {
   padding: 5px 4px;
@@ -359,8 +359,8 @@
   place-items: center;
   width: 63px;
   height: 63px;
-  background: #efecf9;
-  color: #5f4da3;
+  background: var(--night-purple-fill, #efecf9);
+  color: var(--night-muted, #5f4da3);
   border-radius: 15px;
   font-size: 27px;
   letter-spacing: -1px;
@@ -477,7 +477,7 @@
 }
 .ms .ct-targets td:last-child {
   font-weight: 650;
-  color: #00675f;
+  color: var(--night-teal, #00675f);
 }
 .ms .ct-panel .ct-targets th {
   color: var(--dim);

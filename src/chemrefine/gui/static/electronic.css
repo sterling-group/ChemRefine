@@ -16,15 +16,15 @@
   flex-wrap: wrap;
   padding: 15px 20px;
   margin-top: 15px;
-  background: linear-gradient(97deg, #f1f8fb, #fff 65%);
+  background: linear-gradient(97deg, var(--night-layer, #f1f8fb), var(--panel) 65%);
 }
 .es-intro svg {
   width: 36px;
   height: 36px;
   flex: none;
-  background: #e0eef5;
+  background: var(--night-focus, #e0eef5);
   padding: 6px;
-  stroke: #225878;
+  stroke: var(--night-blue, #225878);
   stroke-width: 1.7;
   fill: none;
   border-radius: 9px;
@@ -37,17 +37,17 @@
 }
 .ms button.es-start,
 .ms.es-home button {
-  color: #115b73;
-  background: #f3fafc;
-  border-color: #b7dadf;
+  color: var(--night-blue, #115b73);
+  background: var(--night-aqua-fill, #f3fafc);
+  border-color: var(--night-rim, #b7dadf);
 }
 .ms button.es-start[aria-pressed="true"] {
   background: #175972;
-  border-color: #175972;
+  border-color: var(--night-blue, #175972);
   color: white;
 }
 .es-catalyst {
-  background: #f0f7fa;
+  background: var(--night-layer, #f0f7fa);
   padding: 12px;
   border-radius: 10px;
   margin-top: 12px;
@@ -85,10 +85,10 @@
 .ms .es-view {
   padding: 9px 14px;
   justify-content: space-between;
-  color: #36546b;
+  color: var(--night-body, #36546b);
   font-size: 13px;
-  background: #f5fafb;
-  border-bottom: 1px solid #dce9ec;
+  background: var(--night-aqua-fill, #f5fafb);
+  border-bottom: 1px solid var(--night-rule, #dce9ec);
 }
 .ms .es-view > .ms-row {
   width: 100%;
@@ -114,9 +114,9 @@
 .es-structure {
   margin: 17px 0;
   padding: 14px;
-  border: 1px solid #dfebef;
+  border: 1px solid var(--night-rule, #dfebef);
   border-radius: 10px;
-  background: #f5f9fb;
+  background: var(--night-layer, #f5f9fb);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -124,7 +124,7 @@
 }
 .es-structure > span {
   font-size: 16px;
-  color: #244863;
+  color: var(--night-body, #244863);
   font-weight: 600;
 }
 .ms .es-structure small {
@@ -139,7 +139,7 @@
 .es-findings h4 {
   font-size: 14px;
   letter-spacing: 0;
-  color: #16374f;
+  color: var(--night-ink, #16374f);
   font-weight: 650;
   text-transform: none;
   margin: 0 0 9px;
@@ -190,13 +190,13 @@
   padding: 14px;
   border-radius: 10px;
   font-variant-numeric: tabular-nums;
-  background: #eef8f6;
+  background: var(--night-aqua-fill, #eef8f6);
   margin-top: 15px;
-  border: 1px solid #cbe7e0;
+  border: 1px solid var(--night-edge, #cbe7e0);
 }
 .es-job {
-  background: #ecf4fa;
-  border-color: #d0e1ea;
+  background: var(--night-layer, #ecf4fa);
+  border-color: var(--night-edge, #d0e1ea);
 }
 .es-job p {
   margin: 8px 0 0;
@@ -223,8 +223,8 @@
   font-variant-numeric: tabular-nums;
 }
 .es-pill {
-  color: #09675e;
-  background: #e7f6f1;
+  color: var(--night-teal, #09675e);
+  background: var(--night-aqua-fill, #e7f6f1);
   padding: 4px 9px;
   border-radius: 6px;
   font-size: 12px;
@@ -232,8 +232,8 @@
   text-transform: capitalize;
 }
 .es-pill.es-uncertain {
-  color: #984314;
-  background: #fff1de;
+  color: var(--night-gold, #984314);
+  background: var(--night-gold-fill, #fff1de);
 }
 .ms .es-findings h3 {
   margin-top: 7px;
@@ -251,7 +251,7 @@
 .es-stat-grid > div,
 .es-current > div {
   padding: 10px 12px;
-  background: #f3f7fa;
+  background: var(--night-layer, #f3f7fa);
   border-radius: 9px;
 }
 .es-stat-grid b {
@@ -270,7 +270,7 @@
   margin: 0;
 }
 .es-title span {
-  color: #4b697d;
+  color: var(--night-body, #4b697d);
   font-size: 12px;
 }
 .ms button.es-level {
@@ -279,15 +279,15 @@
   gap: 11px;
   text-align: left;
   width: 100%;
-  border-color: #fff;
+  border-color: var(--panel);
   align-items: center;
   border-radius: 6px;
   font-size: 14px;
   padding: 9px 11px;
 }
 .ms .es-level[aria-pressed="true"] {
-  background: #edfaf7;
-  border-color: #a0d4ca;
+  background: var(--night-aqua-fill, #edfaf7);
+  border-color: var(--night-teal, #a0d4ca);
 }
 .es-level b:nth-of-type(2) {
   justify-self: end;
@@ -299,7 +299,7 @@
 .es-bar {
   display: block;
   height: 9px;
-  background: #deeaef;
+  background: var(--night-hover, #deeaef);
   border-radius: 4px;
   overflow: hidden;
 }
@@ -316,8 +316,8 @@
 .es-checks {
   padding: 10px 14px;
   margin: 17px 0;
-  border-left: 3px solid #bfced9;
-  background: #f6f8fa;
+  border-left: 3px solid var(--night-rim, #bfced9);
+  background: var(--night-layer, #f6f8fa);
 }
 .ms .es-checks small {
   font-size: 12px;
@@ -333,10 +333,10 @@
   align-items: flex-start;
   flex-direction: column;
   font-size: 13px;
-  color: #056979;
+  color: var(--night-teal, #056979);
   text-align: left;
-  background: #f1fbfd;
-  border-color: #b5dbe1;
+  background: var(--night-aqua-fill, #f1fbfd);
+  border-color: var(--night-rim, #b5dbe1);
   gap: 4px;
 }
 .es-pairs strong {
@@ -344,9 +344,9 @@
   letter-spacing: -0.45px;
 }
 .ms .es-pairs button.es-af {
-  color: #a64614;
-  background: #fff6ed;
-  border-color: #f0d4bb;
+  color: var(--night-gold, #a64614);
+  background: var(--night-gold-fill, #fff6ed);
+  border-color: var(--night-rim, #f0d4bb);
 }
 .ms .es-pairs button[aria-pressed="true"] {
   box-shadow: inset 0 0 0 2px currentColor;
@@ -359,8 +359,8 @@
   height: clamp(95px, 14vh, 174px);
   position: relative;
   cursor: crosshair;
-  background: linear-gradient(#dbe6ec 1px, transparent 1px) 0 0 / 100% 25%;
-  border-bottom: 1px solid #bfcfda;
+  background: linear-gradient(var(--night-hover, #dbe6ec) 1px, transparent 1px) 0 0 / 100% 25%;
+  border-bottom: 1px solid var(--night-rim, #bfcfda);
 }
 .es-profile svg {
   width: 100%;
@@ -371,15 +371,15 @@
   position: absolute;
   top: 0;
   height: 100%;
-  border-left: 1px solid #526c7f;
+  border-left: 1px solid var(--night-blue, #526c7f);
 }
 .es-path {
   font-size: 13px;
   margin-top: 7px;
-  color: #036860;
+  color: var(--night-teal, #036860);
 }
 .es-path b:last-child {
-  color: #78458d;
+  color: var(--night-muted, #78458d);
 }
 .ms .es-slider {
   margin-top: 8px;
@@ -406,7 +406,7 @@
 .es-zero {
   position: relative;
   height: 12px;
-  background: #eaf0f4;
+  background: var(--night-layer, #eaf0f4);
   border-radius: 4px;
 }
 .es-zero:after {
@@ -414,7 +414,7 @@
   position: absolute;
   left: 50%;
   height: 100%;
-  border-left: 1px solid #90a9bc;
+  border-left: 1px solid var(--night-blue, #90a9bc);
 }
 .es-zero i {
   display: block;
@@ -498,7 +498,7 @@
 }
 .es-current-method {
   font-size: 13px;
-  color: #116860;
+  color: var(--night-teal, #116860);
   font-weight: 600;
 }
 .es-table .es-title {

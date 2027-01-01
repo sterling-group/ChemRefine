@@ -39,6 +39,7 @@
 <script src="static/app.js"></script>
 <script src="static/vendor/js-yaml.min.js"></script>
 <!-- engine-head -->
+<link rel="stylesheet" href="static/theme.css">
 <script src="static/vendor/alpine.min.js" defer></script>
 </head>
 <body x-data="builder()" :class="{'cr-desktop':desktopMode && !staticMode}" @resize.window.debounce.100ms="redrawScenes();plotSeries();studioPaint()">
@@ -79,9 +80,24 @@
     <span class="cr-build" x-show="desktopMode" x-text="desktopBuild"></span>
   </div>
   <div class="cr-location" x-show="desktopMode"><span>Workspace</span><span aria-hidden="true">/</span><b x-text="destinations[page]"></b></div>
-  <button type="button" class="host-toggle" style="display:none" x-show="ready && !staticMode && capabilities"
-          :aria-expanded="hostDetails" aria-controls="host-details" @click="hostDetails = !hostDetails"
-          x-text="(capabilities?.system || '') + ' · Host details'"></button>
+  <div class="appearance-tools">
+    <button type="button" class="host-toggle" style="display:none" x-show="ready && !staticMode && capabilities"
+            :aria-expanded="hostDetails" aria-controls="host-details" @click="hostDetails = !hostDetails"
+            x-text="(capabilities?.system || '') + ' · Host details'"></button>
+    <button type="button" class="theme-switch" role="switch" aria-label="Dark mode" aria-checked="false"
+            :aria-checked="theme==='dark'?'true':'false'" @click="toggleTheme()"
+            :title="theme==='dark'?'Switch to light mode':'Switch to dark mode'"
+            x-show="ready && !fatal" style="display:none">
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="4"></circle>
+        <path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
+      </svg>
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+        <path d="M20.8 13.3A9 9 0 0 1 10.7 3.2a9 9 0 1 0 10.1 10.1Z"></path>
+      </svg>
+    </button>
+  </div>
+  <span class="theme-note" role="status" x-show="themeNotice" x-text="themeNotice" style="display:none"></span>
   <span class="muted current-file" x-show="!staticMode && page === 'builder'"
         x-text="savedPath ? savedPath : 'unsaved workflow'"></span>
   <span class="muted" x-show="staticMode" style="display:none">
@@ -103,6 +119,18 @@
       Scaffold templates</button>
   </nav>
 </header>
+<template x-if="ready && desktopMode && !fatal && upgradeOffer() && !tools.queued_update && tools.dismissed!==upgradeOffer().revision && page!=='tools'">
+  <aside class="quac-update" aria-label="Desktop update">
+    <div role="status">
+      <strong x-text="upgradeOffer()?.downloaded?'Update ready':'Update available'"></strong>
+      <span x-text="'ChemRefine '+upgradeOffer()?.build"></span>
+    </div>
+    <div class="desk-controls">
+      <button type="button" @click="viewUpdate()">Review update</button>
+      <button type="button" class="secondary" @click="tools.dismissed=upgradeOffer().revision">Later</button>
+    </div>
+  </aside>
+</template>
 <div id="host-details" class="host-details" style="display:none" x-show="ready && !staticMode && capabilities && (hostDetails || capabilities.message)">
   <div class="host-info" x-show="hostDetails">
     <b x-show="desktopMode" x-text="'ChemRefine desktop · '+desktopBuild"></b>
@@ -2393,14 +2421,14 @@
       <div class="desk-card desk-detail">
         <b class="desk-overline" x-text="tools.identity ? tools.identity.channel+' edition' : ''"></b>
         <h3 x-text="'ChemRefine '+desktopBuild"></h3>
-        <p>Match this edition and processor. Automatic checks contact GitHub at startup at most once a day. Project files stay on your computer.</p>
+        <p>Check <strong>quac88/ChemRefine</strong> on GitHub for releases matching this computer. Automatic checks run daily at startup or while open. Project files stay on this computer.</p>
         <label>Release channel
-          <select x-model="tools.channel" :disabled="tools.busy || tools.identity?.channel==='preview'">
+          <select x-model="tools.channel" :disabled="tools.busy || !!tools.queued_update || tools.identity?.channel==='preview'">
             <template x-for="channel in preferenceChannels()" :key="channel"><option :value="channel" :selected="tools.channel===channel" x-text="channel"></option></template>
           </select>
         </label>
         <label>Automatic updates
-          <select x-model="tools.mode" :disabled="tools.busy">
+          <select x-model="tools.mode" :disabled="tools.busy || !!tools.queued_update">
             <option value="manual">Check manually</option>
             <option value="notify">Check and notify</option>
             <option value="download">Check and download in the background</option>
@@ -2415,14 +2443,25 @@
       </div>
       <div class="desk-card desk-detail">
         <h3>Installers and rollback</h3>
-        <p>A new build is downloaded alongside a copy of your current installer. Finish active work and back up projects before replacing the app.</p>
-        <p class="desk-message caution" x-show="tools.identity?.channel==='preview'">Previews use GitHub checksums. Verify the publisher before installing. ChemRefine only opens the folder.</p>
+        <p x-show="tools.publisher_key">Downloads are checked against QUAC’s update signature and the release checksum. Installation always requires your approval.</p>
+        <p x-show="tools.identity?.target?.startsWith('macos-') && tools.publisher_key">Move the app into Applications first. Save your work, choose Install on quit, then quit normally and reopen ChemRefine. macOS may require approval for previews.</p>
+        <p class="desk-message caution" x-show="tools.identity?.channel==='preview' && !tools.publisher_key">This build verifies GitHub checksums only. Install the downloaded preview manually.</p>
+        <p class="desk-message caution" x-show="tools.update_failure && !tools.queued_update" x-text="'The update to '+tools.update_failure+' was not applied. Finish active work and try again.'"></p>
+        <div class="tool-release" x-show="tools.queued_update">
+          <strong x-text="tools.queued_update+' will install on quit'"></strong>
+          <p>Quit normally when you are ready. The current app stays available for recovery.</p>
+          <button type="button" class="secondary" :disabled="tools.busy" @click="toolTask({action:'cancel-update',confirm:true})">Cancel installation</button>
+        </div>
+        <p class="desk-muted" x-show="!tools.busy && !tools.releases.length">No compatible installers listed. Check for updates to refresh.</p>
         <template x-for="release in tools.releases" :key="release.revision">
           <div class="tool-release">
             <div class="desk-controls"><strong x-text="release.build"></strong><span class="desk-state" :class="release.action==='upgrade'?'ok':'quiet'" x-text="release.action"></span></div>
             <p class="desk-muted" x-text="release.name+' · '+Math.ceil(release.size/1048576)+' MiB'"></p>
             <code x-text="'SHA-256 · '+release.sha256"></code>
-            <div class="desk-controls"><button type="button" class="secondary" :disabled="tools.busy" @click="updateAction(release)" x-text="release.downloaded?(tools.identity?.channel==='preview' || tools.identity?.portable?'Show verified download':'Open signed installer'):'Download and verify'"></button></div>
+            <div class="desk-controls" x-show="!tools.queued_update">
+              <button type="button" :class="release.action==='upgrade'?'':'secondary'" :disabled="tools.busy" @click="updateAction(release)" x-text="installerLabel(release)"></button>
+              <button type="button" class="text-action" :disabled="tools.busy" x-show="release.downloaded && canSwapMac(release)" @click="updateAction(release,true)">Open disk image instead</button>
+            </div>
           </div>
         </template>
       </div>
@@ -2527,9 +2566,10 @@
       <aside class="sheet preview-sheet" x-show="library.preview">
         <div class="preview-top">
           <canvas width="880" height="340" x-ref="seed" x-show="library.preview?.xyz"
-                  x-effect="drawSeed(library.preview?.xyz)" aria-label="Projection of the first input geometry"></canvas>
+                  x-effect="drawSeed(library.preview?.xyz)" aria-label="First input geometry with distance-based bond guides for display only"></canvas>
           <p x-show="!library.preview?.xyz">SMILES dataset</p>
-          <small x-text="library.preview?.xyz ? 'Input geometry' : 'CSV input'"></small>
+          <small x-text="library.preview?.xyz ? 'Input geometry · inferred bonds' : 'CSV input'"
+                 :title="library.preview?.xyz ? 'Bond guides use 3D distances for display only. They do not assign bond orders or change the workflow.' : ''"></small>
           <span x-text="'v' + library.preview?.version"></span>
         </div>
         <div class="sheet-body">

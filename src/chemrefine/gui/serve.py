@@ -18,7 +18,7 @@ import socket
 import sys
 import threading
 import webbrowser
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -169,13 +169,19 @@ def _serve(channels: dict[int, object], stop: threading.Event) -> None:
         wasyncore.loop(timeout=0.15, map=channels, count=1)
 
 
+class DesktopPulse(threading.Event):
+    """Local session lifetime, without exposing a JavaScript bridge."""
+
+    closing: Callable[[bool], None] | None = None
+
+
 @contextmanager
 def desktop_session(
     *, browser: bool, config_path: Path | None = None
 ) -> Iterator[tuple[str, threading.Event]]:
     """Run a disposable server for one desktop window or its browser fallback."""
     code = secrets.token_urlsafe(32)
-    pulse, stop = threading.Event(), threading.Event()
+    pulse, stop = DesktopPulse(), threading.Event()
     app = create_app(
         token=secrets.token_urlsafe(32),
         config_path=config_path,
@@ -183,18 +189,27 @@ def desktop_session(
         desktop=True,
         heartbeat=pulse.set if browser else None,
     )
+    if not browser and sys.platform == "darwin":
+        # AppKit may terminate without returning from the main loop on Cmd-Q.
+        # Handle that notification too. Session.shutdown consumes approval once.
+        pulse.closing = lambda ok: app.extensions["desktop_tools"].shutdown(normal=ok)
     channels: dict[int, object] = {}
     with _listener(0) as sock:
         port = sock.getsockname()[1]
         server = create_server(app, sockets=[sock], map=channels)
         thread = threading.Thread(target=_serve, args=(channels, stop), daemon=True)
         thread.start()
+        normal = False
         try:
             yield _url(port, code), pulse
+            normal = True
         finally:
-            app.extensions["vendor_setup"].close()
             stop.set()
             thread.join()
-            app.extensions["electronic_jobs"].close()
-            server.task_dispatcher.shutdown()
-            wasyncore.close_all(channels)
+            try:
+                server.task_dispatcher.shutdown()
+                app.extensions["desktop_tools"].shutdown(normal=normal and not browser)
+            finally:
+                app.extensions["vendor_setup"].close()
+                app.extensions["electronic_jobs"].close()
+                wasyncore.close_all(channels)

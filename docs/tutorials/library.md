@@ -9,6 +9,13 @@ suggested new folder on the displayed host. You can also type a new path or use
 app starts in your home directory. If a destination already exists, choose a different
 name. The copy will never replace an existing folder.
 
+The input preview shows the first XYZ frame. Its sticks are inferred from
+three-dimensional distances and covalent radii for display only. They can
+include close contacts, especially in metal complexes or transition states.
+They do not assign bond orders or change the copied files. For dissociation
+scans, a labeled detail enlarges a short pair that is too small to see in
+the full frame.
+
 Select a role in the example preview for its scientific contract. **Explore 61 roles**
 opens the full directory in Builder, including roles without a bundled example.
 Results and project versions also show role details where the stored records

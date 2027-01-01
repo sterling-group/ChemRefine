@@ -45,7 +45,7 @@
 .ms .mx-centers button[aria-pressed="true"] {
   background: #174666;
   color: white;
-  border-color: #174666;
+  border-color: var(--night-blue, #174666);
 }
 .mx-section {
   margin-top: 18px;
@@ -68,7 +68,7 @@
 }
 .mx-slots label span {
   font-weight: 600;
-  color: #244968;
+  color: var(--night-body, #244968);
 }
 .mx-values,
 .mx-home {
@@ -81,8 +81,8 @@
 .mx-home > div {
   padding: 9px 11px;
   border-radius: 9px;
-  background: white;
-  border: 1px solid #dddfea;
+  background: var(--panel);
+  border: 1px solid var(--night-rule, #dddfea);
   font-variant-numeric: tabular-nums;
 }
 .ms .mx-values small,
@@ -90,15 +90,15 @@
   margin: 0;
 }
 .mx-values b {
-  color: #6844a3;
+  color: var(--night-muted, #6844a3);
   font-size: 16px;
 }
 .mx-home > div {
-  border-color: #cddfed;
-  background: #f5f9fc;
+  border-color: var(--night-edge, #cddfed);
+  background: var(--night-layer, #f5f9fc);
 }
 .mx-home strong {
-  color: #234d68;
+  color: var(--night-body, #234d68);
   font-size: 17px;
 }
 .ms .mx-summary {
@@ -121,8 +121,8 @@
   margin-top: 12px;
 }
 .ms .mx-pairs button {
-  border-color: #dae5eb;
-  background: #f5f9fb;
+  border-color: var(--night-edge, #dae5eb);
+  background: var(--night-layer, #f5f9fb);
   padding: 8px 12px;
   flex: 1 0 196px;
   justify-content: space-between;
@@ -138,15 +138,15 @@
   border-radius: 10px;
   padding: 12px 14px;
   font-size: 13px;
-  border: 1px solid #e2daf1;
-  background: #f9f7fd;
-  color: #60438e;
+  border: 1px solid var(--night-rule, #e2daf1);
+  background: var(--night-purple-fill, #f9f7fd);
+  color: var(--night-body, #60438e);
   font-variant-numeric: tabular-nums;
 }
 .ms .mx-bridge {
-  background: #fff9f0;
-  border-color: #f4e0c6;
-  color: #8e4617;
+  background: var(--night-gold-fill, #fff9f0);
+  border-color: var(--night-rim, #f4e0c6);
+  color: var(--night-gold, #8e4617);
 }
 .mx-bridge .ms-actions span {
   font-size: 12px;
@@ -157,8 +157,8 @@
   font-size: 12px;
   min-height: 25px;
   padding: 5px 8px;
-  background: white;
-  border-color: #ded4ec;
+  background: var(--panel);
+  border-color: var(--night-edge, #ded4ec);
 }
 .ms .mx-face .ms-actions {
   gap: 5px;
@@ -170,10 +170,10 @@
   font-size: 12px;
 }
 .ct-legend span.mx-gold {
-  --site: #ce711c;
+  --site: var(--night-gold, #ce711c);
 }
 .ct-legend span.mx-violet {
-  --site: #8a55bc;
+  --site: var(--night-purple, #8a55bc);
 }
 .ct-legend span.mx-gold:before,
 .ct-legend span.mx-violet:before {

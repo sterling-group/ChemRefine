@@ -6,7 +6,7 @@
 .qp .muted,
 .qp label,
 .qp h3 {
-  color: #526678;
+  color: var(--night-body, #526678);
 }
 .qp summary {
   flex-wrap: wrap;
@@ -34,7 +34,7 @@
   border-radius: 5px;
   background: var(--panel);
   color: var(--ink);
-  border: 1px solid #abbccc;
+  border: 1px solid var(--night-blue, #abbccc);
   padding: 0.38rem 0.45rem;
 }
 .qrow {
@@ -53,13 +53,13 @@
 }
 .qstats {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
-  background: #eff5fb;
+  background: var(--night-layer, #eff5fb);
   padding: 0.6rem 0.75rem;
   border-radius: 6px;
   font-variant-numeric: tabular-nums;
 }
 .qstats span {
-  color: #425c72;
+  color: var(--night-body, #425c72);
   font-size: 0.77rem;
   display: block;
 }
@@ -72,7 +72,7 @@
   color: var(--brand-navy);
 }
 .qstats small {
-  color: #415972;
+  color: var(--night-body, #415972);
 }
 .qscroll {
   max-height: 36vh;
@@ -96,9 +96,9 @@ dialog.qp button {
   margin: 0.55rem 0 0;
 }
 .qnotice {
-  border-left: 3px solid #bb8020;
-  background: #fff6e2;
-  color: #704700;
+  border-left: 3px solid var(--night-gold, #bb8020);
+  background: var(--night-gold-fill, #fff6e2);
+  color: var(--night-gold, #704700);
   padding: 0.65rem;
   margin-bottom: 1rem;
 }
@@ -127,7 +127,7 @@ dialog.qp button {
   height: 28vh;
 }
 .q-panel {
-  --q-active: #0e6e71;
+  --q-active: var(--night-teal, #0e6e71);
   color: var(--ink);
   display: grid;
   gap: 0.8rem;
@@ -144,13 +144,13 @@ dialog.qp button {
   min-width: 0;
 }
 .q-panel .qheading {
-  background: linear-gradient(117deg, #e8f6f5, #f8fcfd);
-  border-color: #b9dddd;
+  background: linear-gradient(117deg, var(--night-aqua-fill, #e8f6f5), var(--night-aqua-fill, #f8fcfd));
+  border-color: var(--night-rim, #b9dddd);
 }
 .qheading h2 {
   margin: 0 0 0.25rem;
   font-size: 1.28rem;
-  color: #103c4a;
+  color: var(--night-ink, #103c4a);
 }
 .qheading .qbadge {
   display: inline-block;
@@ -158,13 +158,13 @@ dialog.qp button {
   margin: 0 0 0.5rem 0.5rem;
   font-size: 0.73rem;
   font-weight: 700;
-  background: #d1ece8;
-  color: #0a5b56;
+  background: var(--night-aqua-fill, #d1ece8);
+  color: var(--night-teal, #0a5b56);
   padding: 0.18rem 0.5rem;
   border-radius: 5px;
 }
 .q-panel .qheading p {
-  color: #31525e;
+  color: var(--night-body, #31525e);
   line-height: 1.55;
 }
 .q-panel .qrow:last-child {

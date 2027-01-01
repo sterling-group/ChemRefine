@@ -167,6 +167,11 @@ or a protocol change.
 
 The [publisher runbook](SIGNED-RELEASES.md) describes the protected signing
 environments, channel keys, five-asset signature and numerical checks.
-Preview automation has no signing credentials. The app checks only when
-requested unless the user opts in to startup checks or downloads. It checks
-the exact edition, OS, CPU and installer format before staging a file.
+The fork’s QUAC preview workflow signs the update record separately from
+platform code signing. The installed application checks its own bundled
+verification key before trusting a preview update. The signing key is
+available only to the fork’s protected publisher job. See the
+[fork guide](https://github.com/quac88/ChemRefine/blob/main/.github/quac/README.md).
+Older builds require a one-time manual upgrade. New installations default
+to daily notifications. [Tools → Updates](../../docs/running/desktop-tools.md#updates-and-rollback)
+explains downloads, the Mac install-on-quit option, and rollback.

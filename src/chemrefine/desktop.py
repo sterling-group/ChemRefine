@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+from collections.abc import Callable
 from importlib import import_module
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,7 @@ def _notify(message: str) -> int:
     return 1
 
 
-def _window(view: Any, url: str) -> None:
+def _window(view: Any, url: str, closing: Callable[[bool], None] | None = None) -> None:
     """Expose no native API, keep external links outside and reject foreign documents."""
     origin = url.partition("#")[0]
     view.settings["ALLOW_FILE_URLS"] = False
@@ -42,9 +43,13 @@ def _window(view: Any, url: str) -> None:
     def check_document() -> None:
         """Close the webview if the renderer allowed a navigation outside the GUI."""
         if (window.get_current_url() or "").partition("#")[0] != origin:
+            if closing:
+                closing(False)
             window.destroy()
 
     window.events.loaded += check_document
+    if closing:
+        window.events.closing += lambda: closing(True)
     view.start(debug=False, private_mode=True, http_server=False)
 
 
@@ -55,8 +60,9 @@ def _native(serve: Any, config_path: Path | None) -> None:
     logger.disabled = True
     try:
         view = import_module("webview")
-        with serve.desktop_session(browser=False, config_path=config_path) as (url, _):
-            _window(view, url)
+        with serve.desktop_session(browser=False, config_path=config_path) as (url, pulse):
+            closing = pulse.closing if isinstance(pulse, serve.DesktopPulse) else None
+            _window(view, url, closing)
     finally:
         logger.disabled = disabled
 

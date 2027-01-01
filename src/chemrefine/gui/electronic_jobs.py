@@ -230,6 +230,11 @@ class Session:
         orbital_run.WORKER_LOCK.release()
         activity.done.set()
 
+    def running(self) -> bool:
+        """Keep a desktop upgrade from interrupting review or execution."""
+        with self._lock:
+            return self._active is not None
+
     def close(self) -> None:
         """Cancel this window's work, including any review racing with shutdown."""
         with self._lock:

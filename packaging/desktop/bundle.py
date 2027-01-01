@@ -177,9 +177,15 @@ def stage(args: argparse.Namespace) -> None:
             "Signed channels require a trusted update key. Stable requires a final version."
         )
     owner = "sterling-group" if os.environ.get("QUAC_STERLING_SOURCE") == "1" else "quac88"
+    quac = owner == "sterling-group" and channel == "preview"
+    if quac:
+        public = os.environ.get("QUAC_PREVIEW_PUBLIC_KEY", "")
+        if not re.fullmatch("[0-9a-f]{64}", public):
+            raise ValueError("Invalid QUAC update verification key.")
     manifest = {
         "channel": channel,
-        "update_public_key": public if channel != "preview" else None,
+        "check_daily": quac,
+        "update_public_key": (public or None) if quac or channel != "preview" else None,
         "desktop_build": release["build"],
         "worker_revision": release.get("revision", args.revision),
         "worker_sha256": digest(worker),
