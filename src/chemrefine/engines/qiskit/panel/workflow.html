@@ -1,0 +1,113 @@
+<details class="qp" id="q-account" x-show="!staticMode && cfg.steps.some(qIsQuantum)" style="display:none"
+         @toggle="if (!$event.target.open) { qClearKey(); $refs.qConnect.open = false }">
+  <summary><b>Qiskit · IBM Quantum</b><span class="muted" x-text="q.inventory ? q.account + ' · ' + qDisplay(q.inventory.usage.remaining_ru) + ' RU left' : 'Local simulations need no account'"></span></summary>
+  <div class="qrow">
+    <button type="button" @click="qPreview(null, null)" :disabled="!savedPath || qWaiting">Estimate saved workflow</button>
+    <span class="muted">Offline · no jobs submitted</span>
+  </div>
+  <details x-ref="qConnect" @toggle="if (!$event.target.open) qClearKey()">
+    <summary><b>Connect an IBM Cloud API key</b></summary>
+    <p>Stored in the OS credential manager on <strong x-text="serverHost"></strong>. Only the saved name goes in the workflow. Use a trusted local session or SSH tunnel.</p>
+    <div class="qgrid">
+      <label>Connection name<input type="text" placeholder="lab" maxlength="64" autocomplete="off" x-model="q.name" :disabled="!!q.busy"></label>
+      <label>IBM Cloud API key<input type="password" x-ref="qKey" maxlength="4096" autocomplete="off" spellcheck="false" :disabled="!!q.busy" @input="q.crn = ''; q.choices = []"></label>
+    </div>
+    <div class="qrow">
+      <button type="button" :disabled="!!q.busy" @click="qAccount('discover')">Find instances</button>
+      <button type="button" class="mini" :disabled="q.busy === 'connect'" @click="$refs.qConnect.open = false">Cancel</button>
+    </div>
+    <template x-if="q.choices.length">
+      <div>
+        <label>Instance
+          <select x-model="q.crn" :disabled="!!q.busy">
+            <option value="">Choose an instance</option>
+            <template x-for="item in q.choices" :key="item.crn">
+              <option :value="item.crn" :selected="q.crn === item.crn" x-text="item.name + ' · ' + item.region + ' · ' + item.crn.slice(-12)"></option>
+            </template>
+          </select>
+        </label>
+        <p class="muted" x-text="q.crn"></p>
+        <button type="button" :disabled="!!q.busy || !q.crn || !q.name" @click="qAccount('connect')">Verify and save connection</button>
+      </div>
+    </template>
+  </details>
+  <div class="qgrid">
+    <label>Saved account<input type="text" placeholder="SDK name or chemrefine:lab" x-model.trim="q.account" @input="qResetAccount(); q.instance = ''" :disabled="!!q.busy"></label>
+    <label x-show="!qManaged(q.account)">Instance name or CRN<input type="text" placeholder="Optional for one instance" x-model.trim="q.instance" @input="qResetAccount()" :disabled="!!q.busy"></label>
+  </div>
+  <div class="qrow">
+    <button type="button" @click="qAccount('devices')" :disabled="!!q.busy || !q.account">Check devices and balance</button>
+    <button type="button" class="mini" x-show="qManaged(q.account)" :disabled="!!q.busy" @click="qAccount('disconnect')">Disconnect</button>
+  </div>
+  <p role="status" x-show="q.busy || q.note" x-text="q.busy ? 'Contacting IBM or the local credential manager…' : q.note"></p>
+  <p class="err" role="alert" x-show="q.error" x-text="q.error"></p>
+  <template x-if="q.inventory">
+    <div>
+      <h3 x-text="'Resource units (RU) · ' + q.inventory.usage.plan + ' plan · checked ' + q.checked"></h3>
+      <div class="qstats">
+        <template x-for="key in ['allocation','limit','consumed','remaining']" :key="key">
+          <div><span x-text="key"></span><strong x-text="qDisplay(q.inventory.usage[key + '_ru'])"></strong></div>
+        </template>
+      </div>
+      <p class="warn" x-show="qBlocked()" x-text="qBlocked()"></p>
+      <p x-show="q.inventory.unavailable_status_count" x-text="q.inventory.unavailable_status_count + ' device status checks unavailable.'"></p>
+      <label>IBM device
+        <select x-model="q.backend" :disabled="!!qBlocked()">
+          <option value="">Select an active backend</option>
+          <template x-for="device in q.inventory.backends" :key="device.name">
+            <option :value="device.name" :disabled="!device.operational || device.status !== 'active'"
+                    x-text="device.name + ' · ' + device.num_qubits + ' qubits · ' + device.status + ' · queued ' + qDisplay(device.pending_jobs)"></option>
+          </template>
+        </select>
+      </label>
+      <p class="muted" x-text="q.inventory.backends.length ? 'Apply your selection in a step below. Only Open Plan jobs are allowed.' : 'No available devices for this instance.'"></p>
+    </div>
+  </template>
+</details>
+
+<dialog class="qp" id="q-review" x-ref="qDialog" aria-labelledby="q-title"
+        @close="qReview = null; qConfirmation = ''" @cancel="if (qWaiting) $event.preventDefault()">
+  <template x-if="qReview">
+    <div>
+      <h2 id="q-title" x-text="qReview.launch ? 'Review real IBM hardware use' : 'Qiskit workload estimate'"></h2>
+      <p class="muted" x-text="qReview.snapshot.config_path"></p>
+      <template x-if="qReview.launch">
+        <div class="qnotice">
+          <strong x-text="qReview.data.backend + ' · ' + qReview.data.account_name"></strong>
+          <p x-show="qReview.data.instance" x-text="qReview.data.instance"></p>
+          <p x-text="actionSpec(qReview.snapshot.action).label + (qReview.snapshot.target ? ' · step ' + qReview.snapshot.target : '') + ' will ' + actionSpec(qReview.snapshot.action).blurb + '.'"></p>
+          Open Plan only. Real jobs consume shared resource units.
+        </div>
+      </template>
+      <h3>Estimated fresh pass · all steps</h3>
+      <template x-for="entry in qReview.data.work.rows" :key="entry.step">
+        <div class="qwork">
+          <b x-text="'Step ' + entry.step + ' · ' + entry.method"></b>
+          <span x-text="qDisplay(entry.circuits) + (entry.circuits === 1 ? ' circuit · ' : ' circuits · ') + qDisplay(entry.runtime_jobs) + (entry.runtime_jobs === 1 ? ' Runtime job · ' : ' Runtime jobs · ') + qDisplay(entry.nominal_shots) + ' nominal shots'"></span>
+          <small class="muted" x-text="entry.note"></small>
+          <template x-for="provider in entry.providers" :key="provider.primitive">
+            <span x-text="provider.placement + ' · ' + provider.backend + ' · ' + provider.primitive + ' limits per adapter · ' + provider.max_jobs + ' jobs · ' + provider.max_nominal_shots + ' shots · ' + provider.max_execution_time_seconds_per_job + ' s/job'"></span>
+          </template>
+        </div>
+      </template>
+      <b x-text="'Real QPU · ' + qDisplay(qReview.data.work.hardware.runtime_jobs) + (qReview.data.work.hardware.runtime_jobs === 1 ? ' job · ' : ' jobs · ') + qDisplay(qReview.data.work.hardware.nominal_shots) + ' nominal shots'"></b>
+      <p>Counts exclude retries and can change with caching, optimization or mitigation. Shots and execution time do not predict the RU charge.</p>
+      <template x-if="qReview.launch">
+        <div>
+          <button type="button" @click="qCheck()" :disabled="qWaiting" x-text="qWaiting ? 'Working…' : 'Check IBM access and balance'"></button>
+          <p class="err" role="alert" x-show="qError" x-text="qError"></p>
+          <template x-if="qReview.data.ticket">
+            <div>
+              <p class="ok" x-text="'Open Plan · ' + qReview.data.usage?.remaining_ru + ' RU remaining · ' + qReview.data.usage?.consumed_ru + ' used of ' + qReview.data.usage?.limit_ru + ' RU'"></p>
+              <label><span x-text="'Type ' + qReview.data.backend + ' to authorize this run once within two minutes'"></span>
+                <input type="text" spellcheck="false" autocomplete="off" x-model="qConfirmation">
+              </label>
+              <button class="qcommit" type="button" @click="qLaunch()" :disabled="qWaiting || qConfirmation !== qReview.data.backend">Authorize real hardware and start</button>
+            </div>
+          </template>
+        </div>
+      </template>
+      <button type="button" class="mini" :disabled="qWaiting" @click="$refs.qDialog.close()" x-text="qReview.launch ? 'Cancel' : 'Close'"></button>
+    </div>
+  </template>
+</dialog>

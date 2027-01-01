@@ -239,6 +239,58 @@ increase total work. These counts cannot establish queue time, billed RU
 or monetary cost. For algorithmic gate and physical-qubit models,
 use the separate [resource estimation methods](qiskit-resources.md).
 
+## Use the local GUI
+
+From the checkout root, start the existing workflow builder with a local example.
+
+```bash
+python -m pip install -e '.[gui,qiskit-runtime]'
+chemrefine gui examples/tutorials/qiskit_hardware/input.yaml
+```
+
+1. Expand **Qiskit · IBM Quantum** in the Builder. **Estimate saved workflow**
+   reads the local files and shows the expected jobs, shots and per-adapter
+   limits for a fresh pass. Unknown counts can depend on the optimizer, the
+   surviving structures or an upstream Hamiltonian.
+2. For the offline example, keep **FakeManilaV2**. Choose **Run** in the
+   right pane. After completion, select each step under **results for step**.
+   **Quantum results** reads the verified artifacts. Steps 3 and 4 show their
+   measured energy, standard error and shot totals separately from the
+   parent VQE energy in the structure table. Hover over a value to inspect
+   its full precision. This view covers surviving structures and standalone
+   reports with XYZ seeds. CSV conversion would write files, so the read-only
+   viewer skips CSV workflows.
+3. For real devices, enter an existing SDK profile or a name such as
+   `chemrefine:lab` under **Saved account**. To create the latter, expand
+   **Connect an IBM Cloud API key**, type `lab`, enter the key in the masked
+   field and choose **Find instances**. Select the exact instance, then
+   **Verify and save connection**. Use a private local browser or an SSH
+   tunnel. The OS credential manager is on the machine running ChemRefine.
+   **Disconnect** removes only that managed entry. Keep keys out of YAML,
+   chat, screenshots and command lines.
+4. **Check devices and balance** reads the active instance's plan, available
+   devices and native resource units (RU). Unknown values stay unknown.
+   A positive balance can change before a job starts. This check reserves
+   nothing. Choose an active device and expand **Quantum execution** in the
+   intended step to apply it to the sampler or estimator. For a new Runtime
+   selection the hardware defaults are four jobs and 8,192 nominal shots per
+   adapter. Check existing limits and physical qubit layouts when switching
+   from a simulator. Validate and save the edited workflow as a separate file.
+5. Choose the intended action under **Run**. For new submissions, review the
+   saved file, the action and the device. **Check IBM access and balance**
+   makes a fresh read-only request. Type the exact backend name and choose
+   **Authorize real hardware and start** only when ready. The check expires
+   after two minutes and applies once. Editing the saved file requires
+   another review. Check the driver log and the provider journal before
+   retrying an interrupted run.
+
+The local GUI requires one backend, account and instance for new jobs,
+local dispatch, `free_only: true`, an available Open Plan balance, job or
+batch mode and `resubmission_policy: refuse_unresolved`. Fake devices and
+known-ID retrieval create no new hardware jobs. Neither the agent nor the
+static playground can approve hardware. The CLI has its own explicit
+[hardware authorization](#authorize-a-specific-qpu) procedure.
+
 ## Use an instance-bound IBM account
 
 You can finish the offline comparison without an IBM account. For real devices,
@@ -353,7 +405,7 @@ balance or a change of plan, backend, mode or instance can stop a later job. Use
    applies separately to each job. The hardware provider must omit
    `fake_backend` and `seed_simulator`.
 3. To reuse the local results, choose `resume` with the edited file.
-   New submissions require the separate option `--allow-hardware BACKEND`,
+   On the command line, new submissions require the separate option `--allow-hardware BACKEND`,
    where `BACKEND` matches `backend_name` exactly. The same rule applies
    to `run`, `rerun` and `rerun-errors`. ChemRefine checks steps that
    could submit before it knows which caches will match. A grant lasts

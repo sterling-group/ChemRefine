@@ -19,6 +19,7 @@
 <script src="static/app.js"></script>
 <script src="static/vendor/js-yaml.min.js"></script>
 <script src="static/vendor/alpine.min.js" defer></script>
+<!-- engine-head -->
 </head>
 <body x-data="builder()" x-init="init()">
 
@@ -138,6 +139,7 @@
       </div>
     </details>
 
+    <!-- engine-workflow -->
     <h2>Steps</h2>
     <template x-for="(step, index) in cfg.steps" :key="stepKeys[index]">
       <details class="step" open>
@@ -326,6 +328,7 @@
             <button type="button" :disabled="!componentName(step, category)" @click="openOptionsEditor(index, category)">Edit all component options as YAML</button>
           </details>
         </template>
+        <!-- engine-step -->
         <button type="button" x-show="descriptorFor(step)?.options_schema"
                 @click="openOptionsEditor(index)">Edit all engine options as YAML</button>
 
@@ -731,7 +734,7 @@
             </template>
           </select>
         </label>
-        <span class="muted" x-show="runResults"
+        <span class="muted" x-show="runResults && runResults.rows.length"
               x-text="runResults ? (runResults.offset + 1) + '–'
                       + (runResults.offset + runResults.rows.length) + ' of ' + runResults.total : ''"></span>
         <button type="button" class="mini" x-show="runResults && runResults.offset > 0"
@@ -740,6 +743,7 @@
                 x-show="runResults && runResults.offset + runResults.rows.length < runResults.total"
                 @click="pageResults(1)">next ›</button>
       </div>
+      <!-- engine-results -->
       <table class="runsteps" x-show="runResults && runResults.rows.length">
         <thead><tr><th>conformer</th><th>E (kcal/mol)</th><th>ΔE</th><th>weight</th></tr></thead>
         <tbody>

@@ -171,6 +171,7 @@ function sessionToken() {
 // biome-ignore lint/correctness/noUnusedVariables: the page is the caller
 function builder() {
   return {
+    ...Object.assign({}, ...(window.chemrefinePanels || []).map((panel) => panel.setup())),
     token: sessionToken(),
     staticMode: false,
     serverHost: "",
@@ -197,6 +198,7 @@ function builder() {
     report: null,
     flash: "",
     savedPath: null,
+    savedSource: "", // Original file, before the form normalizes defaults and comments.
     // The YAML as it stands on disk, set whenever we write or read the file. dirty() is
     // the comparison; without it the agent reload could not tell "adopt this" from
     // "you have unsaved edits I am about to throw away".
@@ -322,6 +324,7 @@ function builder() {
         this.serverHost = data.host || "";
         if (data.initial) {
           this.savedPath = data.initial.path;
+          this.savedSource = data.initial.yaml_text;
           // Through adopt(), like every other route from YAML text to a populated form.
           adopted = await this.adopt(data.initial.yaml_text);
         }
@@ -1038,6 +1041,9 @@ function builder() {
     async launch(action) {
       // Only the four that accept one, and only when a step is actually chosen.
       const target = this.takesTarget(action) && this.runTarget ? this.runTarget : null;
+      for (const panel of window.chemrefinePanels || []) {
+        if (await panel.review?.(this, action, target)) return;
+      }
       const where = target ? ` step ${target} of ` : " on ";
       if (
         !window.confirm(
@@ -1063,16 +1069,17 @@ function builder() {
     },
     async loadResults(step, offset = 0) {
       this.resultsStep = step;
-      if (!step) {
-        this.runResults = null;
-        return;
-      }
-      this.runResults = await this.api("POST", "/api/results", {
-        config_path: this.savedPath,
+      this.runResults = null;
+      if (!step) return;
+      const path = this.savedPath;
+      const page = await this.api("POST", "/api/results", {
+        config_path: path,
         step: Number(step),
         limit: RESULTS_PAGE,
         offset,
       });
+      // A prior step's energies must never accompany the current step's report.
+      if (step === this.resultsStep && path === this.savedPath) this.runResults = page;
     },
 
     // A method, not a getter: the asset guards resolve a bare name in an expression only
@@ -1719,6 +1726,7 @@ function builder() {
       if (!data) return false; // flash explains; the form keeps what it had
       if (!(await this.adopt(data.yaml_text))) return false;
       this.savedPath = data.path;
+      this.savedSource = data.yaml_text;
       this.pendingReload = null;
       this.rawEdit = false;
       this.recents = rememberRecent(this.recents, data.path);
@@ -2025,11 +2033,17 @@ function builder() {
       if (this.optionsEditor) return;
       if (!this.rawEdit && this._timer !== null && !(await this.emitYaml())) return;
       const path = joinPath(this.browse.path, this.browse.filename || "input.yaml");
-      const data = await this.api("POST", "/api/save", { path, yaml_text: this.yamlText });
+      const text = this.yamlText;
+      const data = await this.api("POST", "/api/save", { path, yaml_text: text });
       if (data) {
+        if (this.savedPath !== data.path || this.savedSource !== text) {
+          this.resultsStep = "";
+          this.runResults = null;
+        }
         this.savedPath = data.path;
         // Exactly the string that was written, so dirty() is a comparison and not a guess.
-        this.savedText = this.yamlText;
+        this.savedSource = text;
+        this.savedText = text;
         this.browse.open = false;
         this.flash = `saved ${data.path}`;
       }

@@ -23,6 +23,8 @@ it after the local solve to count linked Hamiltonian measurements.
 `chemrefine qiskit devices --fake-backend FakeManilaV2` stays offline.
 An explicit `--account-name` on `devices` or `estimate` queries IBM read-only.
 Never request tokens in chat or put them in YAML. Review the exact backend,
-allocation and estimated work with the user. Real execution requires a
-separate CLI grant of `--allow-hardware BACKEND` for that invocation.
+available resource units and estimated work with the user. The agent cannot
+authorize a hardware run. The user can review the saved workflow in the local
+GUI for a one-time Open Plan launch or give a separate CLI grant of
+`--allow-hardware BACKEND` for that invocation.
 Inspect provider journals before any retry.

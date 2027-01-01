@@ -49,6 +49,7 @@ class QiskitEngine(
     """Single Qiskit entry point for molecular energies and scientific reports."""
 
     name: ClassVar[str] = "qiskit"
+    gui_module: ClassVar[str] = __package__ + ".gui"
     qualification_module: ClassVar[str] = __package__ + ".qualification"
     operations: ClassVar[tuple[str, ...]] = ("sp", *REPORT_OPERATIONS)
     label: ClassVar[str] = "Qiskit Nature"

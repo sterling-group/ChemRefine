@@ -41,7 +41,9 @@ before choosing Aer, a fermionic method, IBM Runtime or a specialist backend.
 To compare exact and sampled energies, follow the
 [H₂ benchmark and IBM hardware guide](qiskit-hardware.md). It includes a
 local noisy simulator and shows how to estimate jobs and shots before
-authorizing an optional QPU measurement.
+authorizing an optional QPU measurement. The [local GUI](qiskit-hardware.md#use-the-local-gui)
+can also connect a saved IBM account, check resource units, review a hardware
+run and display quantum results alongside the structure table.
 
 ## Component selection syntax
 

@@ -315,7 +315,7 @@ def estimate_work(config: Config) -> dict[str, Any]:
 
 
 def estimate_usage(
-    config: Config, account_name: str | None, instance: str | None
+    config: Config, account_name: str | None, instance: str | None, *, first_step: int = 1
 ) -> dict[str, Any]:
     """Use the configuration's exact targets for explicit read-only balance checks."""
     from chemrefine.engines.qiskit.hardware import list_devices
@@ -323,7 +323,7 @@ def estimate_usage(
     targets = [
         control
         for step in plan_inputs(config).steps
-        if step.engine == "qiskit"
+        if step.engine == "qiskit" and step.step >= first_step
         for control in runtime_controls(step).values()
         if control.backend_name and not control.retrieve_job_ids
     ]

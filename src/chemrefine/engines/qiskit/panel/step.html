@@ -1,0 +1,54 @@
+<template x-if="!staticMode && qRoles(step).length">
+  <details class="qp qstep">
+    <summary><b>Quantum execution</b>
+      <span class="muted" x-text="qRoles(step).map(role => qLabel(step,role)).join(' · ')"></span>
+    </summary>
+    <template x-if="componentName(step,'algorithm') === 'pauli_measurement'">
+      <div class="qgrid">
+        <label>Grouping
+          <select @change="qSet(index,'measurement',{...qSpec(step,'measurement'), grouping:$event.target.value})">
+            <template x-for="kind in ['qwc','commuting','none']" :key="kind">
+              <option :value="kind" :selected="(qSpec(step,'measurement')?.grouping ?? 'qwc') === kind" x-text="kind"></option>
+            </template>
+          </select>
+        </label>
+        <label>Total shots<input type="number" min="1" :value="qSpec(step,'measurement')?.shots ?? 4096"
+          @input="qSetNumber(index,'measurement','shots',$event.target.value)"></label>
+        <label>Pilot shots per group<input type="number" min="2" :value="qSpec(step,'measurement')?.pilot_shots ?? 64"
+          @input="qSetNumber(index,'measurement','pilot_shots',$event.target.value)"></label>
+      </div>
+    </template>
+    <template x-for="role in qRoles(step)" :key="role">
+      <div>
+        <h3 x-text="role + ' · ' + qLabel(step,role)"></h3>
+        <template x-if="qSpec(step,role)?.options?.retrieve_job_ids?.length">
+          <p>Retrieval uses existing job IDs. Edit the component YAML to change this mode.</p>
+        </template>
+        <template x-if="!qSpec(step,role)?.options?.retrieve_job_ids?.length">
+          <div>
+            <div class="qrow">
+              <button type="button" @click="qPlacement(index,role,false)">Use local FakeManilaV2</button>
+              <button type="button" @click="qPlacement(index,role,true)" :disabled="!q.backend || !!qBlocked()" x-text="q.backend ? 'Use ' + q.backend : 'Use IBM device'"></button>
+            </div>
+            <p class="muted">Choose a device in Qiskit · IBM Quantum above. Switching to Runtime replaces other provider settings. Review any existing physical layout.</p>
+            <template x-if="qSpec(step,role)?.options?.backend_name || qSpec(step,role)?.options?.fake_backend">
+              <div>
+                <p class="warn" x-show="qSpec(step,role)?.options?.backend_name"
+                   x-text="qSpec(step,role)?.options?.free_only === false ? 'Paid settings are blocked in this GUI.' : 'Real hardware · Open Plan only · review required before submission'"></p>
+                <div class="qgrid">
+                  <template x-for="field in [['max_jobs','Max jobs',1000],['max_nominal_shots','Max nominal shots',10000000],['max_execution_time','Seconds per job',300],...(role === 'estimator' ? [['default_shots','Default shots','']] : [])]" :key="field[0]">
+                    <label><span x-text="field[1]"></span>
+                      <input type="number" min="1" :value="qSpec(step,role)?.options?.[field[0]] ?? field[2]"
+                             @input="qSetNumber(index,role,field[0],$event.target.value)">
+                    </label>
+                  </template>
+                </div>
+                <p class="muted">Limits apply per Runtime adapter. Multiple structures can each use the full limits.</p>
+              </div>
+            </template>
+          </div>
+        </template>
+      </div>
+    </template>
+  </details>
+</template>

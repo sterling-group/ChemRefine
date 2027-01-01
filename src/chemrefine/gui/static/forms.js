@@ -137,6 +137,10 @@ function coerceField(field, raw, keepDefault = false) {
     return value;
   }
   if (!keepDefault && field.fallback !== "" && String(raw) === field.fallback) return undefined;
+  // DOM options are strings even when the schema declares a numeric enum.
+  if (field.kind === "select") {
+    return field.options.find((option) => String(option) === String(raw)) ?? raw;
+  }
   return raw;
 }
 
