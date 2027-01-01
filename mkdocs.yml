@@ -192,6 +192,8 @@ nav:
       - Geometry and atom tracking: running/geometry.md
       - Build a molecule in 3D: running/sketch.md
       - Place a fragment: running/fragments.md
+      - Transition metal catalysts: running/catalyst.md
+      - Ligand library and donor order: running/ligands.md
       - Torsion scans: running/torsion.md
       - Quantum single points on a scan: running/scan-quantum.md
       - Calculate frontier orbitals: running/desktop-orbitals.md

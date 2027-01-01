@@ -20,6 +20,7 @@
 <link rel="stylesheet" href="static/visuals.css">
 <link rel="stylesheet" href="static/workbench.css">
 <link rel="stylesheet" href="static/design.css">
+<link rel="stylesheet" href="static/catalyst.css">
 <script src="static/forms.js"></script>
 <script src="static/figures.js"></script>
 <script src="static/monitor.js"></script>
@@ -29,6 +30,7 @@
 <script src="static/molecular_scene.js"></script>
 <script src="static/molecular_depth.js"></script>
 <script src="static/design.js"></script>
+<script src="static/catalyst.js"></script>
 <script src="static/workbench.js"></script>
 <script src="static/app.js"></script>
 <script src="static/vendor/js-yaml.min.js"></script>
@@ -148,10 +150,34 @@
           <button type="button" title="Reset orientation and zoom" @click="studioFit()"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"></path></svg>Fit</button></div>
         <span class="ms-hover" x-show="ms.hover!==null" x-text="ms.hover!==null?studioLabel(ms.hover):''"></span>
       </div>
-        <div class="ms-row ms-pad"><div><strong x-text="ms.g.symbols.length+' atoms · '+ms.g.bonds.length+' bonds'"></strong><small x-text="ms.g.connectivity==='explicit'?'Drag to rotate · Scroll to zoom':'Review connectivity in the builder'"></small></div><button type="button" @click="showPage('sketch')">Edit in 3D →</button></div>
+        <div class="ms-row ms-pad"><div><strong x-text="ms.g.symbols.length+' atoms · '+(ms.g.bonds.length+(ms.g.dative?.length||0))+' bonds'+(ms.g.dative?.length?' · '+ms.g.dative.length+' coordinate':'')"></strong><small x-text="ms.g.connectivity==='explicit'?'Drag to rotate · Scroll to zoom':'Review connectivity in the builder'"></small></div><button type="button" @click="showPage('sketch')">Edit in 3D →</button></div>
         <p x-show="ms.error||ds.output" class="ms-warning" role="status" x-text="ms.error||ds.output"></p>
       </article>
-      <article class="ms-card ms-gap">
+      <template x-if="ms.assembly">
+        <article class="ms-card ct-home">
+          <div class="ms-row">
+            <div class="ms-overline">Coordination sphere</div>
+            <button type="button" class="ms-link" @click="designOpen('catalyst')">Catalyst →</button>
+          </div>
+          <h3 x-text="metalName(ms.assembly.layout.geometry)"></h3>
+          <div class="ct-atom"><strong x-text="ms.assembly.analysis.metal"></strong>
+            <div><b x-text="'Oxidation state '+metalCharge(ms.assembly.analysis.oxidation)"></b>
+              <small x-text="metalOccupancy(ms.assembly)+' sites occupied · '+poolCount(ms.assembly.analysis.groups.length,'ligand')"></small></div>
+          </div>
+          <div class="ct-summary">
+            <div><small>Charge</small><strong x-text="metalCharge(ms.report?.charge)"></strong></div>
+            <div><small>Multiplicity</small><strong x-text="ms.g.multiplicity??'Unset'"></strong></div>
+            <div><small>Electrons</small><strong x-text="ms.assembly.analysis.electrons"></strong></div>
+          </div>
+          <div class="ct-home-groups">
+            <template x-for="grp in ms.assembly.analysis.groups" :key="grp.sites.join('-')">
+              <div class="ms-row"><strong x-text="grp.name"></strong><span x-text="metalOrder(grp.sites)"></span></div>
+            </template>
+          </div>
+          <small>Geometric model · Verify the electronic state before use.</small>
+        </article>
+      </template>
+      <article class="ms-card ms-gap" x-show="!ms.assembly">
         <div class="ms-row"><div class="ms-overline">Frontier orbitals</div><button type="button" class="ms-link" @click="showPage('orbitals')">Orbitals →</button></div>
         <h3>HOMO–LUMO gap</h3>
         <div class="ms-sub" x-text="fo.source==='import'?'Independent file · '+fo.result.title:fo.description"></div>
@@ -199,6 +225,10 @@
       <button type="button" @click="designOpen('measure')" :disabled="ms.loading||ms.busy">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 15 15 3l6 6L9 21ZM7 11l2 2M10 8l3 3M13 5l2 2"></path></svg>
         <span><b>Measure geometry</b><small x-text="ds.pins.length?ds.pins.length+' pinned · '+probeRead(ds.pins[0],ms.g)?.text:'Distances, angles and dihedrals'"></small></span>
+      </button>
+      <button type="button" @click="designOpen('catalyst')" :disabled="ms.loading||ms.busy">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3 7v10l9 5 9-5V7ZM3 7l9 5 9-5M12 12v10M12 2v10l-9 5m9-5 9 5"></path></svg>
+        <span><b>Build a catalyst</b><small x-text="ms.assembly?metalOccupancy(ms.assembly)+' sites filled':'Metal centres and chelates'"></small></span>
       </button>
     </div>
     <div class="cr-head ms-study"><h3>Start a study</h3>
@@ -256,15 +286,15 @@
       </section>
     </div>
   </section>
-  <section class="ms de-builder" :class="{'de-wide':ds.wide}" x-show="desktopMode && page==='sketch'" aria-label="3D builder">
+  <section class="ms de-builder" :class="{'de-wide':ds.wide,'ct-workspace':ms.tool==='catalyst'}" x-show="desktopMode && page==='sketch'" aria-label="3D builder">
     <div class="workspace-title cr-head">
       <h2>3D builder</h2>
       <div class="ms-actions">
         <button type="button" @click="studioNew()" :disabled="ms.loading||ms.busy||ms.saving">＋ New</button>
         <button type="button" @click="studioUndo()" :disabled="!ms.canUndo||ms.loading||ms.busy||ms.saving" title="Undo (Ctrl or ⌘ Z)">↶ Undo</button>
         <button type="button" @click="studioUndo(true)" :disabled="!ms.canRedo||ms.loading||ms.busy||ms.saving">↷ Redo</button>
-        <button type="button" @click="studioSend()" title="Copy coordinates and charge to Molecules" :disabled="designPreview()||!ms.report?.approval||!!ms.report?.implicit_h||ms.busy||molecule.busy">Use in Molecules</button>
-        <button type="button" class="ms-primary" :disabled="designPreview()" @click="fo.mode='calculate';showPage('orbitals')">Orbitals →</button>
+        <button type="button" @click="studioSend()" title="Copy coordinates and charge to Molecules" :disabled="!metalCanSend()||!ms.report?.approval||!!ms.report?.implicit_h||ms.busy||molecule.busy">Use in Molecules</button>
+        <button type="button" class="ms-primary" :disabled="designPreview()||complexMetal()" @click="fo.mode='calculate';showPage('orbitals')">Orbitals →</button>
       </div>
     </div>
     <div class="ms-grid">
@@ -272,7 +302,7 @@
         <article class="ms-card de-stage" :class="{'de-profile':ms.tool==='torsion'&&ds.scan}">
           <fieldset class="ms-actions ms-toolbar" aria-label="Editing mode">
             <template x-for="toolId in Object.keys(ms.tools)" :key="toolId">
-              <button type="button" :aria-pressed="ms.tool===toolId" @click="studioTool(toolId)" :title="ms.tools[toolId][1]">
+              <button type="button" :disabled="complexMetal()&&['fragment','draw','erase','torsion'].includes(toolId)" :aria-pressed="ms.tool===toolId" @click="studioTool(toolId)" :title="ms.tools[toolId][1]">
                 <svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path :d="ms.tools[toolId][2]"></path></svg>
                 <span x-text="ms.tools[toolId][0]"></span>
               </button>
@@ -291,8 +321,8 @@
         <div class="ms-corner"><select aria-label="Rendering style" x-model="ms.style" @change="studioPaint()"><option value="ball">Ball and stick</option><option value="wire">Wireframe</option><option value="space">Space filling</option></select>
           <button type="button" title="Show hydrogen atoms" :aria-pressed="ms.hydrogens" @click="ms.hydrogens=!ms.hydrogens;studioPaint()">H</button>
           <button type="button" title="Show atom numbers" :aria-pressed="ms.labels" @click="ms.labels=!ms.labels;studioPaint()">Labels</button></div>
-        <span class="ms-empty" x-show="!ms.g.symbols.length" x-text="ms.loading?'Loading example…':ms.tool==='draw'?'Click to place the first atom':'Select Draw or import a structure'"></span>
-        <div x-show="designPreview()" class="de-preview" x-text="ms.tool==='fragment'?(ds.waiting?'Updating…':'Fragment preview'):ds.angle+'° preview'"></div>
+        <span class="ms-empty" x-show="!designView().symbols.length" x-text="ms.loading?'Loading example…':ms.tool==='draw'?'Click to place the first atom':'Select Draw or import a structure'"></span>
+        <div x-show="designPreview()" class="de-preview" x-text="ms.tool==='catalyst'?metalPreviewTitle():ms.tool==='fragment'?(ds.waiting?'Updating…':'Fragment preview'):ds.angle+'° preview'"></div>
         <div class="ms-viewtools"><button type="button" aria-label="Zoom out" @click="studioZoom(.83)">−</button><button type="button" aria-label="Zoom in" @click="studioZoom(1.2)">+</button>
           <button type="button" title="Reset orientation and zoom" @click="studioFit()"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"></path></svg>Fit</button></div>
         <span class="ms-hover" x-show="ms.hover!==null" x-text="ms.hover!==null?(designView().symbols[ms.hover]||'')+(ms.hover+1):''"></span>
@@ -302,6 +332,16 @@
             <button type="button" x-show="ds.scan" @click="scanPlay()" x-text="ds.playing?'Pause tour':'Play scan'"></button>
             <input class="ms-flex" type="range" aria-label="Focus torsion" min="0" :max="ds.scan?ds.scan.points.length-1:360" :value="ds.scan?(ds.point??0):ds.angle" :disabled="!!ds.busy" @input="stopTour();ds.scan?chooseAngle(Number($event.target.value)):torsionAngle($event.target.value)">
             <strong x-text="ds.angle+'°'+(ds.energy?' · '+ds.energy.relative.toFixed(3)+' kcal/mol':'')"></strong>
+          </div>
+          <div class="ct-legend ms-row" x-show="ms.tool==='catalyst'&&!ct.picking">
+            <div class="ms-actions">
+              <span class="ct-free">Open</span><span class="ct-filled">Bound</span><span class="ct-gold">Selected</span>
+            </div>
+            <div class="ms-actions">
+              <button type="button" :aria-pressed="ct.shell" @click="ct.shell=!ct.shell;metalFrame(false)">Shell only</button>
+              <button type="button" :aria-pressed="ct.cage" @click="ct.cage=!ct.cage;studioPaint()">Polyhedron</button>
+              <button type="button" :aria-pressed="ct.visible" @click="ct.visible=!ct.visible;studioPaint()">Sites</button>
+            </div>
           </div>
           <div class="de-camera ms-row">
             <div class="ms-actions">
@@ -316,11 +356,58 @@
             </div>
           </div>
           <p role="status" class="ms-note" x-text="ds.output" x-show="ds.output"></p>
-          <div class="ms-pad ms-instructions" role="status">
+          <div class="ms-pad ms-instructions" role="status" x-show="ms.tool!=='catalyst'">
             <b x-text="ms.tools[ms.tool][1]"></b>
             <small x-text="ms.tool==='measure' && ms.selection.length ? ms.selection.map(i=>studioLabel(i)).join(' → ')+'   '+studioMeasure():'Alt-drag to pan · Scroll to zoom · Drop an XYZ, MOL or SDF file to import'"></small>
           </div>
         </article>
+        <template x-if="ms.tool==='catalyst'&&metalOwner()&&!ct.picking">
+          <article class="ms-card ms-pad ct-detail">
+            <div class="ms-row">
+              <div><div class="ms-overline" x-text="ct.trial?'Placement preview':'Coordination sphere'"></div>
+                <h3 x-text="metalCaption()"></h3></div>
+              <button type="button" x-show="ms.assembly&&!ct.trial" class="ms-link" @click="metalTab('state')">Charge &amp; spin</button>
+            </div>
+            <div class="ct-summary">
+              <div><small>Sites filled</small><strong x-text="metalOccupancy()"></strong></div>
+              <div><small>Net charge</small><strong x-text="metalCharge(ct.trial?.charge??ms.report?.charge)"></strong></div>
+              <div><small>Formal d count</small><strong x-text="metalOwner().analysis.d_count??'—'"></strong></div>
+              <div><small>Multiplicity</small><strong x-text="metalGraph().multiplicity??'Unset'"></strong></div>
+              <div><small>Angle RMS</small><strong x-text="metalOwner().analysis.angle_rms==null?'—':metalOwner().analysis.angle_rms.toFixed(2)+'°'"></strong></div>
+            </div>
+            <div class="ct-sites">
+              <template x-for="(bound,i) in metalOwner().layout.occupied" :key="i">
+                <button type="button" :class="metalColor(i)" @click="metalSite(i)" :disabled="!!ct.trial" :title="metalOwner().layout.labels[i]||'Open site'">
+                  <b x-text="metalSiteName(i)"></b><span x-text="metalAtom(bound)"></span>
+                </button>
+              </template>
+            </div>
+            <template x-if="metalOwner().analysis.contacts.length">
+              <div class="ct-tables">
+                <div><h4>Metal–donor bonds</h4>
+                  <table><thead><tr><th>Site</th><th>Donor</th><th>Å</th><th>Offset</th></tr></thead>
+                    <tbody><template x-for="row in metalOwner().analysis.contacts" :key="row.site"><tr>
+                      <td x-text="metalSiteName(row.site)"></td>
+                      <td><button type="button" class="ms-link" :disabled="!!ct.trial" @click="metalFocusPair(row.site)" x-text="metalAtom(row.donor)"></button></td>
+                      <td x-text="row.distance.toFixed(3)"></td><td x-text="row.deviation.toFixed(1)+'°'"></td>
+                    </tr></template></tbody>
+                  </table>
+                </div>
+                <div><h4>Donor–metal–donor angles</h4>
+                  <div class="ct-scroll"><table><thead><tr><th>Sites</th><th>Actual</th><th>Ideal</th><th>Pair</th></tr></thead>
+                    <tbody><template x-for="row in metalOwner().analysis.angles" :key="row.sites.join('-')"><tr>
+                      <td><button type="button" class="ms-link" :disabled="!!ct.trial" @click="metalFocusPair(row.sites[0],row.sites[1])" x-text="metalOrder(row.sites)"></button></td>
+                      <td x-text="row.angle.toFixed(1)+'°'"></td><td x-text="row.ideal.toFixed(1)+'°'"></td>
+                      <td x-text="row.bite?'Bite':(row.ideal>175?'Trans':(Math.abs(row.ideal-90)<.01?'Cis':'—'))"></td>
+                    </tr></template></tbody>
+                  </table></div>
+                </div>
+              </div>
+            </template>
+            <small>Offsets compare actual metal–donor directions to ideal sites. Click a donor or site pair on a committed complex to measure it in 3D.</small>
+            <small>These are starting geometries. Check protonation, oxidation and spin before optimization.</small>
+          </article>
+        </template>
         <template x-if="ds.scan && ms.tool==='torsion'">
           <article class="ms-card ms-pad de-results">
             <div class="ms-row">
@@ -375,7 +462,7 @@
             <p x-text="ds.note" x-show="ds.note" role="status" class="ms-note"></p>
           </article>
         </template>
-        <article class="ms-card ms-pad" x-show="!designPreview()">
+        <article class="ms-card ms-pad" x-show="!designPreview()&&ms.tool!=='catalyst'&&!complexMetal()">
           <div class="ms-row"><h3>Geometry</h3><span class="ms-sub" x-text="ms.busy?'Preparing geometry…':ms.report?.force_field"></span></div>
           <div class="ms-actions ms-block">
             <button type="button" @click="studioTransform('add-h')" :disabled="ms.busy||!ms.report?.valid||ms.g.connectivity!=='explicit'">Add H</button>
@@ -388,6 +475,193 @@
       </div>
       <div class="ms-stack">
         <p class="ms-warning" x-show="ds.error" role="alert" x-text="ds.error"></p>
+        <article class="ms-card ct-panel" x-show="ms.tool==='catalyst'">
+          <div class="ms-row ct-panel-title"><h3>Catalyst</h3>
+            <button type="button" class="ms-link" @click="studioTool('orbit')">Done</button>
+          </div>
+          <div class="ms-actions ms-switch ct-tabs">
+            <button type="button" :aria-pressed="ct.tab==='center'" @click="metalTab('center')">Centre</button>
+            <button type="button" :aria-pressed="ct.tab==='ligand'" :disabled="!ms.assembly" @click="metalTab('ligand')">Ligands</button>
+            <button type="button" :aria-pressed="ct.tab==='inspect'" :disabled="!ms.assembly" @click="metalTab('inspect')">Inspect</button>
+          </div>
+          <p class="ms-warning" x-show="ct.error" role="alert" x-text="ct.error"></p>
+          <p class="ms-note" x-show="ct.busy" role="status" x-text="ct.busy"></p>
+          <div x-show="ct.tab==='center'">
+            <div class="ct-fields ms-block">
+              <label>Metal
+                <select x-model="ct.metal" @change="metalStart()">
+                  <template x-for="symbol in ct.library?.metals||[]" :key="symbol">
+                    <option :value="symbol" :selected="ct.metal===symbol" x-text="symbol"></option>
+                  </template>
+                </select>
+              </label>
+              <label>Oxidation state<input x-model.number="ct.oxidation" min="-4" max="8" step="1" type="number" @input="metalClear()" @change="metalStart()"></label>
+            </div>
+            <label class="ms-block">Geometry
+              <select x-model="ct.geometry" @change="metalStart()">
+                <template x-for="(rays,key) in ct.library?.geometries||{}" :key="key">
+                  <option :value="key" :selected="ct.geometry===key" x-text="metalName(key)+' · '+rays.length+' sites'"></option>
+                </template>
+              </select>
+            </label>
+            <div class="ms-row ms-block">
+              <label class="ms-flex">Multiplicity<input type="number" x-model="ct.spin" min="1" max="21" step="1" placeholder="Unassigned" @input="metalClear()" @change="metalStart()"></label>
+              <button type="button" :disabled="!!ct.busy" @click="metalStart()">Preview centre</button>
+            </div>
+            <button type="button" x-show="complexMetal()" class="ms-link ms-block" @click="metalAdopt()" :disabled="!!ct.busy">Match current complex to template</button>
+            <small>Templates mark ideal directions. Set spin after assembly if the electronic state is known.</small>
+          </div>
+          <div x-show="ct.tab==='state'">
+            <div class="ct-fields ms-block">
+              <label>Oxidation state<input type="number" min="-4" max="8" step="1" x-model.number="ct.oxidation" @input="metalClear()"></label>
+              <label>Multiplicity<input type="number" min="1" max="21" step="1" placeholder="Unassigned" x-model="ct.spin" @input="metalClear()"></label>
+            </div>
+            <small>Changing the metal formal charge changes the complex charge. Multiplicity is 2S + 1. Check the electronic state separately.</small>
+            <button type="button" class="ms-block" @click="metalUpdate()" :disabled="!!ct.busy">Check charge and spin</button>
+          </div>
+          <div x-show="ct.tab==='ligand'&&!ct.trial?.fit">
+            <div class="ct-steps ms-block">
+              <button type="button" @click="metalSource('library')" :aria-pressed="ct.source==='library'">Library</button>
+              <button type="button" @click="metalSource('custom')" :aria-pressed="ct.source==='custom'">SMILES</button>
+              <button type="button" @click="metalSource('sketch')" :aria-pressed="ct.source==='sketch'">Structure</button>
+            </div>
+            <div x-show="ct.source==='library'">
+              <div class="de-library">
+                <input type="search" placeholder="Find ligand or abbreviation" x-model="ct.query" aria-label="Find ligand">
+                <select x-model="ct.family" aria-label="Denticity"><option value="all">All donors</option>
+                  <template x-for="num in [1,2,3,4,5,6]" :key="num"><option :value="String(num)" :selected="ct.family===String(num)" x-text="num+(num===1?' donor':' donors')"></option></template>
+                </select>
+              </div>
+              <div class="ct-library">
+                <template x-for="entry in metalList()" :key="entry.id">
+                  <button type="button" :aria-pressed="ct.ligand===entry.id" :title="entry.smiles" @click="metalPickPreset(entry.id)">
+                    <i x-text="entry.denticity"></i>
+                    <span x-text="entry.name"></span><small x-text="entry.formula"></small>
+                  </button>
+                </template>
+                <small x-show="!metalList().length">No match. Change the filter or enter ligand SMILES.</small>
+              </div>
+            </div>
+            <div x-show="ct.source==='custom'">
+              <div class="de-attach">
+                <label>Ligand SMILES<input type="text" spellcheck="false" maxlength="256" x-model="ct.custom" @input="metalSource('custom')" @keydown.enter.prevent="metalChoices()"></label>
+                <button type="button" :disabled="!!ct.busy" @click="metalChoices()">Find atoms</button>
+              </div>
+              <div class="ms-actions ct-atoms">
+                <template x-for="atom in ct.choices" :key="atom.index"><button type="button" :disabled="!atom.eligible" @click="metalDonor(atom.index)" :aria-pressed="ct.donors.includes(atom.index)" x-text="atom.symbol+(atom.index+1)"></button></template>
+              </div>
+              <small>Pick the donors in binding order. Indices follow the written SMILES.</small>
+            </div>
+            <div x-show="ct.source==='sketch'">
+              <div class="ms-row ms-block">
+                <span x-text="ct.saved?.formula||'Free ligand'"></span>
+                <button type="button" @click="$refs.ctFile.click()">Open MOL or SDF…</button>
+                <input type="file" accept=".sdf,.mol" hidden x-ref="ctFile" @change="metalReadLigand($event.target.files[0]);$event.target.value=''">
+              </div>
+              <small x-text="ct.saved?'Source · '+ct.saved.name:'Use an isolated ligand with explicit hydrogens. The last free molecule in the builder is also available here.'"></small>
+              <div class="ms-actions ms-block" x-show="ct.saved">
+                <button type="button" @click="metalShowLigand(!ct.picking)" x-text="ct.picking?'Return to metal':'Pick donors in 3D'"></button>
+                <select aria-label="Pick donor atom" @change="metalDonor(Number($event.target.value));$event.target.value=''"><option value="" disabled selected>Atom…</option>
+                  <template x-for="(sym,i) in ct.saved?.graph.symbols||[]" :key="i"><option :selected="false" :value="i" x-text="sym+(i+1)"></option></template>
+                </select>
+              </div>
+            </div>
+            <div class="ct-choice">
+              <strong x-text="ct.source==='library'?metalPreset()?.name:metalDonorLabel()||'Select donors'"></strong>
+              <small x-text="poolCount(metalCount(),'donor')+' · '+poolCount(metalFree().length,'available site')"></small>
+            </div>
+            <div class="ms-row" x-show="ct.remove!=null">
+              <small x-text="'Replacing the ligand at '+metalSiteName(ct.remove)"></small>
+              <button type="button" class="ms-link" @click="metalTab('ligand')">Cancel swap</button>
+            </div>
+            <div class="ms-row ms-block"><b>Binding order</b>
+              <button type="button" class="ms-link" @click="metalClear();ct.selected=[];studioPaint()">Auto-select</button>
+            </div>
+            <div class="ct-site-list">
+              <template x-for="(slot,i) in ms.assembly?.layout.occupied||[]" :key="i">
+                <button type="button" :disabled="ct.picking||!metalFree().includes(i)" :aria-pressed="ct.selected.includes(i)" @click="metalSite(i)">
+                  <span x-text="metalSiteName(i)"></span><small x-text="ct.selected.includes(i)?'D'+(ct.selected.indexOf(i)+1):metalFree().includes(i)?'Free':'Used'"></small>
+                </button>
+              </template>
+            </div>
+            <small x-text="ct.selected.length?'Donors → '+metalOrder(ct.selected)+(ct.selected.length<metalCount()?' · remaining sites automatic':''):'Pick open sites in donor order or let the builder rank the fits.'"></small>
+            <label class="ms-block">Metal–donor targets (Å)
+              <input type="text" x-model="ct.distances" placeholder="Auto · or 2.05, 2.15" @input="metalClear()">
+            </label>
+            <button type="button" class="ms-primary ms-block ct-fit" @click="metalPose()" :disabled="!metalCanPlace()" x-text="ct.trial?.fit?'Find best fit':'Preview placement'"></button>
+          </div>
+          <template x-if="ct.trial">
+            <div class="ct-review">
+              <div class="ms-row"><b x-text="ct.title"></b><span x-text="'Charge '+metalCharge(ct.trial.charge)"></span></div>
+              <template x-if="ct.trial.fit">
+                <div>
+                  <label class="ms-block">Candidate placement
+                    <select :disabled="!!ct.busy" @change="metalPose(Number($event.target.value))">
+                      <template x-for="(pose,k) in ct.trial.fit.choices" :key="k">
+                        <option :value="k" :selected="ct.trial.fit.rank===k" x-text="(k+1)+' · '+metalOrder(pose.sites)+' · '+pose.rmsd.toFixed(2)+' Å · '+pose.clashes+' close'"></option>
+                      </template>
+                    </select>
+                  </label>
+                  <small x-text="ct.trial.fit.fits+' fits checked · '+ct.trial.fit.rmsd.toFixed(3)+' Å donor RMSD'"></small>
+                  <table class="ct-targets">
+                    <thead><tr><th>Donor</th><th>Site</th><th>Target Å</th><th>Actual Å</th></tr></thead>
+                    <tbody><template x-for="(slot,k) in ct.trial.fit.sites" :key="slot">
+                      <tr><td x-text="metalAtom(ct.trial.layout.occupied[slot])"></td><td x-text="metalSiteName(slot)"></td><td x-text="ct.trial.fit.targets[k].toFixed(3)"></td><td x-text="ct.trial.fit.distances[k].toFixed(3)"></td></tr>
+                    </template></tbody>
+                  </table>
+                  <div x-show="ct.trial.fit.sites.length<=2">
+                    <div class="ms-row ms-block"><b>Ligand roll</b><span x-text="ct.roll+'°'"></span></div>
+                    <input type="range" min="-180" max="180" step="5" :value="ct.roll" aria-label="Ligand roll" @input="metalRoll($event.target.value)">
+                  </div>
+                </div>
+              </template>
+              <template x-for="warning in ct.trial.cautions"><p class="ms-warning" role="alert" x-text="warning"></p></template>
+              <label x-show="ct.trial.cautions.length" class="ct-check"><input type="checkbox" x-model="ct.accepted">I reviewed these contacts and distances.</label>
+              <div x-show="!ct.trial.approval"><template x-for="message in ct.trial.warnings"><p class="ms-warning" x-text="message"></p></template></div>
+              <div class="ms-actions ms-block">
+                <button type="button" class="ms-primary" @click="metalCommit()" :disabled="!!ct.busy||!ct.trial.approval||(ct.trial.cautions.length>0&&!ct.accepted)" x-text="ct.action"></button>
+                <button type="button" @click="metalClear();metalFrame(false)">Discard</button>
+              </div>
+            </div>
+          </template>
+          <div class="ct-starters" x-show="ct.tab==='center'">
+            <h4>Starter complexes</h4>
+            <template x-for="item in ct.library?.examples||[]" :key="item.id">
+              <button type="button" :disabled="!!ct.busy" @click="metalExample(item)">
+                <span x-text="item.name"></span><small x-text="metalName(item.geometry)"></small>
+              </button>
+            </template>
+          </div>
+          <template x-if="ct.tab==='inspect' && ms.assembly">
+            <div>
+              <div class="ms-row ms-block"><strong>Bound ligands</strong>
+                <button type="button" class="ms-link" @click="metalTab('state')">Charge &amp; spin</button></div>
+              <small x-show="!ms.assembly.analysis.groups.length">All coordination sites are open.</small>
+              <template x-for="group in ms.assembly.analysis.groups" :key="group.sites.join('-')">
+                <div class="ct-bound">
+                  <button type="button" class="ct-group" :aria-pressed="group.sites.includes(ct.focus)" @click="metalSelect(group.sites[0])">
+                    <b x-text="group.name"></b><span x-text="metalOrder(group.sites)"></span>
+                  </button>
+                  <div class="ms-row"><small x-text="'κ'+group.sites.length+' · '+poolCount(group.atoms.length,'atom')+' · Charge '+metalCharge(group.charge)"></small>
+                    <div class="ms-actions"><button class="ms-link" type="button" @click="metalReplace(group)">Replace</button>
+                      <button class="ms-link" type="button" @click="metalRemove(group.sites[0])">Remove</button></div>
+                  </div>
+                </div>
+              </template>
+              <div class="ct-report">
+                <label>Destination folder<input x-model="ms.folder"></label>
+                <div class="ms-actions ms-block">
+                  <button type="button" @click="metalSave()" :disabled="!!ct.busy||!!ct.trial||!ms.assembly.coordination_approval">Save site report</button>
+                  <button type="button" @click="studioSave()" :disabled="!!ct.busy||!!ct.trial||!ms.report?.approval||ms.saving">Save structure</button>
+                </div>
+                <small>Save distances, angles and site assignments, or export MOL, SDF and XYZ. SDF includes the declared spin.</small>
+                <p x-show="ms.message" class="ms-note" x-text="ms.message"></p>
+              </div>
+            </div>
+          </template>
+          <small x-show="ct.notice" role="status" x-text="ct.notice"></small>
+          <p x-show="ms.error" class="ms-warning" x-text="ms.error"></p>
+        </article>
         <article class="ms-card ms-pad de-frags" x-show="ms.tool==='fragment'">
           <div class="ms-row"><h3>Place a fragment</h3><button type="button" class="ms-link" @click="studioTool('orbit')">Done</button></div>
           <small>Select a hydrogen to replace it, or a parent atom to choose the least crowded site.</small>
@@ -505,7 +779,7 @@
             </details>
           </template>
         </article>
-        <article class="ms-card ms-pad de-ruler" x-show="ms.tool==='measure'||(ds.pins.length&&ms.tool!=='fragment'&&ms.tool!=='torsion')">
+        <article class="ms-card ms-pad de-ruler" x-show="ms.tool==='measure'||(ds.pins.length&&ms.tool!=='fragment'&&ms.tool!=='torsion'&&ms.tool!=='catalyst')">
           <div class="ms-row"><h3>Measurements</h3><button type="button" class="ms-link" @click="studioTool('orbit')" x-show="ms.tool==='measure'">Done</button></div>
           <div x-show="ms.tool==='measure'">
             <small>Pick any two atoms for a distance. Add a third for an angle and a fourth for a signed dihedral.</small>
@@ -537,19 +811,23 @@
           </template>
           <small>Pinned values track coordinate changes. Export the view for a CSV of the measurements.</small>
         </article>
-        <article class="ms-card ms-pad" x-show="!designPreview()">
+        <article class="ms-card ms-pad" x-show="!designPreview()&&ms.tool!=='catalyst'">
           <div class="ms-overline" x-text="ms.example?'Computed example':'Structure'"></div>
           <div class="ms-row"><h3 x-text="ms.name"></h3><span class="ms-chemical" x-text="studioFormula()"></span></div>
           <div class="ms-sub" x-text="ms.g.symbols.length+' atoms · '+ms.g.bonds.length+' bonds · Charge '+(ms.report?.charge??'—')"></div>
+          <div class="ms-note" x-show="complexMetal()">
+            <div class="ms-row"><b x-text="(ms.g.dative?.length||0)+' coordinate bonds'"></b><button type="button" class="ms-link" @click="designOpen('catalyst')">Catalyst →</button></div>
+            <span x-text="ms.g.multiplicity?'Multiplicity '+ms.g.multiplicity:'Set the multiplicity in Catalyst before using this structure in Molecules.'"></span>
+          </div>
           <code class="ms-smiles" x-show="ms.report?.smiles" x-text="ms.report?.smiles"></code>
           <p role="alert" class="ms-warning" x-show="ms.error" x-text="ms.error"></p>
           <p role="status" class="ms-note" x-show="ms.message" x-text="ms.message"></p>
           <template x-for="msg in ms.report?.warnings||[]"><p class="ms-warning" x-text="msg"></p></template>
           <div class="ms-actions ms-block" x-show="ms.g.connectivity!=='explicit'">
-            <button type="button" x-show="ms.g.connectivity==='none'" @click="studioTransform('infer')" :disabled="ms.busy">Suggest bonds</button>
+            <button type="button" x-show="ms.g.connectivity==='none'&&!complexMetal()" @click="studioTransform('infer')" :disabled="ms.busy">Suggest bonds</button>
             <button type="button" @click="studioVerify()" :disabled="ms.busy">Confirm bonds &amp; charges</button>
           </div>
-          <div class="ms-row ms-block" x-show="!['torsion','fragment'].includes(ms.tool)">
+          <div class="ms-row ms-block" x-show="!['torsion','fragment','catalyst'].includes(ms.tool)">
             <select class="ms-flex" aria-label="Inspect atom" :value="studioSelected()??''" @change="studioPick($event.target.value===''?null:Number($event.target.value))">
               <option value="">Select atom</option><template x-for="(sym,i) in ms.g.symbols" :key="i"><option :selected="studioSelected()===i" :value="i" x-text="sym+(i+1)"></option></template>
             </select>
@@ -560,18 +838,18 @@
           <template x-if="studioSelected()!=null">
             <div>
               <div class="ms-two ms-block">
-                <label>Element<select :value="ms.g.symbols[studioSelected()]" @change="studioChange('element',$event.target.value)">
+                <label>Element<select :disabled="complexMetal()" :value="ms.g.symbols[studioSelected()]" @change="studioChange('element',$event.target.value)">
                   <template x-for="el in Object.keys(chemistry.elements)" :key="el"><option :selected="ms.g.symbols[studioSelected()]===el" :value="el" x-text="el"></option></template>
                 </select></label>
-                <label>Formal charge<input type="number" min="-8" max="8" :value="ms.g.charges[studioSelected()]" @change="studioChange('charge',$event.target.value)"></label>
+                <label>Formal charge<input :disabled="complexMetal()" type="number" min="-8" max="8" :value="ms.g.charges[studioSelected()]" @change="studioChange('charge',$event.target.value)"></label>
               </div>
               <div class="ms-three ms-block">
                 <template x-for="(axis,idx) in ['X','Y','Z']" :key="axis"><label><span x-text="axis+' (Å)'"></span><input type="number" step=".01" :value="ms.g.positions[studioSelected()]?.[idx].toFixed(4)" @change="studioChange(idx,$event.target.value)"></label></template>
               </div>
-              <button type="button" class="ms-link ms-block" @click="studioErase(studioSelected())">Remove atom</button>
+              <button type="button" x-show="!complexMetal()" class="ms-link ms-block" @click="studioErase(studioSelected())">Remove atom</button>
             </div>
           </template>
-          <template x-if="ms.bond!=null">
+          <template x-if="ms.bond!=null&&!complexMetal()">
             <div class="ms-row ms-block"><b x-text="studioMeasure()"></b>
               <select aria-label="Selected bond order" :value="ms.g.bonds[ms.bond]?.[2]" @change="studioOrder(ms.bond,Number($event.target.value))"><option value="1">Single</option><option value="1.5">Aromatic</option><option value="2">Double</option><option value="3">Triple</option></select>
               <button type="button" class="ms-link" @click="studioErase(null,ms.bond)">Remove bond</button>
@@ -608,7 +886,7 @@
           <label class="ms-block">Destination folder<input x-model="ms.folder"></label>
           <button type="button" class="ms-block" @click="studioCapture()" :disabled="ds.printing||!ms.g.symbols.length||ds.waiting||ds.pointBusy">Save PNG, CSV and JSON</button>
         </details>
-        <article class="ms-card ms-pad" x-show="!designPreview()">
+        <article class="ms-card ms-pad" x-show="!designPreview()&&ms.tool!=='catalyst'">
           <h3>Export structure</h3>
           <label class="ms-block">Destination folder<input x-model="ms.folder" placeholder="Absolute path or ~"></label>
           <button type="button" class="ms-block" :disabled="!ms.report?.approval||ms.busy||ms.saving" @click="studioSave()">Save MOL, SDF and XYZ</button>
@@ -708,7 +986,7 @@
             </div>
             <label class="ms-block">Spin multiplicity<input type="number" min="1" max="7" x-model.number="fo.multiplicity" @input="fo.review=null" :disabled="!!fo.busy"></label>
             <small>Single point on this computer. Up to 24 atoms (H–Ar), 120 electrons and 240 basis functions.</small>
-            <p class="ms-warning" x-show="!ms.loading && !frontierCanRun()" x-text="ms.report?.implicit_h?'Add the missing hydrogens in the 3D builder.':'Check size, valence and connectivity in the 3D builder.'"></p>
+            <p class="ms-warning" x-show="!ms.loading && !frontierCanRun()" x-text="complexMetal()?'The quick local solver covers H–Ar. Use a suitable electronic structure workflow for a metal centre, then import its orbital levels.':ms.report?.implicit_h?'Add the missing hydrogens in the 3D builder.':'Check size, valence and connectivity in the 3D builder.'"></p>
             <button type="button" class="ms-block ms-primary" @click="frontierRun(false)" :disabled="!frontierCanRun()||!!fo.busy" x-show="!fo.review">Review calculation</button>
             <template x-if="fo.review">
               <div class="ms-note"><b x-text="fo.review.engine+' '+fo.review.engine_version+' · '+fo.review.method+' / '+fo.review.basis"></b>

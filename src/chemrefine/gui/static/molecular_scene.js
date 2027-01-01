@@ -15,6 +15,18 @@ function molecularScene(depth = molecularDepth()) {
     [0, 0, 1],
   ];
   const colors = {
+    Fe: "#d76c36",
+    Ru: "#755db7",
+    Pd: "#3975ac",
+    Co: "#3664ca",
+    Ni: "#11936f",
+    Cu: "#cf752d",
+    Pt: "#7a8baa",
+    Mn: "#ad5796",
+    Rh: "#9055ae",
+    Zn: "#667791",
+    Au: "#d59713",
+    Ir: "#61579e",
     H: "#e7edf3",
     C: "#46546a",
     N: "#336eee",
@@ -59,7 +71,8 @@ function molecularScene(depth = molecularDepth()) {
     base = 0,
     center = [0, 0],
     zoom = 1;
-  let orbitBounds = null;
+  let orbitBounds = null,
+    markers = [];
   let atoms = [],
     bonds = [],
     stamp = "";
@@ -93,6 +106,8 @@ function molecularScene(depth = molecularDepth()) {
     return add(origin, move(x - center[0], y - center[1], anchor ? rotated(anchor)[2] * size : 0));
   }
   function hit(x, y) {
+    const pin = markers.find((p) => Math.hypot(x - p.x, y - p.y) < 15);
+    if (pin) return { site: pin.site };
     const atom = atoms.find((a) => Math.hypot(a.x - x, a.y - y) <= Math.max(10, a.r + 3));
     if (atom) return { atom: atom.i };
     let min = 12,
@@ -107,13 +122,14 @@ function molecularScene(depth = molecularDepth()) {
       const gap = Math.hypot(x - u.x - dx * t, y - u.y - dy * t);
       if (gap < min) {
         min = gap;
-        found = b.i;
+        found = b.contact ? { contact: b.contact } : { bond: b.i };
       }
     }
-    return found === null ? {} : { bond: found };
+    return found || {};
   }
   function paint(canvas, graph, opts, chemistry, preview = null) {
     if (!canvas) return;
+    markers = [];
     const box = opts.box || canvas.getBoundingClientRect(),
       w = box.width,
       h = box.height;
@@ -153,8 +169,18 @@ function molecularScene(depth = molecularDepth()) {
     // Lock the molecular scale between fits. Placing or dragging a new atom
     // must not move the previous atoms away from their screen locations.
     if (!base) {
-      const extent = Math.max(1.55, ...graph.positions.map((p) => norm(sub(p, origin)) + 0.48));
-      const maxY = Math.max(1.25, ...coords.map((p) => Math.abs(p[1]) + 0.55));
+      const guide = opts.siteGuides;
+      const span = guide ? norm(sub(graph.positions[guide.center], origin)) + 2.55 : 0;
+      const extent = Math.max(
+        1.55,
+        span,
+        ...graph.positions.map((p) => norm(sub(p, origin)) + 0.48),
+      );
+      const maxY = Math.max(
+        1.25,
+        guide ? Math.abs(coords[guide.center][1]) + 2.45 : 0,
+        ...coords.map((p) => Math.abs(p[1]) + 0.55),
+      );
       const margin = opts.style === "space" ? 1 : 0;
       const [sx, sy] = orbitBounds || [extent, Math.max(extent * 0.5, maxY)];
       base = Math.min(150, (w - 50) / (2 * (sx + margin)), (h - 54) / (2 * (sy + margin)));
@@ -182,26 +208,47 @@ function molecularScene(depth = molecularDepth()) {
         x: center[0] + size * x,
         y: center[1] - size * y,
         z,
-        r: Math.max(2, size * r),
+        r: Math.max(2, size * (i === opts.centerAtom ? Math.max(r, 0.49) : r)),
       };
     });
     const allH = !all.some((b) => b.element !== "H");
     const visible = (a) =>
-      opts.hydrogens || a.element !== "H" || allH || opts.selection.includes(a.i);
+      opts.shellOnly
+        ? a.i === opts.centerAtom || opts.donorAtoms.includes(a.i)
+        : opts.hydrogens ||
+          a.element !== "H" ||
+          allH ||
+          opts.selection.includes(a.i) ||
+          opts.donorAtoms?.includes(a.i) ||
+          opts.annotations?.some((p) => p.ids.includes(a.i));
     atoms = all.filter(visible).sort((a, b) => b.z - a.z);
     bonds = [];
     const layers = atoms.map((a) => ({ z: a.z, a }));
     const sel = opts.selection;
+    const edges = graph.dative?.length
+      ? [...graph.bonds, ...graph.dative.map(([i, j]) => [i, j, 1])]
+      : graph.bonds;
+    const coord = (idx) => idx >= graph.bonds.length;
+    const guides = opts.siteGuides;
+    if (guides) {
+      const pivot = all[guides.center];
+      const points = guides.layout.vectors.map((vector, site) => {
+        const [x, y, z] = rotation.map((axis) => dot(vector, axis) * size * 2.12);
+        return { site, x: pivot.x + x, y: pivot.y - y, z };
+      });
+      markers = coordinationGuides(ctx, guides, points, pivot, all, w, h, atoms);
+    }
     if (opts.style !== "space")
-      graph.bonds.forEach(([i, j, order], idx) => {
+      edges.forEach(([i, j, order], idx) => {
         const a = all[i],
           b = all[j];
         if (!a || !b || !visible(a) || !visible(b)) return;
-        bonds.push({ a, b, i: idx });
+        bonds.push({ a, b, i: idx, contact: coord(idx) ? [i, j] : null });
         const gap = order === 3 ? 0.16 : 0.19;
         const offsets = order === 3 ? [-gap, 0, gap] : order === 1 ? [0] : [-gap / 2, gap / 2];
         for (const offset of offsets) {
-          const dashed = graph.connectivity === "inferred" || (order === 1.5 && offset > 0);
+          const dashed =
+            coord(idx) || graph.connectivity === "inferred" || (order === 1.5 && offset > 0);
           for (const side of [0, 1]) {
             const u = side ? b : a,
               v = side ? a : b;
@@ -231,7 +278,7 @@ function molecularScene(depth = molecularDepth()) {
         ctx.fillStyle = "#12aaa9";
         ctx.fillRect(0, -radius - 3, len / 2 + 1, radius * 2 + 6);
       }
-      const color = u.element === "H" ? "#b3c1d2" : u.color;
+      const color = coord(idx) ? "#16978a" : u.element === "H" ? "#b3c1d2" : u.color;
       const shade = ctx.createLinearGradient(0, -radius, 0, radius);
       for (const [at, k] of [
         [0, -0.3],
@@ -306,13 +353,21 @@ function molecularScene(depth = molecularDepth()) {
     for (const obj of layers) {
       if (!obj.stick) continue;
       const { u, v, idx, offset, dashed, order } = obj.stick;
-      if (graph.bonds[idx][0] !== u.i) continue;
+      if (edges[idx][0] !== u.i) continue;
       const dx = v.x - u.x,
         dy = v.y - u.y;
       const move = (offset * size) / (Math.hypot(dx, dy) || 1);
       const p = (a) => [a.x - dy * move, a.y + dx * move, a.z * size];
       const color = (a) =>
-        normal(idx === selected ? "#00b4a8" : a.element === "H" ? "#b3c1d2" : a.color);
+        normal(
+          coord(idx)
+            ? "#16978a"
+            : idx === selected
+              ? "#00b4a8"
+              : a.element === "H"
+                ? "#b3c1d2"
+                : a.color,
+        );
       const rad = Math.max(
         1.5,
         size * (lines ? 0.027 : order === 1 ? 0.088 : order === 3 ? 0.047 : 0.057),
@@ -334,7 +389,8 @@ function molecularScene(depth = molecularDepth()) {
       }
     }
     for (const a of atoms) {
-      const added = opts.newAtoms?.includes(a.i);
+      const added =
+        opts.newAtoms?.includes(a.i) || (opts.highlight?.includes(a.i) && a.element !== "H");
       if (!added && !sel.includes(a.i) && opts.hover !== a.i) continue;
       ctx.beginPath();
       ctx.arc(a.x, a.y, a.r + 5, 0, 2 * Math.PI);
@@ -359,12 +415,12 @@ function molecularScene(depth = molecularDepth()) {
     }
     for (const a of [...atoms].reverse()) {
       const q = graph.charges[a.i];
-      if (!opts.labels && !sel.includes(a.i) && !q) continue;
+      if (!opts.labels && !sel.includes(a.i) && !q && a.i !== opts.centerAtom) continue;
       const text =
         (graph.isotopes[a.i] || "") +
         a.element +
-        (a.i + 1) +
-        (q ? (Math.abs(q) === 1 ? "" : Math.abs(q)) + (q > 0 ? "+" : "−") : "");
+        ((a.i === opts.centerAtom || q) && !opts.labels && !sel.includes(a.i) ? "" : a.i + 1) +
+        (q ? (Math.abs(q) === 1 ? "" : "⁰¹²³⁴⁵⁶⁷⁸⁹"[Math.abs(q)]) + (q > 0 ? "⁺" : "⁻") : "");
       ctx.font = "600 12px system-ui";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
@@ -375,6 +431,7 @@ function molecularScene(depth = molecularDepth()) {
       ctx.fillStyle = "#153e52";
       ctx.fillText(text, a.x, a.y);
     }
+    if (markers.length) coordinationBadges(ctx, markers);
     if (opts.annotations?.length) measurementOverlay(ctx, all, w, h, opts.annotations);
     if (opts.axes) {
       const ox = 36,
@@ -401,6 +458,59 @@ function molecularScene(depth = molecularDepth()) {
     fit,
     spin,
     paint,
+    coordination(graph, reset = true, shell = false) {
+      fit(graph, false);
+      if (reset) {
+        rotation = axes();
+        spin(49, -56);
+      }
+      if (!graph.dative?.length) return;
+      const metal = graph.dative[0][1],
+        donors = graph.dative.map(([i]) => i);
+      const positions = graph.positions;
+      if (shell) {
+        origin = positions[metal].slice();
+        const extent = Math.max(2.12, ...donors.map((i) => norm(sub(positions[i], origin)))) + 0.58;
+        orbitBounds = [extent, extent];
+        return;
+      }
+      if (!reset) return;
+      // Score views only. Prefer a clear metal centre and unobstructed donors,
+      // then rotate the camera in its plane to fill the available width.
+      const rel = positions.map((p) => sub(p, origin));
+      const key = [metal, ...donors];
+      const others = graph.symbols.flatMap((s, i) => (s === "H" || key.includes(i) ? [] : [i]));
+      let best = Infinity,
+        preferred = rotation;
+      for (let i = 0; i < 84; i++) {
+        const z = 1 - (2 * i + 1) / 84,
+          r = Math.sqrt(1 - z * z),
+          phi = i * 2.39996323;
+        const look = [r * Math.cos(phi), r * Math.sin(phi), z];
+        const u = normalize(cross([0, 0, 1], look)),
+          v = cross(look, u);
+        const projected = rel.map((p) => [dot(p, u), dot(p, v)]);
+        let cost = 0;
+        for (let q = 0; q < key.length; q++) {
+          const a = projected[key[q]];
+          const gap = (j) => Math.hypot(a[0] - projected[j][0], a[1] - projected[j][1]);
+          for (let j = q + 1; j < key.length; j++) cost += 20 * Math.max(0, 1.3 - gap(key[j])) ** 2;
+          for (const j of others) cost += (q === 0 ? 12 : 3) * Math.max(0, 0.82 - gap(j)) ** 2;
+        }
+        for (let tilt = 0; tilt < 6; tilt++) {
+          const t = (tilt * Math.PI) / 6,
+            cos = Math.cos(t),
+            sin = Math.sin(t);
+          const score = cost + Math.max(...projected.map((p) => Math.abs(p[1] * cos - p[0] * sin)));
+          if (score < best) {
+            const x = add(mul(u, cos), mul(v, sin));
+            preferred = [x, cross(look, x), look];
+            best = score;
+          }
+        }
+      }
+      rotation = preferred;
+    },
     align(graph, plane) {
       fit(graph, false);
       const [x, y, z] = axes();

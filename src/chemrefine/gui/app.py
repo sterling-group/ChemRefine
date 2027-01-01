@@ -53,6 +53,7 @@ from chemrefine import agent_tools, introspect, io, platforms, workflows
 from chemrefine.errors import ChemRefineError, ConfigError
 from chemrefine.gui import STATIC_DIR
 from chemrefine.gui.catalog import routes as catalog_routes
+from chemrefine.gui.catalyst import routes as catalyst_routes
 from chemrefine.gui.cluster import routes as cluster_routes
 from chemrefine.gui.compute import routes as compute_routes
 from chemrefine.gui.fleet import routes as fleet_routes
@@ -452,6 +453,7 @@ def create_app(
         app.extensions["slurm_desk"] = Session()
     app.register_blueprint(team_routes)
     app.register_blueprint(catalog_routes)
+    app.register_blueprint(catalyst_routes)
     app.register_blueprint(cluster_routes)
     app.register_blueprint(role_routes)
     app.register_blueprint(compute_routes)

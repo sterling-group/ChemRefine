@@ -27,6 +27,7 @@ function moleculeStudio() {
     name: m.name,
     example: m.example,
     pins: copy(pins),
+    assembly: copy(m.assembly),
   });
   const bound = (stack, item) => {
     stack.push(item);
@@ -57,6 +58,11 @@ function moleculeStudio() {
       "Select a bond or pick 2, 3 or 4 atoms for distance, angle or dihedral.",
       "M3 15 15 3l6 6L9 21ZM7 11l2 2M10 8l3 3M13 5l2 2",
     ],
+    catalyst: [
+      "Catalyst",
+      "Pick numbered sites in donor order. Drag to rotate the coordination sphere.",
+      "M12 2 3 7v10l9 5 9-5V7ZM3 7l9 5 9-5M12 12v10M12 2v10l-9 5m9-5 9 5",
+    ],
     fragment: [
       "Fragments",
       "Select a hydrogen or its parent. Drag to inspect the proposed attachment.",
@@ -79,7 +85,9 @@ function moleculeStudio() {
   return {
     ...frontierStudio(),
     ...designStudio(),
+    ...catalystStudio(),
     ms: {
+      assembly: null,
       g: empty(),
       rev: 0,
       initial: false,
@@ -202,6 +210,7 @@ function moleculeStudio() {
         tool,
         bond: m.bond,
         newAtoms: tool === "fragment" ? d.placement?.placement.added : null,
+        ...this.metalRepresentation(),
       };
     },
     studioWide() {
@@ -212,14 +221,25 @@ function moleculeStudio() {
       views[this.page]?.align(this.designView(), axis);
       this.studioPaint();
     },
-    studioFrame(graph) {
-      views.sketch.fit(graph, false);
+    studioFrame(graph, reset = false) {
+      views.sketch.fit(graph, reset);
+      this.studioPaint();
+    },
+    metalFrame(reset = true) {
+      views.sketch.coordination(this.metalGraph(), reset, this.ct.shell);
       this.studioPaint();
     },
     async studioCapture() {
       const d = this.ds,
         m = this.ms;
-      if (d.printing || !m.g.symbols.length || d.waiting || d.pointBusy) return;
+      if (
+        d.printing ||
+        !this.designView().symbols.length ||
+        d.waiting ||
+        d.pointBusy ||
+        this.ct.busy
+      )
+        return;
       this.stopTour();
       const graph = this.designView(),
         opts = this.studioOptions(graph);
@@ -244,7 +264,8 @@ function moleculeStudio() {
           graph,
           style: m.style,
           hydrogens: m.hydrogens,
-          labels: m.labels,
+          labels: opts.labels,
+          shell_only: !!opts.shellOnly,
           probes: opts.annotations.map((p) => p.ids),
           preview: this.designPreview(),
           folder: m.folder,
@@ -271,8 +292,11 @@ function moleculeStudio() {
       );
     },
     studioFit() {
-      if (this.page === "sketch" && this.ms.tool === "torsion" && this.ds.ids.length === 4)
+      if (this.page === "sketch" && this.ms.tool === "catalyst" && !this.ct.picking)
+        this.metalFrame();
+      else if (this.page === "sketch" && this.ms.tool === "torsion" && this.ds.ids.length === 4)
         this.studioTrack();
+      else if (this.ms.assembly) views[this.page]?.coordination(this.ms.g);
       else views[this.page]?.fit(this.designView());
       this.studioPaint();
     },
@@ -283,14 +307,29 @@ function moleculeStudio() {
     studioTool(tool) {
       const m = this.ms;
       if (tool === m.tool && tool !== "measure") return;
+      if (this.complexMetal() && ["draw", "erase", "torsion", "fragment"].includes(tool)) {
+        m.error =
+          "Edit organic groups on the free ligand. Use Catalyst to change the coordination sphere.";
+        return;
+      }
+      if (m.tool === "catalyst") this.metalExit();
       gesture = null;
       this.designPickTool(tool);
       m.tool = tool;
+      if (tool === "catalyst") this.metalEnter();
       m.hover = m.bond = null;
       this.studioPaint();
     },
     studioFormula() {
-      return (this.ms.report?.formula || "").replace(/[0-9]/g, (n) => "₀₁₂₃₄₅₆₇₈₉"[+n]);
+      const f = this.ms.report?.formula || "";
+      const suffix = f.match(/([+-])(\d*)$/);
+      const root = suffix ? f.slice(0, -suffix[0].length) : f;
+      return (
+        root.replace(/[0-9]/g, (n) => "₀₁₂₃₄₅₆₇₈₉"[+n]) +
+        (suffix
+          ? suffix[2].replace(/\d/g, (n) => "⁰¹²³⁴⁵⁶⁷⁸⁹"[+n]) + (suffix[1] === "+" ? "⁺" : "⁻")
+          : "")
+      );
     },
     studioLabel(i) {
       return (this.ms.g.symbols[i] || "") + (i + 1);
@@ -429,6 +468,16 @@ function moleculeStudio() {
         return;
       }
       if (g.drag && !g.line) return;
+      if (g.tool === "catalyst") {
+        this.metalHit(g);
+        return;
+      }
+      if (g.contact) {
+        if (this.page === "sketch" && m.tool !== "measure") this.studioTool("measure");
+        m.selection = g.contact;
+        m.bond = null;
+        return;
+      }
       if (g.tool === "draw") {
         if (g.bond != null) this.studioOrder(g.bond, m.order);
         else if (g.atom != null && !g.drag) this.studioPick(g.atom);
@@ -463,7 +512,11 @@ function moleculeStudio() {
         return;
       }
       if (e.key === "Delete" || e.key === "Backspace") {
-        if (this.page === "sketch" && !["torsion", "fragment"].includes(m.tool))
+        if (
+          this.page === "sketch" &&
+          !this.complexMetal() &&
+          !["torsion", "fragment", "catalyst"].includes(m.tool)
+        )
           this.studioErase(this.studioSelected(), m.bond);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && this.page === "sketch")
         this.studioUndo(e.shiftKey);
@@ -497,12 +550,15 @@ function moleculeStudio() {
         opts.fit || opts.topologyReplaced || m.g.symbols.length !== graph.symbols.length,
       );
       if (opts.pins) this.ds.pins = opts.pins;
+      this.metalReset();
+      if (m.tool === "catalyst" && !opts.stayMetal && !opts.assembly) m.tool = "orbit";
       if (["torsion", "fragment"].includes(m.tool)) m.tool = "orbit";
       if (opts.topology) this.studioTopology(graph);
       m.rev++;
       importID++;
       Object.assign(m, {
         g: graph,
+        assembly: opts.assembly || null,
         initial: true,
         example: !!opts.example,
         name: opts.name || "Edited structure",
@@ -516,9 +572,15 @@ function moleculeStudio() {
         message: "",
       });
       this.frontierInvalidate();
+      if (m.tool === "catalyst" && m.assembly) {
+        this.metalState();
+        this.ct.tab = this.metalFree().length ? "ligand" : "inspect";
+      }
       this.fo.multiplicity = 1;
       if (opts.fit || !graph.symbols.length) resetCamera(graph);
       else views.home.fit(graph);
+      if (m.assembly) views.home.coordination(graph);
+      if (m.tool === "catalyst" && m.assembly) this.metalFrame(!!opts.fit);
       if (!opts.report && graph.symbols.length)
         checkTimer = setTimeout(() => this.studioCheck(), 110);
       this.studioPaint();
@@ -587,6 +649,7 @@ function moleculeStudio() {
       this.studioCommit(g, { topology: true, bond: i });
     },
     studioErase(i, bond) {
+      if (this.complexMetal()) return;
       const g = copy(this.ms.g);
       if (i != null) {
         for (const col of ["symbols", "positions", "isotopes", "charges"]) g[col].splice(i, 1);
@@ -682,7 +745,7 @@ function moleculeStudio() {
     },
     async studioSave() {
       const m = this.ms;
-      if (m.saving || m.busy || !m.report?.approval) return;
+      if (m.saving || m.busy || this.designPreview() || !m.report?.approval) return;
       m.saving = true;
       m.message = m.error = "";
       try {
@@ -731,6 +794,12 @@ function moleculeStudio() {
     },
     async studioSend() {
       const m = this.ms;
+      if (!this.metalCanSend()) {
+        m.error = this.designPreview()
+          ? "Finish the preview before copying the structure."
+          : "Set a spin multiplicity in Catalyst before copying to Molecules.";
+        return;
+      }
       if (!m.report?.approval || m.report.implicit_h || this.molecule.busy) return;
       if (
         this.molecule.frames.length &&
@@ -745,13 +814,15 @@ function moleculeStudio() {
         symbols: copy(m.g.symbols),
         positions: copy(m.g.positions),
         charge: m.report.charge,
-        multiplicity: electrons % 2 ? 2 : 1,
+        multiplicity: m.g.multiplicity ?? (electrons % 2 ? 2 : 1),
       };
       await this.showPage("molecules");
       if (this.page === "molecules") {
         this.acceptFrames([frame], m.name);
         this.molecule.message =
-          "Coordinates and total charge copied. Check the suggested spin multiplicity before use.";
+          m.g.multiplicity != null
+            ? "Coordinates, charge and declared multiplicity copied. Bond data stays in the builder."
+            : "Coordinates and total charge copied. Check the suggested spin multiplicity before use.";
       }
     },
   };
@@ -902,6 +973,7 @@ function frontierStudio() {
         !!m.report?.approval &&
         !m.report.implicit_h &&
         m.g.symbols.length <= 24 &&
+        !this.complexMetal() &&
         !m.loading &&
         !m.busy
       );

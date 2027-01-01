@@ -51,6 +51,7 @@ OURS = (
     "molecular_scene.js",
     "molecular_depth.js",
     "design.js",
+    "catalyst.js",
     "workbench.js",
 )
 

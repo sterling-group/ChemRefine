@@ -37,6 +37,7 @@ class _Scene(wire.Record):
     style: Literal["ball", "wire", "space"]
     hydrogens: bool
     labels: bool
+    shell_only: bool = False
     probes: list[_Probe] = Field(max_length=9)
     preview: bool
 

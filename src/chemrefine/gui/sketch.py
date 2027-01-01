@@ -12,13 +12,13 @@ from typing import Annotated, Any, Literal, Self
 
 from ase.data import atomic_numbers, covalent_radii
 from flask import Blueprint, current_app, request
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from chemrefine import compute, io, portable_files
 from chemrefine import remote_wire as wire
 from chemrefine.catalog_models import canonical
 from chemrefine.errors import ConfigError
-from chemrefine.scientific.inputs import iter_frames
+from chemrefine.scientific.inputs import check_electrons, iter_frames
 
 routes = Blueprint("sketch", __name__, url_prefix="/api/sketch")
 Row = dict[str, Any]
@@ -33,6 +33,21 @@ _PointList = Annotated[list[_Point], Field(min_length=1, max_length=_LIMIT)]
 _Charges = Annotated[list[Annotated[int, Field(ge=-8, le=8)]], Field(max_length=_LIMIT)]
 _Isotopes = Annotated[list[Annotated[int, Field(ge=0, le=350)]], Field(max_length=_LIMIT)]
 _Kind = Literal["explicit", "none", "inferred"]
+
+
+def is_metal(symbol: str) -> bool:
+    """Identify the 3d, 4d and 5d centres supported by the coordination editor."""
+    z = atomic_numbers.get(symbol, 0)
+    return 21 <= z <= 30 or 39 <= z <= 48 or z == 57 or 71 <= z <= 80
+
+
+def _require_nonmetal(symbols: list[str]) -> None:
+    """Never assign coordination or move a metal centre through generic organic tools."""
+    if any(map(is_metal, symbols)):
+        raise ConfigError(
+            "Use the metal builder or import a 3D MOL or SDF with explicit coordination. "
+            "Generic geometry and hydrogen operations are unavailable for metal complexes."
+        )
 
 
 class _Hints(wire.Record):
@@ -52,8 +67,20 @@ class Graph(wire.Record):
     charges: _Charges | None = None
     isotopes: _Isotopes | None = None
     bonds: list[_Bond] = Field(max_length=_MAX_BONDS)
+    dative: list[tuple[_Byte, _Byte]] | None = Field(
+        default=None, max_length=_MAX_BONDS, exclude_if=lambda pairs: pairs is None
+    )
+    multiplicity: int | None = Field(
+        default=None, ge=1, le=21, exclude_if=lambda value: value is None
+    )
     connectivity: _Kind = "explicit"
     hints: _Hints | None = None
+
+    @field_validator("positions")
+    @classmethod
+    def _no_negative_zero(cls, value: list[_Point]) -> list[_Point]:
+        """Keep review hashes stable when browser JSON converts negative zero to zero."""
+        return [(x or 0.0, y or 0.0, z or 0.0) for x, y, z in value]
 
     @model_validator(mode="after")
     def _shape(self) -> Self:
@@ -68,6 +95,8 @@ class Graph(wire.Record):
             raise ValueError("Unequal column lengths.")
         if self.connectivity == "none" and self.bonds:
             raise ValueError("Unexpected bonds.")
+        if self.dative and self.connectivity != "explicit":
+            raise ValueError("Coordination requires reviewed connectivity.")
         seen = set()
         degrees = [0] * count
         for i, j, order in self.bonds:
@@ -77,7 +106,19 @@ class Graph(wire.Record):
             seen.add(key)
             degrees[i] += 1
             degrees[j] += 1
-        if max(degrees) > 12:
+        for donor, metal in self.dative or ():
+            key = min(donor, metal), max(donor, metal)
+            if (
+                max(donor, metal) >= count
+                or is_metal(self.symbols[donor])
+                or not is_metal(self.symbols[metal])
+                or key in seen
+            ):
+                raise ValueError("Invalid donor-to-metal bond.")
+            seen.add(key)
+            degrees[donor] += 1
+            degrees[metal] += 1
+        if len(seen) > _MAX_BONDS or max(degrees) > 12:
             raise ValueError("Excessive coordination.")
         return self
 
@@ -117,9 +158,36 @@ def sign(domain: str, data: object) -> str:
 
 def _topology(graph: Graph, attrs: object) -> str:
     """Atom or bond changes invalidate all imported bracket and mapping hints."""
-    return sign(
-        "sketch-atoms-v1", [graph.symbols, graph.charges, graph.isotopes, graph.bonds, attrs]
-    )
+    zeros = [0] * len(graph.symbols)
+    fields: list[object] = [
+        graph.symbols,
+        graph.charges or zeros,
+        graph.isotopes or zeros,
+        graph.bonds,
+        attrs,
+    ]
+    if graph.dative:
+        fields.append(graph.dative)
+    return sign("sketch-atoms-v1", fields)
+
+
+def reseal(graph: Graph, attrs: list[tuple[bool, int, int, int]]) -> Graph:
+    """Bind per-atom annotations to a newly assembled graph in the same desktop session."""
+    if len(attrs) != len(graph.symbols):
+        raise ConfigError("Provide exactly one annotation per atom.")
+    hints = _Hints(attributes=attrs, identity=_topology(graph, attrs))
+    return graph.model_copy(update={"hints": hints})
+
+
+def _dative(mol: Any) -> list[tuple[int, int]]:
+    """Extract ordered donor and acceptor indices without collapsing bond types to floats."""
+    from rdkit import Chem
+
+    return [
+        (edge.GetBeginAtomIdx(), edge.GetEndAtomIdx())
+        for edge in mol.GetBonds()
+        if edge.GetBondType() == Chem.BondType.DATIVE
+    ]
 
 
 def coordinates(mol: Any) -> list[_Point]:
@@ -129,8 +197,10 @@ def coordinates(mol: Any) -> list[_Point]:
     ]
 
 
-def graph(mol: Any, kind: _Kind = "explicit") -> Graph:
+def graph(mol: Any, kind: _Kind = "explicit", *, multiplicity: int | None = None) -> Graph:
     """Preserve supported bond orders and atom metadata on imports and fragment previews."""
+    from rdkit import Chem
+
     if mol.GetNumAtoms() > _LIMIT:
         raise ConfigError(f"The sketcher accepts up to {_LIMIT} atoms including hydrogens.")
     atoms = list(mol.GetAtoms())
@@ -142,15 +212,17 @@ def graph(mol: Any, kind: _Kind = "explicit") -> Graph:
         bonds=[
             (b.GetBeginAtomIdx(), b.GetEndAtomIdx(), b.GetBondTypeAsDouble())
             for b in mol.GetBonds()
+            if b.GetBondType() != Chem.BondType.DATIVE
         ],
+        dative=_dative(mol) or None,
+        multiplicity=multiplicity,
         connectivity=kind,
     )
     attrs = [
         (a.GetNoImplicit(), a.GetNumExplicitHs(), a.GetNumRadicalElectrons(), a.GetAtomMapNum())
         for a in atoms
     ]
-    hints = _Hints(attributes=attrs, identity=_topology(result, attrs))
-    return result.model_copy(update={"hints": hints})
+    return reseal(result, attrs)
 
 
 def build(graph: Graph, warnings: list[str]) -> Any:
@@ -179,7 +251,7 @@ def build(graph: Graph, warnings: list[str]) -> Any:
             a.SetNumExplicitHs(hs)
             a.SetNumRadicalElectrons(radicals)
             a.SetAtomMapNum(number)
-        elif symbol == "H" or graph.connectivity != "explicit":
+        if is_metal(symbol) or (not hints and (symbol == "H" or graph.connectivity != "explicit")):
             a.SetNoImplicit(True)
         draft.AddAtom(a)
         coords.SetAtomPosition(i, graph.positions[i])
@@ -191,6 +263,8 @@ def build(graph: Graph, warnings: list[str]) -> Any:
     }
     for i, j, order in graph.bonds:
         draft.AddBond(i, j, orders[order])
+    for donor, metal in graph.dative or ():
+        draft.AddBond(donor, metal, Chem.BondType.DATIVE)
     mol = draft.GetMol()
     mol.AddConformer(coords)
     return mol
@@ -201,6 +275,7 @@ def valid(mol: Any, warnings: list[str]) -> bool:
     from rdkit import Chem
 
     charges = [a.GetFormalCharge() for a in mol.GetAtoms()]
+    coordination = _dative(mol)
     status = Chem.SanitizeMol(mol, catchErrors=True)
     if status:
         if status == Chem.SanitizeFlags.SANITIZE_PROPERTIES:
@@ -218,12 +293,18 @@ def valid(mol: Any, warnings: list[str]) -> bool:
     if charges != [a.GetFormalCharge() for a in mol.GetAtoms()]:
         warnings.append("Set explicit formal charges and bond orders before normalization.")
         return False
+    if coordination != _dative(mol):
+        warnings.append(
+            "A covalent bond would become dative. Specify donor-to-metal links explicitly."
+        )
+        return False
     Chem.AssignStereochemistryFrom3D(mol)
     return True
 
 
 def _infer(graph: Graph) -> Graph:
     """Offer distance-based single bonds only after a deliberate request."""
+    _require_nonmetal(graph.symbols)
     if graph.bonds:
         raise ConfigError("Start from unconnected atoms before guessing distance guides.")
     radii = [float(covalent_radii[atomic_numbers[s]]) for s in graph.symbols]
@@ -238,6 +319,7 @@ def _infer(graph: Graph) -> Graph:
         positions=graph.positions,
         charges=graph.charges,
         isotopes=graph.isotopes,
+        multiplicity=graph.multiplicity,
         bonds=pairs,
         connectivity="inferred",
     )
@@ -248,6 +330,7 @@ def embed(mol: Any) -> Any:
     from rdkit import Chem
     from rdkit.Chem import rdDistGeom
 
+    _require_nonmetal([a.GetSymbol() for a in mol.GetAtoms()])
     if len(Chem.GetMolFrags(mol)) > 1:
         raise ConfigError("Generate 3D needs one connected molecule. Separate fragments first.")
     mol = Chem.AddHs(mol)
@@ -280,20 +363,20 @@ def _import(req: _Input, warnings: list[str]) -> Graph:
             raise ConfigError("The sketcher needs an isolated molecule without a cell.")
         if f.charge and not f.formal_charges:
             warnings.append(f"Charge {f.charge:+d} has no atomic assignments. Set formal charges.")
-        warnings.append(
-            "XYZ has no bond orders. Original metadata and spin are not carried forward."
-        )
+        warnings.append("XYZ has no bond orders. Check the geometry and electronic state.")
         draft = Graph(
             symbols=list(f.symbols),
             positions=list(f.positions_angstrom),
             charges=list(f.formal_charges or (0,) * len(f.symbols)),
             isotopes=list(f.isotopes or (0,) * len(f.symbols)),
             bonds=[],
+            multiplicity=f.multiplicity,
             connectivity="none",
         )
         return _infer(draft) if req.infer else draft
     if req.infer:
         raise ConfigError("Distance guides are available for XYZ only.")
+    multiplicity = None
     if req.format == "smiles":
         if not re.fullmatch(r"[!-~]{1,1024}", text.strip()):
             raise ConfigError("Enter a single SMILES string up to 1,024 characters.")
@@ -307,6 +390,19 @@ def _import(req: _Input, warnings: list[str]) -> Graph:
         if len(records) != 1:
             raise ConfigError("Choose a single MOL or SDF structure.")
         mol = Chem.MolFromMolBlock(records[0], removeHs=False, sanitize=True, strictParsing=True)
+        if mol and any(is_metal(a.GetSymbol()) for a in mol.GetAtoms()):
+            # Native sanitation can silently replace a covalent metal bond by a dative one.
+            original = Chem.MolFromMolBlock(records[0], removeHs=False, sanitize=False)
+            if not original or _dative(original) != _dative(mol):
+                raise ConfigError("Provide explicit donor-to-metal bond types in your structure.")
+        if req.format == "sdf":
+            entries = re.findall(
+                r"(?m)^>[ \t]*<CHEMREFINE_MULTIPLICITY>[^\n]*\n([^\n]*)", records[0]
+            )
+            if entries:
+                if len(entries) != 1 or not re.fullmatch(r"[1-9][0-9]?", entries[0].strip()):
+                    raise ConfigError("Check the CHEMREFINE_MULTIPLICITY field in the SDF record.")
+                multiplicity = int(entries[0])
         warnings.append(
             "Retain the source file for SDF properties, atom labels and enhanced stereo groups."
         )
@@ -322,14 +418,15 @@ def _import(req: _Input, warnings: list[str]) -> Graph:
             Chem.BondType.DOUBLE,
             Chem.BondType.TRIPLE,
             Chem.BondType.AROMATIC,
+            Chem.BondType.DATIVE,
         )
         for b in mol.GetBonds()
     ):
-        raise ConfigError("Use concrete elements and single, double, triple or aromatic bonds.")
+        raise ConfigError("Use concrete elements and supported covalent or dative bonds.")
     if not mol.GetNumConformers() or not mol.GetConformer().Is3D():
         mol = embed(mol)
         warnings.append("Generated a 3D geometry with hydrogens. Check stereo and conformation.")
-    return graph(mol)
+    return graph(mol, multiplicity=multiplicity)
 
 
 def _clean(mol: Any, warnings: list[str]) -> tuple[Any, str]:
@@ -371,13 +468,17 @@ def report(graph: Graph, warnings: list[str], field: str = "") -> Row:
 
     mol = build(graph, warnings)
     accepted = valid(mol, warnings)
+    metal = any(map(is_metal, graph.symbols))
+    if metal:
+        warnings.append(
+            "Review metal coordination, charge and spin. Valence checks alone cannot "
+            "establish a stable complex or ground state."
+        )
     clash = any(
         math.dist(p, q) < 0.32 for i, p in enumerate(graph.positions) for q in graph.positions[:i]
     )
     if clash:
-        warnings.append(
-            "Atoms closer than 0.32 Å need attention. Generate a new 3D geometry before export."
-        )
+        warnings.append("Atoms closer than 0.32 Å need attention. Separate them before export.")
     if graph.connectivity != "explicit":
         warnings.append("Connectivity is unverified. Review every bond, order and charge.")
     hidden = 0
@@ -393,7 +494,9 @@ def report(graph: Graph, warnings: list[str], field: str = "") -> Row:
                 )
             if len(Chem.GetMolFrags(mol)) > 1:
                 warnings.append("Disconnected components are present. Check fragment charges.")
-            if any(a.GetNumRadicalElectrons() for a in mol.GetAtoms()):
+            if any(
+                a.GetNumRadicalElectrons() and not is_metal(a.GetSymbol()) for a in mol.GetAtoms()
+            ):
                 warnings.append("Check radical sites and choose the electronic state separately.")
             if any(a.GetChiralTag() or a.GetIsotope() for a in mol.GetAtoms()) or any(
                 b.GetStereo() for b in mol.GetBonds()
@@ -406,6 +509,19 @@ def report(graph: Graph, warnings: list[str], field: str = "") -> Row:
     body.setdefault("charges", [0] * len(graph.symbols))
     body.setdefault("isotopes", [0] * len(graph.symbols))
     allowed = accepted and not clash and graph.connectivity == "explicit"
+    if graph.multiplicity is not None:
+        try:
+            check_electrons(
+                tuple(graph.symbols) + ("H",) * hidden, sum(graph.charges or []), graph.multiplicity
+            )
+        except ValueError:
+            warnings.append("Multiplicity and charge are incompatible with the electron count.")
+            allowed = False
+        if hidden:
+            warnings.append(
+                "Use explicit hydrogen positions before exporting a spin-labelled structure."
+            )
+            allowed = False
     return {
         "graph": body,
         "valid": accepted,
@@ -428,6 +544,7 @@ def _edit(req: _Edit, warnings: list[str]) -> tuple[Graph, str]:
         return draft, ""
     if req.action == "infer":
         return _infer(draft), ""
+    _require_nonmetal(draft.symbols)
     if draft.connectivity != "explicit":
         raise ConfigError("Review and accept the graph before changing its chemistry.")
     mol = build(draft, warnings)
@@ -438,7 +555,7 @@ def _edit(req: _Edit, warnings: list[str]) -> tuple[Graph, str]:
         warnings.append("Generated a fresh trial conformation with explicit hydrogens.")
     elif req.action == "clean":
         mol, field = _clean(mol, warnings)
-        return graph(mol), field
+        return graph(mol, multiplicity=draft.multiplicity), field
     elif req.action == "add-h":
         mol = Chem.AddHs(mol, addCoords=True)
     else:
@@ -447,7 +564,7 @@ def _edit(req: _Edit, warnings: list[str]) -> tuple[Graph, str]:
             warnings.append(
                 "Some hydrogens carry isotope or structural information and were retained."
             )
-    return graph(mol), ""
+    return graph(mol, multiplicity=draft.multiplicity), ""
 
 
 def _save(req: _Export) -> Row:
@@ -467,12 +584,19 @@ def _save(req: _Export) -> Row:
     mol = build(req.graph, [])
     valid(mol, [])
     block = Chem.MolToMolBlock(mol, includeStereo=True, forceV3000=True)
+    if req.graph.dative:
+        reread = Chem.MolFromMolBlock(block, removeHs=False)
+        if not reread or sorted(_dative(reread)) != sorted(req.graph.dative):
+            raise ConfigError("The writer could not preserve directed coordination bonds.")
+    spin = req.graph.multiplicity
+    spin_comment = f" multiplicity={spin}" if spin is not None else ""
+    sdf_field = f">  <CHEMREFINE_MULTIPLICITY>\n{spin}\n\n" if spin is not None else ""
     xyz = io.plain_xyz_text(
         [
             (s, v[0], v[1], v[2])
             for s, v in zip(req.graph.symbols, req.graph.positions, strict=True)
         ],
-        comment=f"charge={review['charge']} visible atoms only",
+        comment=f"charge={review['charge']}{spin_comment} visible atoms only",
     )
     dest = folder / ("ChemRefine-sketch-" + secrets.token_hex(5))
     record = {
@@ -494,9 +618,11 @@ def _save(req: _Export) -> Row:
         "charge": review["charge"],
         "warnings": review["warnings"],
     }
+    if spin is not None:
+        record["multiplicity"] = spin
     payload = {
         "molecule.mol": block.encode(),
-        "molecule.sdf": (block + "$$$$\n").encode(),
+        "molecule.sdf": (block + sdf_field + "$$$$\n").encode(),
         "molecule.xyz": xyz.encode(),
         "sketch.json": canonical(record),
     }

@@ -262,6 +262,8 @@ def _rotate(points: _Points, degrees: float, frame: _Points, origin: _Points) ->
 def _preview(req: _Request) -> Row:
     """Find the least crowded sampled pose, then apply the user's optional rotation."""
     warnings: list[str] = []
+    if any(map(sketch.is_metal, req.graph.symbols)):
+        raise ConfigError("Place ligands in Catalyst. Edit organic groups on a free ligand first.")
     if req.graph.connectivity != "explicit":
         raise ConfigError("Confirm the scaffold bonds and charges first.")
     mol = sketch.build(req.graph, warnings)

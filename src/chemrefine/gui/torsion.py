@@ -119,6 +119,10 @@ def _rotor(req: _Target) -> Any:
     from rdkit import Chem
 
     g, atoms = req.graph, req.atoms
+    if any(map(sketch.is_metal, g.symbols)):
+        raise ConfigError(
+            "Scan a free ligand. The organic force-field scan cannot model a metal complex."
+        )
     if g.connectivity != "explicit":
         raise ConfigError("Review and confirm connectivity and formal charges first.")
     if len(set(atoms)) != 4 or max(atoms) >= len(g.symbols):
