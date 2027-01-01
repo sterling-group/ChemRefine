@@ -61,7 +61,9 @@ REPO = Path(__file__).resolve().parent.parent
 #: budget on a slow runner as a hang. Reported as caught, it would be a false green from the
 #: one gate whose job is to refuse them; it is reported as *inconclusive* instead, and
 #: fails the gate (see :class:`Verdict`).
-TIMEOUT_SECONDS = 300
+# Provider tests make a full baseline much longer than a single mutation check.
+TIMEOUT_SECONDS = 1200
+FILE_TIMEOUT_SECONDS = 300
 
 
 @dataclass(frozen=True)
@@ -1031,6 +1033,14 @@ _INPUTS = (
     "CITATION.cff",
     "CONTRIBUTING.md",
     "LICENSE",
+    # Benchmark regression tests import these standalone helpers. Keep the gate
+    # itself absent so its anchor tests cannot count as mutation detections.
+    "scripts/quantum_benchmarks.py",
+    "scripts/quantum_workloads.py",
+    "scripts/quantum_validation.py",
+    "scripts/quantum_audit.py",
+    "scripts/quantum_analysis.py",
+    ".github/workflows/quantum-cuda.yml",
 )
 
 
@@ -1041,6 +1051,7 @@ def _copy_tree(dest: Path) -> None:
         if source.is_dir():
             shutil.copytree(source, dest / name, ignore=shutil.ignore_patterns("__pycache__"))
         else:
+            (dest / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, dest / name)
 
 
@@ -1190,11 +1201,13 @@ def _run_suite(work: Path, env: dict[str, str], target: str | None = None) -> Ve
             text=True,
             cwd=work,
             env=env,
-            timeout=TIMEOUT_SECONDS,
+            timeout=FILE_TIMEOUT_SECONDS if target is not None else TIMEOUT_SECONDS,
         )
     except subprocess.TimeoutExpired:
         if target is not None:
-            return Verdict(True, f"{target} hung (>{TIMEOUT_SECONDS}s) — a red build either way")
+            return Verdict(
+                True, f"{target} hung (>{FILE_TIMEOUT_SECONDS}s) — a red build either way"
+            )
         return Verdict(
             False,
             f"the whole suite did not finish within {TIMEOUT_SECONDS}s — a hang or a slow "
@@ -1247,7 +1260,13 @@ def main(argv: list[str] | None = None) -> int:
     with tempfile.TemporaryDirectory(prefix="chemrefine-mutation-") as tmp:
         work = Path(tmp)
         _copy_tree(work)
-        env = {**os.environ, "PYTHONPATH": _prepended_path(os.environ, work / "src")}
+        env = {
+            **os.environ,
+            "PYTHONPATH": _prepended_path(os.environ, work / "src"),
+            # Equal-length edits/restores can share Python's one-second cache stamp.
+            # The copy starts without bytecode; keep each subprocess on current source.
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
         _assert_isolated(work, env)
         _assert_baseline_is_green(work, env)
         print(f"baseline green; {len(selected)} mutation(s) to check\n", flush=True)

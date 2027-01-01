@@ -234,7 +234,11 @@ def test_live_case(
         recorder.write(run_dir)
     spec.assert_within_budget(time.monotonic() - started)
 
-    replay.assert_live_invariants(config, run_dir)
+    # The local statevector case uses neither optional backend checkpoints nor IBM jobs.
+    optional = (
+        frozenset({"checkpoints", "provider_jobs"}) if name == "qiskit_handoff" else frozenset()
+    )
+    replay.assert_live_invariants(config, run_dir, optional_dirs=optional)
     if name in LIVE_CHECKS:
         LIVE_CHECKS[name](config)
 

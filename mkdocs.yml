@@ -137,6 +137,7 @@ nav:
   - Get started:
       - Install: get-started/install.md
       - Your first run: get-started/first-run.md
+      - Qiskit in five minutes: get-started/qiskit.md
       - Upgrading from v1: get-started/upgrading-from-v1.md
   - Tutorials:
       - tutorials/index.md
@@ -144,6 +145,8 @@ nav:
       - Transition states: tutorials/ts_finding.md
       - Host-guest docking: tutorials/host_guest.md
       - Training a potential: tutorials/mlip_training.md
+      - Qiskit energies and measurements: tutorials/qiskit.md
+      - H₂ in the Qiskit GUI: tutorials/qiskit-gui.md
       - Redox properties: tutorials/redox.md
       - Spin states: tutorials/spin.md
   - Writing a workflow:
@@ -154,6 +157,33 @@ nav:
       - AI agents: workflow/agents.md
   - Engines & backends:
       - engines/index.md
+      - Qiskit:
+          - Workflow and YAML reference: engines/qiskit.md
+          - Reports and linked inputs: engines/qiskit-experiment.md
+          - H₂ benchmark and IBM hardware: engines/qiskit-hardware.md
+          - Single-point energy:
+              - Molecular calculations: engines/qiskit-sp.md
+              - Adaptive solvers: engines/qiskit-adaptive.md
+              - Spectra: engines/qiskit-spectra.md
+              - Sampled states: engines/qiskit-states.md
+              - Symmetry tapering: engines/qiskit-tapering.md
+          - Electronic properties:
+              - Fermionic shadows: engines/qiskit-shadows.md
+              - RDM reconstruction: engines/qiskit-rdm-reconstruction.md
+          - Quantum dynamics:
+              - Lattice encodings: engines/qiskit-encodings.md
+              - Variational dynamics: engines/qiskit-dynamics.md
+              - Double-factorized evolution: engines/qiskit-double-factorized.md
+          - Circuit analysis:
+              - Circuit cutting: engines/qiskit-cutting.md
+              - Spacetime postselection: engines/qiskit-spacetime.md
+          - Resource estimation: engines/qiskit-resources.md
+          - Execution and reproducibility:
+              - Capabilities and limitations: engines/qiskit-status.md
+              - Data handoffs: engines/qiskit-handoffs.md
+              - Reproducible checkpoints: engines/qiskit-checkpoints.md
+              - IBM Runtime: engines/qiskit-runtime.md
+              - Provider recovery: engines/qiskit-recovery.md
       - Installing engines & backends: engines/installing.md
   - Running a workflow:
       - Command line: running/cli.md
@@ -188,6 +218,7 @@ nav:
               - MLIP: api/engines_mlip.md
               - PySCF: api/engines_pyscf.md
               - Q-Chem: api/engines_qchem.md
+              - Qiskit: api/engines_qiskit.md
           - Agent Integration:
               - Agent Tools: api/agent_tools.md
               - MCP Server: api/mcp_server.md
@@ -196,12 +227,15 @@ nav:
               - SLURM: api/slurm.md
               - Throttle: api/throttle.md
               - Cache: api/cache.md
+              - Declared input files: api/input_files.md
               - Filesystem I/O: api/io.md
               - Identifiers: api/ids.md
               - Job Log: api/job_log.md
   - Contributing:
       - Contributing: developer/contributing.md
       - Adding an engine: developer/adding-an-engine.md
+      - Quantum validation: developer/quantum-validation.md
+      - Extending Qiskit components: developer/qiskit-components.md
   - About:
       - Changelog: changelog.md
       - Security policy: security-policy.md

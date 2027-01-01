@@ -20,8 +20,9 @@
 <!-- --8<-- [start:hero] -->
 Automated, interoperable manager for computational-chemistry workflows.
 ChemRefine chains quantum-chemistry and machine-learned-potential steps into a
-single YAML-described pipeline — ORCA and Q-Chem among the QM engines, FAIRChem
-and MACE among the potentials — with SLURM submission, fingerprint caching, and
+single YAML-described pipeline — ORCA, Q-Chem and PySCF among the QM engines,
+Qiskit Nature for quantum molecular energies, FAIRChem and MACE among the
+potentials — with SLURM submission, fingerprint caching, and
 resumable runs built in.
 
 Potentials whose dependency stacks cannot share a Python process still share a
@@ -38,12 +39,15 @@ pip install chemrefine
 
 # With the default potential backend (FAIRChem / UMA):
 pip install "chemrefine[mlip]"
+
+# With the molecular Qiskit Nature stack:
+pip install "chemrefine[qiskit]"
 ```
 
 <!-- --8<-- [start:requirements] -->
 - **Python 3.11–3.14.**
 - **Whatever each step needs to compute.** ORCA for `orca` and the ExtOpt
-  engines, Q-Chem for `qchem`; potential and PySCF steps need only a Python
+  engines, Q-Chem for `qchem`; potential, PySCF and Qiskit steps need a Python
   backend, which `chemrefine backends install` provisions for you.
 - **SLURM is optional** — the generated `.slurm` script runs unchanged under
   `bash` for local execution.
@@ -51,6 +55,32 @@ pip install "chemrefine[mlip]"
 
 The [install guide](https://sterling-group.github.io/ChemRefine/get-started/install/)
 lists every engine, backend and extra, and covers GPU setup.
+
+## Try Qiskit locally
+
+> **Previewing an unreleased checkout?** The links below point to the
+> published site. For this checkout, run `python -m pip install -e '.[qiskit]'`
+> from the repository root. Read `docs/get-started/qiskit.md` and
+> `docs/tutorials/qiskit-gui.md`, or preview the site locally with
+> `python -m pip install -e '.[docs]'` followed by `mkdocs serve`.
+
+[Qiskit in five minutes](https://sterling-group.github.io/ChemRefine/get-started/qiskit/)
+checks three qubit mappings and calculates the ground-state energy of H₂
+on one CPU core. With the molecular extra installed, run
+`chemrefine qiskit qualify` and look for three passes near −1.137306 hartree.
+No IBM account is needed.
+
+- [Follow the GUI walkthrough](https://sterling-group.github.io/ChemRefine/tutorials/qiskit-gui/)
+  to compare ideal and noisy measurements, inspect shot counts and review an
+  optional hardware request. The [H₂ benchmark](https://sterling-group.github.io/ChemRefine/engines/qiskit-hardware/)
+  also covers the command line. Real jobs require explicit authorization.
+- [Run the molecular tutorial](https://sterling-group.github.io/ChemRefine/tutorials/qiskit/)
+  to compare solvers, measure a Bell circuit and reuse a preparation per structure.
+- [Choose a workflow](https://sterling-group.github.io/ChemRefine/engines/qiskit/)
+  for energies, properties, dynamics, circuit analysis or resource estimates.
+  Check the [support status](https://sterling-group.github.io/ChemRefine/engines/qiskit-status/)
+  and [checkpoint guide](https://sterling-group.github.io/ChemRefine/engines/qiskit-checkpoints/)
+  before a research run.
 
 ## Run
 

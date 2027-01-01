@@ -14,7 +14,8 @@ stay visible whichever tab that column is showing.
     The builder also runs on this site, no install needed: **[open the
     playground](../playground.md)** (also in the top navigation). The online copy
     builds and copies/downloads YAML from the same live schema; running validation,
-    saving files, and editing templates need the local `chemrefine gui`.
+    saving files, editing templates, connecting to IBM and viewing quantum
+    results need the local `chemrefine gui`.
 
 ```bash
 pip install 'chemrefine[gui]'
@@ -98,6 +99,14 @@ validates with — so every knob, enum and default is current by construction:
   from `executables:`, the ones the engine table lists.
 - **Engine options**: a subform from the engine's own declared options model. Engines
   configured through their template (ORCA) say so instead of showing an invented form.
+- **Quantum components**: `qiskit` exposes mapper, algorithm, ansatz, reference,
+  estimator, sampler, optimizer and initial-point selectors for single points.
+  For reports, select the operation and a compatible algorithm. For a linked
+  report, select the source step and root. Each component has its own option fields,
+  research-status label and declared supported domains. **Edit all component options
+  as YAML** handles nested mappings, arrays and file inputs; **Edit all engine options
+  as YAML** handles the whole option mapping. Changing a component preserves its
+  existing settings, so validate afterward and repair incompatible fields.
 - **Sampling**: method dropdown (`boltzmann` / `min` / `max`) with exactly that
   method's fields.
 - **NMS**: toggling `nms` reveals the NMS knobs.
@@ -108,12 +117,43 @@ validates with — so every knob, enum and default is current by construction:
   the YAML until you change them — the file carries only your deviations. Setting a
   field back to its default removes it from the YAML again.
 
+## Qiskit and IBM Quantum
+
+[Follow the illustrated H₂ example](../tutorials/qiskit-gui.md) to try
+the controls without using hardware. In a [source checkout](../get-started/qiskit.md)
+start at the repository root.
+
+```bash
+python -m pip install -e '.[gui,qiskit-runtime]'
+chemrefine gui examples/tutorials/qiskit_hardware/input.yaml
+```
+
+- **Qiskit · IBM Quantum** appears above the steps when a workflow uses
+  Qiskit. **Estimate saved workflow** reads local files. Check the
+  **Real QPU** subtotal to distinguish simulated jobs from hardware work.
+- **Saved account** accepts an existing Runtime SDK profile or a managed
+  alias such as `chemrefine:lab`. **Connect an IBM Cloud API key** verifies
+  an instance and saves the key on the GUI host. See [credential handling
+  over SSH](../internals/security.md#ibm-quantum-credentials) before connecting.
+- **Check devices and balance** queries IBM for active devices, plan and
+  [resource units (RU)](../engines/qiskit-hardware.md#reading-resource-units).
+  Choosing a device here leaves the workflow unchanged.
+- **Quantum execution** appears on steps that use a supported sampler or
+  estimator. Apply the device there, review the limits, then validate and
+  save. For Pauli measurement you can also set grouping, total shots and
+  pilot shots per group. Switching providers can replace provider settings.
+
+Paths to integrals and circuits resolve from the saved YAML file's directory
+on the server. Keep [complete bundles](../engines/qiskit-checkpoints.md)
+with the workflow when moving it. The builder edits file references.
+
 ## The right column is the file
 
-YAML is emitted and parsed **server-side only** — the browser never serializes YAML, so
-the form pane and the text pane cannot disagree. Tick *edit as text* to type YAML
-directly, then *Apply to form* to continue clicking. *Copy* puts the current YAML on
-the clipboard — handy for pasting straight into an editor on a cluster.
+The local server parses and emits the workflow YAML. Tick *edit as text*
+to type YAML directly, then *Apply to form* to continue clicking.
+The form can normalize numeric values on save. When reusing a cached
+Qiskit preparation, [save both copies consistently](../tutorials/qiskit-gui.md#confirm-the-local-results-are-reusable).
+Use *Copy* to paste the current YAML into another editor.
 
 **Validate** runs the same structured check as `chemrefine validate`: errors and
 warnings appear under the YAML, each anchored to the field that caused it. **Save…**
@@ -126,14 +166,25 @@ template-driven step gains an *Edit template…* editor.
 Once a config is saved (local GUI only — the playground stays build-and-copy), a
 **Run** section appears below the right column's panels:
 
-- **Run / Resume / Rerun errors** launch the same detached driver the CLI would —
-  each behind a confirmation naming the config, because this is real compute. A tree
-  already held by a live driver is refused (the run-lock, exit code 10).
-- The **status table** shows per-step survivors, ledgered failures, and cache state,
-  with the driver's log tail underneath; it polls every 5 seconds while a run is live
-  and stops when the lock is released.
-- The **results table** pages through `steps.csv` for a chosen step — energies,
-  ΔE, and Boltzmann weights exactly as the pipeline reported them.
+- **Run** starts over. **Resume** reuses matching caches and **Rerun errors**
+  retries failed work. Confirm the saved workflow and action. A driver
+  holding the run lock blocks another launch (exit code 10).
+- The **status table** shows survivors, recorded failures and cached steps.
+  Expand **driver log tail** to diagnose errors. The panel polls every five
+  seconds during a run.
+- **Results for step** shows energies, ΔE and Boltzmann weights from
+  `steps.csv`. For a Qiskit step, **Quantum results** also reads verified
+  artifacts. It can show an expectation, sampling error and shot counts
+  even when a standalone report has no energy row. Linked measurements
+  preserve the parent energy in the table. The read-only viewer supports
+  XYZ seeds and surviving structures. CSV conversion would write files.
+
+For new IBM submissions, [review the workload and exact instance](../tutorials/qiskit-gui.md#review-without-submitting).
+The GUI requires a verified Open Plan with available RU and one-time
+approval for the selected backend. **Starting** includes the IBM access
+check before the driver takes the run lock. A refusal can go directly to
+**failed**. The GUI tracks the process until it exits. Inspect the
+[provider journal](../engines/qiskit-recovery.md) before retrying.
 
 ## The Structure pane
 

@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Annotated, Any, TypeVar
 
 import yaml
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, jsonify, request
 from pydantic import (
     BaseModel,
     BeforeValidator,
@@ -385,6 +385,18 @@ def create_app(*, token: str, config_path: Path | None = None) -> Flask:
     app = Flask("chemrefine-gui", static_folder=str(STATIC_DIR), static_url_path="/static")
     app.config["PROPAGATE_EXCEPTIONS"] = True
 
+    # Only bundled engine code contributes markup. Never interpolate workflow or
+    # provider data into this page. The static playground has no server panels.
+    from chemrefine.engines.api import ENGINES
+
+    page = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    for module in sorted(
+        {cls.gui_module for cls in ENGINES.values() if hasattr(cls, "gui_module")}
+    ):
+        for slot, fragment in importlib.import_module(module).register(app).items():
+            marker = f"<!-- engine-{slot} -->"
+            page = page.replace(marker, fragment + marker)
+
     def _authorized() -> bool:
         """Whether this request carries the session token."""
         presented = request.headers.get("X-ChemRefine-Token", "")
@@ -397,7 +409,7 @@ def create_app(*, token: str, config_path: Path | None = None) -> Flask:
     @app.get("/")
     def index() -> Any:
         """The single page; everything after this is fetch calls from its JS."""
-        return send_from_directory(str(STATIC_DIR), "index.html")
+        return page
 
     @app.before_request
     def gate() -> Any:
@@ -621,7 +633,10 @@ def create_app(*, token: str, config_path: Path | None = None) -> Flask:
     def status() -> Any:
         """Where the tree stands — lock holder, per-step progress, log tail."""
         body = _read(_StatusRequest, _body())
-        return jsonify(agent_tools.run_status(body.config_path, log_tail_lines=body.log_tail_lines))
+        report = agent_tools.run_status(body.config_path, log_tail_lines=body.log_tail_lines)
+        for observe in app.extensions.get("chemrefine_status", ()):
+            observe(report)
+        return jsonify(report)
 
     @app.post("/api/results")
     def results() -> Any:

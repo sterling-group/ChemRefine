@@ -68,11 +68,11 @@ from typing import Any, ClassVar, Protocol, runtime_checkable
 import numpy as np
 from numpy.typing import NDArray
 
-from chemrefine.config import StepConfig, fold_engine_name
+from chemrefine.config import Config, StepConfig, fold_engine_name
 from chemrefine.engines._options import EngineOptions
 from chemrefine.errors import ConfigError, EngineNotFoundError
 from chemrefine.ids import StepTemplate, require_template
-from chemrefine.state import JobBatch, StepContext, StepInputs, StepResults
+from chemrefine.state import JobBatch, RowInput, StepContext, StepInputs, StepResults
 
 # Part of the contract this module publishes, not an implementation detail of it: an engine
 # returns one from `run_block`, so it reads the type from the same place it reads the
@@ -311,6 +311,41 @@ class AuxFileConsuming(Protocol):
 
 
 @runtime_checkable
+class InputFileOptions(Protocol):
+    """An engine that declares file-valued leaves in its nested options.
+
+    Paths are tuples of dictionary keys and list indices, relative to ``options``.
+    Declare only present, nonempty file references, not output destinations or backend
+    interpreters. The core resolves them against the config directory and fingerprints
+    their contents; the engine neither imports the cache nor rewrites user options.
+    """
+
+    def input_file_options(self, options: Mapping[str, Any]) -> tuple[tuple[str | int, ...], ...]:
+        """Return the option paths whose values are input filenames."""
+        ...
+
+
+@runtime_checkable
+class InputFileDependencies(Protocol):
+    """An engine that reads payload references from declared input manifests.
+
+    The core supplies resolved options and existing declared files keyed by JSON-pointer
+    option location. Interpret formats using only the selected component's typed model.
+    Return all transitive payloads, keyed by stable logical names and with absolute
+    paths resolved relative to their owning manifest. Missing upstream manifests are
+    omitted from the input mapping: existence is a preparation-time requirement, not
+    a reason to reject a config before an earlier step has produced them. Engines own
+    their manifest grammar; the core owns content hashing.
+    """
+
+    def input_file_dependencies(
+        self, options: Mapping[str, Any], files: Mapping[str, Path]
+    ) -> Mapping[str, Path]:
+        """Interpret payloads with the selected options, without hashing or mutation."""
+        ...
+
+
+@runtime_checkable
 class OptionsDeclaring(Protocol):
     """An engine that declares the Pydantic model validating its ``step.options``.
 
@@ -334,6 +369,41 @@ class OptionsDeclaring(Protocol):
 
     options_cls: ClassVar[type[EngineOptions]]
     """The model validating this engine's ``step.options`` — the engine's one reader."""
+
+
+@dataclass(frozen=True)
+class ComponentDescriptor:
+    """One selectable component, described without importing its compute provider."""
+
+    options_schema: dict[str, Any]
+    capabilities: tuple[str, ...] = ()
+    requires: tuple[str, ...] = ()
+    backend_extra: str | None = None
+    execution: str | None = None
+    status: str = "standard"
+    supported_domains: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ComponentCategory:
+    """Choices for one engine option accepting ``{name, options}`` or a name string."""
+
+    default: str
+    components: dict[str, ComponentDescriptor]
+
+
+@runtime_checkable
+class ComponentCatalogDeclaring(Protocol):
+    """An engine publishing its registered nested component options for consumers.
+
+    Keys name fields in the engine's options model. Each field accepts a component name
+    or a mapping with ``name`` and ``options``. The catalog is derived from the same
+    registries runtime validation uses; producing it must not load compute providers.
+    """
+
+    def component_catalog(self) -> dict[str, ComponentCategory]:
+        """Return current categories, defaults, schemas and component requirements."""
+        ...
 
 
 @runtime_checkable
@@ -546,6 +616,22 @@ class StructureArtifacts(Protocol):
 
     def artifact_paths(self, ctx: StepContext, structure_id: str) -> tuple[Path, Path]:
         """This structure's ``(input, output)`` paths under ``ctx.step_dir``."""
+        ...
+
+
+@runtime_checkable
+class OutputValidating(Protocol):
+    """An engine whose native outputs reference required external payloads.
+
+    This read-only hook validates complete native products, including descriptor/payload
+    pairing, on completion, cache consumption and rebuild. It must not fetch provider
+    results, submit work, rewrite files, or inspect ChemRefine's cache. Raise
+    :class:`~chemrefine.errors.OutputParseError` for missing, corrupt or inconsistent
+    products. ``inputs`` can contain one job or the whole completed step.
+    """
+
+    def validate_outputs(self, inputs: StepInputs, ctx: StepContext) -> None:
+        """Validate the native products for these jobs, or raise ``OutputParseError``."""
         ...
 
 
@@ -955,6 +1041,153 @@ def get_engine(name: str) -> CalculationEngine:
     return engine_cls()
 
 
+@dataclass(frozen=True)
+class OperationProfile:
+    """One operation's input form and execution capabilities for schema clients."""
+
+    template_driven: bool
+    options_schema: dict[str, Any]
+    capabilities: tuple[str, ...]
+    methods: tuple[str, ...]
+    linked_methods: tuple[str, ...] = ()
+    default: bool = False
+
+
+@runtime_checkable
+class StepVariants(Protocol):
+    """An engine with different workflows behind one registry name."""
+
+    def for_step(self, step: StepConfig) -> CalculationEngine:
+        """Select the capabilities used by this step before any template lookup."""
+        ...
+
+    def operation_profiles(self) -> dict[str, OperationProfile]:
+        """Describe the forms offered alongside the default engine descriptor."""
+        ...
+
+    def describe_work(self, step: StepConfig) -> str:
+        """Summarize selected providers, budgets and outputs without running a worker."""
+        ...
+
+
+@dataclass(frozen=True)
+class InputLink:
+    """A declared upstream source, its requested exports and a local reader."""
+
+    producer: StepConfig
+    description: str
+    bind: Callable[[StepConfig, str, Path, str], RowInput]
+
+
+@runtime_checkable
+class LinkedInputs(Protocol):
+    """An engine that can request a matching earlier product for each survivor."""
+
+    def input_link(self, config: Config, step: StepConfig) -> InputLink | None:
+        """Check the declaration without accessing worker files or providers."""
+        ...
+
+
+def get_step_engine(step: StepConfig) -> CalculationEngine:
+    """Select the workflow once the operation and options are known."""
+    engine = get_engine(step.engine)
+    return engine.for_step(step) if isinstance(engine, StepVariants) else engine
+
+
+def input_link(config: Config, step: StepConfig) -> InputLink | None:
+    """Discover dependencies without constructing unrelated or unknown plugins."""
+    cls = ENGINES.get(step.engine)
+    if cls is None or not isinstance(cls, LinkedInputs):
+        return None
+    return cls().input_link(config, step)
+
+
+def plan_inputs(config: Config) -> Config:
+    """Propagate requested exports upstream without modifying authored options.
+
+    Work backwards so multiple consumers share their producer's accumulated
+    requirements. A link may request exports only from an earlier step.
+    """
+    steps = list(config.steps)
+    planned = config
+    for index in reversed(range(len(steps))):
+        link = input_link(planned, steps[index])
+        if link is not None:
+            steps[link.producer.step - 1] = link.producer
+            planned = config.model_copy(update={"steps": steps})
+    return planned
+
+
+@runtime_checkable
+class HardwareTargeting(Protocol):
+    """An engine able to identify external targets that may consume an allocation."""
+
+    def hardware_targets(self, step: StepConfig) -> tuple[str, ...]:
+        """List real submission targets without reading credentials or opening a service."""
+        ...
+
+
+def require_hardware_access(steps: Sequence[StepConfig]) -> None:
+    """Gate only steps allowed to submit work, before provisioning or cache invalidation."""
+    from chemrefine.hardware_access import require_hardware
+
+    for step in steps:
+        cls = ENGINES.get(step.engine)
+        if cls is not None and isinstance(cls, HardwareTargeting):
+            for target in cls().hardware_targets(step):
+                require_hardware(target)
+
+
+@runtime_checkable
+class AgentGuide(Protocol):
+    """An optional, packaged contribution to the shared agent and MCP instructions."""
+
+    @staticmethod
+    def agent_guide() -> str:
+        """Return static engine guidance without reading a workflow or loading providers."""
+        ...
+
+
+def preview_work(config: Config) -> dict[int, str]:
+    """Explain conditional job counts, dependencies and costs without provisioning."""
+    from chemrefine import io
+    from chemrefine.config import MaxSample, MinSample
+
+    planned = plan_inputs(config)
+    notes: dict[int, str] = {}
+    limit: int | None = None
+    for step in planned.steps:
+        cls = ENGINES.get(step.engine)
+        if cls is not None and isinstance(cls, StepVariants):
+            preflight_steps([step], charge=planned.charge, multiplicity=planned.multiplicity)
+            if (
+                step.step == 1
+                and config.input
+                and config.input.suffix.lower() == ".xyz"
+                and io.file_there(config.input)
+            ):
+                try:
+                    limit = len(io.read_xyz_frames(config.input))
+                except (ValueError, OSError, IndexError, KeyError) as exc:
+                    raise ConfigError(f"cannot read input geometries: {exc}") from exc
+            jobs = "one job per survivor" if limit is None else f"up to {limit} job(s)"
+            if isinstance(get_step_engine(step), ArtifactEngine):
+                jobs = "one standalone job"
+            parts = [jobs, cls().describe_work(step)]
+            link = input_link(planned, step)
+            if link is not None:
+                parts.append(link.description)
+                if link.producer.options != config.steps[link.producer.step - 1].options:
+                    parts.append("new exports may require recomputing the source")
+            notes[step.step] = ", ".join(parts)
+        else:
+            limit = None
+        sample = step.sample
+        if isinstance(sample, (MinSample, MaxSample)) and sample.count and not sample.by_parent:
+            limit = min(limit, sample.count) if limit is not None else sample.count
+    return notes
+
+
 def check_operation(engine: CalculationEngine, step_cfg: StepConfig) -> None:
     """Refuse an explicit ``operation:`` outside the vocabulary ``engine`` declares.
 
@@ -1052,8 +1285,11 @@ def preflight_steps(steps: Sequence[StepConfig], *, charge: int, multiplicity: i
     so a hook always sees the effective values its step would run with — the same
     resolution :func:`chemrefine.step.build_context` performs for the run itself.
     """
+    from chemrefine.input_files import resolve_input_file_options
+
     for step_cfg in steps:
-        engine = get_engine(step_cfg.engine)
+        engine = get_step_engine(step_cfg)
+        step_cfg = resolve_input_file_options(step_cfg, engine)
         check_operation(engine, step_cfg)
         if isinstance(engine, PreflightChecking):
             engine.check_step(

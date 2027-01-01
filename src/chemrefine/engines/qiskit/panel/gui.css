@@ -1,0 +1,128 @@
+.qp {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  font-size: 0.86rem;
+}
+.qp .muted,
+.qp label,
+.qp h3 {
+  color: #526678;
+}
+.qp summary {
+  flex-wrap: wrap;
+}
+.qp summary b,
+.qp h2 {
+  color: var(--brand-navy);
+}
+.qp p {
+  margin: 0.4rem 0;
+}
+.qp details {
+  background: var(--bg);
+  margin: 0.6rem 0;
+}
+.qp label {
+  display: grid;
+  gap: 0.2rem;
+  min-width: 0;
+}
+.qp input,
+.qp select {
+  width: 100%;
+  min-width: 0;
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid #abbccc;
+  padding: 0.38rem 0.45rem;
+}
+.qrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.55rem 0;
+}
+.qgrid,
+.qstats {
+  display: grid;
+  gap: 0.55rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  margin: 0.5rem 0;
+}
+.qstats {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+  background: #eff5fb;
+  padding: 0.6rem 0.75rem;
+  border-radius: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.qstats span {
+  color: #425c72;
+  font-size: 0.77rem;
+  display: block;
+}
+#q-account .qstats span {
+  text-transform: capitalize;
+}
+.qstats strong {
+  display: inline-block;
+  font-size: 0.98rem;
+  color: var(--brand-navy);
+}
+.qstats small {
+  color: #415972;
+}
+.qscroll {
+  max-height: 36vh;
+  overflow-y: auto;
+}
+dialog.qp {
+  max-height: 86vh;
+  width: min(92vw, 40rem);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 1rem 1.25rem;
+}
+dialog.qp::backdrop {
+  background: rgb(14 27 41 / 48%);
+}
+dialog.qp h2 {
+  margin: 0;
+  font-size: 1.08rem;
+}
+dialog.qp button {
+  margin: 0.55rem 0 0;
+}
+.qnotice {
+  border-left: 3px solid #bb8020;
+  background: #fff6e2;
+  color: #704700;
+  padding: 0.65rem;
+  margin-bottom: 1rem;
+}
+.qwork {
+  border-block-start: 1px solid var(--line);
+  padding: 0.45rem 0;
+  display: grid;
+  gap: 0.2rem;
+}
+.qwork:last-of-type {
+  margin-bottom: 0.55rem;
+}
+.qcommit {
+  background: #983411;
+}
+.qstep {
+  margin: 0.6rem 0;
+}
+/* A long results table must remain reachable inside the builder's sticky column. */
+#right:has(#run[open] #q-results.active) {
+  max-height: calc(100dvh - 4.5rem);
+  overflow-y: auto;
+  padding-right: 0.2rem;
+}
+#right:has(#run[open] #q-results.active) #yaml {
+  height: 28vh;
+}

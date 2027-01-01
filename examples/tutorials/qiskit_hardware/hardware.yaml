@@ -1,0 +1,102 @@
+# Optional QPU run. Configure the last step only. Review costs before submission.
+input: ../qiskit_sp/h2.xyz
+template_dir: ../qiskit_sp/templates
+output_dir: ./outputs
+charge: 0
+multiplicity: 1
+max_cores: 1
+dispatch: local
+
+steps:
+  # Same integral bundle, electron sector and two-qubit mapping for both solvers.
+  - step: 1
+    name: exact
+    engine: qiskit
+    operation: sp
+    options:
+      integral_source: {bundle_path: ../qiskit_sp/h2_mo.json}
+      mapper: {name: parity, options: {two_qubit_reduction: true}}
+      algorithm: exact
+
+  - step: 2
+    name: vqe
+    engine: qiskit
+    operation: sp
+    template: step1.py
+    options:
+      integral_source: {bundle_path: ../qiskit_sp/h2_mo.json}
+      mapper: {name: parity, options: {two_qubit_reduction: true}}
+      algorithm: vqe
+      ansatz: uccsd
+      estimator: {name: statevector, options: {default_precision: 0.0}}
+      optimizer: {name: slsqp, options: {maxiter: 100, ftol: 1.0e-12}}
+      circuit_export: {}
+
+  # Sample the optimized preparation, including the same scalar energy offsets.
+  - step: 3
+    name: ideal_shots
+    engine: qiskit
+    operation: properties
+    options:
+      source: {step: vqe}
+      algorithm:
+        name: pauli_measurement
+        options:
+          observable: hamiltonian
+          measurement: {grouping: qwc, shots: 8192, pilot_shots: 256, seed: 7}
+          sampler: {name: statevector, options: {seed: 7}}
+
+  # FakeManilaV2 uses a local device snapshot. No IBM account or network needed.
+  - step: 4
+    name: noisy
+    engine: qiskit
+    operation: properties
+    options:
+      source: {step: vqe}
+      algorithm:
+        name: pauli_measurement
+        options:
+          observable: hamiltonian
+          measurement: {grouping: qwc, shots: 8192, pilot_shots: 256, seed: 7}
+          sampler:
+            name: ibm_runtime
+            options:
+              implementation: executor
+              mode: job
+              fake_backend: FakeManilaV2
+              initial_layout: [3, 4]
+              seed_transpiler: 7
+              seed_simulator: 7
+              max_jobs: 4
+              max_pubs_per_job: 1
+              max_parameter_sets: 1
+              max_nominal_shots: 8192
+              resubmission_policy: refuse_unresolved
+
+  # Optional real hardware. Use an accessible QPU and a local saved account name.
+  # Keep credentials out of YAML. This step can consume paid IBM Quantum time.
+  - step: 5
+    name: hardware
+    engine: qiskit
+    operation: properties
+    options:
+      source: {step: vqe}
+      algorithm:
+        name: pauli_measurement
+        options:
+          observable: hamiltonian
+          measurement: {grouping: qwc, shots: 8192, pilot_shots: 256, seed: 7}
+          sampler:
+            name: ibm_runtime
+            options:
+              implementation: executor
+              mode: job
+              backend_name: REPLACE_WITH_QPU
+              account_name: REPLACE_WITH_SAVED_ACCOUNT
+              seed_transpiler: 7
+              max_jobs: 4
+              max_pubs_per_job: 1
+              max_parameter_sets: 1
+              max_nominal_shots: 8192
+              max_execution_time: 300
+              resubmission_policy: refuse_unresolved

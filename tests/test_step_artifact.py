@@ -284,7 +284,7 @@ def test_rebuild_cache_adopts_a_product_nothing_vouches_for_and_says_so(
 
     rebuilt = _StubArtifactEngine()
     with (
-        patch("chemrefine.step.get_engine", return_value=rebuilt),
+        patch("chemrefine.step.get_step_engine", return_value=rebuilt),
         caplog.at_level("WARNING", logger="chemrefine.step"),
     ):
         outcome = rebuild_cache_step(config, config.steps[0], seeds)
@@ -303,7 +303,7 @@ def test_rebuild_cache_refuses_a_product_whose_job_said_it_failed(tmp_path: Path
         run_step(config, config.steps[0], seeds, engine=_StubArtifactEngine(exit_code=3))
 
     with (
-        patch("chemrefine.step.get_engine", return_value=_StubArtifactEngine()),
+        patch("chemrefine.step.get_step_engine", return_value=_StubArtifactEngine()),
         pytest.raises(JobFailureError, match="exit_code=3"),
     ):
         rebuild_cache_step(config, config.steps[0], seeds)
@@ -330,7 +330,7 @@ def test_rebuild_cache_adopts_a_product_under_a_manifest_that_names_no_job(
     )
 
     with (
-        patch("chemrefine.step.get_engine", return_value=engine),
+        patch("chemrefine.step.get_step_engine", return_value=engine),
         caplog.at_level("WARNING", logger="chemrefine.step"),
     ):
         rebuild_cache_step(config, config.steps[0], seeds)
@@ -604,7 +604,7 @@ def test_rebuild_cache_stamps_the_product_it_adopts_so_a_resume_can_prove_it(tmp
     seeds = _seeds(3)
     engine = _unstamped_tree(config, seeds)
 
-    with patch("chemrefine.step.get_engine", return_value=engine):
+    with patch("chemrefine.step.get_step_engine", return_value=engine):
         rebuild_cache_step(config, config.steps[0], seeds)
 
     stamped = cache.load_manifest_provenance(_step_dir(config)).fingerprint
@@ -658,7 +658,7 @@ def test_rebuild_cache_adopts_a_finished_product_without_rerunning(tmp_path: Pat
     assert product.exists(), "the product survives the lost cache"
 
     rebuilt = _StubArtifactEngine()
-    with patch("chemrefine.step.get_engine", return_value=rebuilt):
+    with patch("chemrefine.step.get_step_engine", return_value=rebuilt):
         outcome = rebuild_cache_step(config, config.steps[0], seeds)
 
     assert rebuilt.submits == 0, "rebuild-cache must not re-run the job"
@@ -678,7 +678,7 @@ def test_rebuild_cache_still_refuses_a_product_from_another_configuration(tmp_pa
 
     changed = _config(tmp_path, options={"epochs": 99})
     with (
-        patch("chemrefine.step.get_engine", return_value=_StubArtifactEngine()),
+        patch("chemrefine.step.get_step_engine", return_value=_StubArtifactEngine()),
         pytest.raises(CacheError, match="different configuration"),
     ):
         rebuild_cache_step(changed, changed.steps[0], _seeds(5))

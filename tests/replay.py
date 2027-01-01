@@ -61,7 +61,7 @@ from chemrefine.engines.api import (
     CompletionSink,
     JobExecutable,
     ProvisionableEngine,
-    get_engine,
+    get_step_engine,
 )
 from chemrefine.engines.mlip.train.engine import SIDECAR_NAME
 from chemrefine.engines.orca.output import status as orca_status
@@ -220,7 +220,7 @@ def with_backend_python(config: Config) -> Config:
     """
     steps = [
         step.model_copy(update={"options": {**(step.options or {}), "backend_python": "python"}})
-        if isinstance(get_engine(step.engine), ProvisionableEngine)
+        if isinstance(get_step_engine(step), ProvisionableEngine)
         else step
         for step in config.steps
     ]
@@ -253,7 +253,7 @@ def verifiable_prefix(config: Config) -> int:
     nothing could verify is a fossil from the day it was packed.
     """
     for index, step in enumerate(config.steps):
-        if isinstance(get_engine(step.engine), ArtifactEngine):
+        if isinstance(get_step_engine(step), ArtifactEngine):
             return index
     return len(config.steps)
 
@@ -543,6 +543,8 @@ KEEP_PATTERNS = (
     "*.docker.struc1.all.optimized.xyz",  # ORCA 6.1.1's docker sidecar name
     "*.solventbuild.xyz",  # also matches 6.1.1's *.solvator.solventbuild.xyz
     "*.json",
+    # Versioned NPZ payloads used by the corresponding quantum bundle descriptors.
+    "*." + "?" * 32 + ".npz",
 )
 
 # Derived / native-convenience artifacts a fresh replay must re-create itself —
@@ -777,7 +779,9 @@ def assert_throttled(jobs: list[RunlogJob], max_cores: int) -> None:
         assert running <= max_cores, f"{running} cores ran at {when} under max_cores={max_cores}"
 
 
-def assert_live_invariants(config: Config, run_dir: Path) -> None:
+def assert_live_invariants(
+    config: Config, run_dir: Path, *, optional_dirs: frozenset[str] = frozenset()
+) -> None:
     """What every live run must leave, whatever its case.
 
     ORCA's own ``property.json`` beside every output that terminated normally; the scratch
@@ -793,7 +797,7 @@ def assert_live_invariants(config: Config, run_dir: Path) -> None:
             assert out.with_suffix(".property.json").is_file(), f"{out}: no property.json"
 
     for step in config.steps:
-        engine = get_engine(step.engine)
+        engine = get_step_engine(step)
         if not isinstance(engine, JobExecutable):
             continue
         ctx = build_context(config, step, PipelineState(), engine)
@@ -807,7 +811,10 @@ def assert_live_invariants(config: Config, run_dir: Path) -> None:
         )
         for home in homes:
             for name in wanted:
-                assert any((home / name).iterdir()), f"{home / name}: empty or missing"
+                directory = home / name
+                if name in optional_dirs and not directory.exists():
+                    continue
+                assert any(directory.iterdir()), f"{directory}: empty or missing"
 
     assert not list(outputs.rglob("_work_*")), "a job's working directory was left behind"
     jobs = [job for runlog in outputs.rglob("*.runlog") for job in runlog_jobs(runlog)]

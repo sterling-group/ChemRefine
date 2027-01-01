@@ -32,6 +32,7 @@ from chemrefine.engines.api import (
     OptionsDeclaring,
     TemplateDriven,
     get_engine,
+    get_step_engine,
     operation_notice,
 )
 from chemrefine.engines.orca.engine import OrcaEngine
@@ -63,7 +64,7 @@ def _requests_gpu(step: StepConfig) -> bool:
     engine's `options_cls` for its `gpu_demand`) rather than re-deriving it from the raw
     dict here — re-deriving is what let this check drift from `_execution._header_name`.
     """
-    options_cls = getattr(get_engine(step.engine), "options_cls", EngineOptions)
+    options_cls = getattr(get_step_engine(step), "options_cls", EngineOptions)
     return options_cls.from_raw_lenient(step.options).gpu_demand > 0
 
 
@@ -76,7 +77,7 @@ def _resolved_template(cfg: Config, step: StepConfig) -> Path | None:
     from chemrefine.engines.api import TemplateDriven
     from chemrefine.ids import step_template_path
 
-    engine = get_engine(step.engine)
+    engine = get_step_engine(step)
     if not isinstance(engine, TemplateDriven):
         return None
     return step_template_path(
@@ -147,7 +148,7 @@ def test_no_example_step_draws_an_operation_notice(yml: Path) -> None:
     """
     cfg = load_config(yml)
     for step in cfg.steps:
-        engine = get_engine(step.engine)
+        engine = get_step_engine(step)
         if not isinstance(engine, TemplateDriven):
             continue
         template = require_template(_resolved_template(cfg, step), label=engine.label)
@@ -245,7 +246,7 @@ def test_example_docker_guest_ships(yml: Path) -> None:
 # it is filed into one of the sets, so no knob can silently join neither.
 #
 # The config's own sections are filed here. An engine's options model is filed beside the
-# engine's contract fixture instead — `tests/data/engines/<name>/knobs.json`, one file per
+# engine's contract fixture instead — `tests/data/engines/<name>/**/knobs.json`, one file per
 # model, read by `_engine_verdicts` — so adding an engine files its verdict in its own
 # folder and edits nothing here.
 
@@ -296,8 +297,12 @@ _SAMPLE_FIELDS = (
 # `knobs.json` sits beside its contract fixture.
 _ENGINE_MODELS = {
     engine.options_cls
-    for engine in (get_engine(name) for name in ENGINES)
-    if isinstance(engine, OptionsDeclaring)
+    for name in ENGINES
+    for operation in (None, *getattr(get_engine(name), "operations", ()))
+    if isinstance(
+        engine := get_step_engine(StepConfig(step=1, engine=name, operation=operation)),
+        OptionsDeclaring,
+    )
 }
 
 _UNIVERSE = {
@@ -314,14 +319,14 @@ _ENGINE_FIXTURES = REPO / "tests" / "data" / "engines"
 def _engine_verdicts() -> dict[str, tuple[set[str], set[str], Path]]:
     """Each engine model's verdict — ``(examples, tests_only, file)`` — from its fixture folder.
 
-    ``tests/data/engines/<name>/knobs.json`` is the engine's own filing: ``model`` names the
+    ``tests/data/engines/<name>/**/knobs.json`` is the engine's own filing: ``model`` names the
     options model it judges (engines sharing a model, like ``mlip`` and ``mlip-extopt``, file
     it once), ``examples`` the knobs a shipped example must demonstrate, ``tests_only`` the
     rest. Two files claiming one model is a contradiction, refused here rather than resolved
     by whichever sorted first.
     """
     verdicts: dict[str, tuple[set[str], set[str], Path]] = {}
-    for path in sorted(_ENGINE_FIXTURES.glob("*/knobs.json")):
+    for path in sorted(_ENGINE_FIXTURES.rglob("knobs.json")):
         filed = json.loads(path.read_text(encoding="utf-8"))
         model = filed["model"]
         assert model not in verdicts, (
@@ -395,7 +400,7 @@ def test_examples_cover_required_knobs() -> None:
             # demonstrated only for the model that can take it: mlip-extopt and mlip-train
             # each read their own subclass of the direct model and file apart with no
             # special case, and a future OptionsDeclaring engine joins with no edit here.
-            engine_obj = get_engine(engine) if engine else None
+            engine_obj = get_step_engine(StepConfig.model_validate(step)) if engine else None
             if isinstance(engine_obj, OptionsDeclaring):
                 used[engine_obj.options_cls.__name__] |= options
     for section in _UNIVERSE:

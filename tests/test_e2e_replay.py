@@ -51,7 +51,7 @@ from test_engines_orca_corpus import CYCLE_LIMIT_RE
 
 from chemrefine import cache, filtering, ids, job_log, nms, pipeline
 from chemrefine.config import BoltzmannSample, Config, StepConfig, load_config
-from chemrefine.engines.api import NULL_SINK, ArtifactEngine, get_engine
+from chemrefine.engines.api import NULL_SINK, ArtifactEngine, get_engine, get_step_engine
 from chemrefine.engines.mlip.train.engine import SIDECAR_NAME
 from chemrefine.engines.orca.output import parse_output
 from chemrefine.errors import ChemRefineError
@@ -130,7 +130,7 @@ def check_recording(archive: Path, root: Path, monkeypatch: pytest.MonkeyPatch) 
         frames = read_xyz_frames(ids.step_survivors_path(step_dir, step.step))
         assert len(frames) == len(survivors), f"step {step.step}: survivors file"
 
-        if isinstance(get_engine(step.engine), ArtifactEngine):
+        if isinstance(get_step_engine(step), ArtifactEngine):
             continue
         records = {
             json.loads(path.read_text(encoding="utf-8"))["id"]
@@ -312,7 +312,7 @@ def _covered() -> set[str]:
         if not (case / "input.yaml").is_file():
             continue
         for step in load_config(case / "input.yaml").steps:
-            engine = get_engine(step.engine)
+            engine = get_step_engine(step)
             covered.add(f"engine {step.engine}")
             if isinstance(engine, MlipEngine | MlipTrainEngine):
                 verb = "trains" if isinstance(engine, MlipTrainEngine) else "runs"
@@ -1445,6 +1445,29 @@ def _fairchem_sp(run: Replayed) -> None:
     assert abs(structure.energy_hartree - -76.43356970) < 1e-5, structure.energy_hartree
 
 
+def _qiskit_handoff(run: Replayed) -> None:
+    """H2's optimized preparation yields molecular energy and odd alpha parity."""
+    from chemrefine.engines.qiskit.artifacts.bundles import read_bundle
+
+    first, second = run.outcomes
+    (molecule,) = first.state.structures
+    assert molecule.energy_hartree == pytest.approx(-1.1373060358, abs=1e-6)
+    (inherited,) = second.state.structures
+    assert inherited.id == molecule.id
+    assert inherited.energy_hartree == molecule.energy_hartree
+    measurement = read_bundle(run.case.output_dir / "step2/experiment/artifact.json")
+    assert measurement.description.kind == "pauli_measurement"
+    # The parity must come from the preparation this run actually exported.
+    (circuit,) = (run.case.output_dir / "step1" / molecule.id).glob("*.circuit.json")
+    assert measurement.metadata["input_files"]["experiment/options/circuit_path"] == {
+        "filename": circuit.name,
+        "sha256": hashlib.sha256(circuit.read_bytes()).hexdigest(),
+    }
+    assert measurement.metadata["groups"][0]["paulis"] == ["IIZZ"]
+    assert measurement.metadata["expectation"] == -1
+    assert measurement.metadata["shots"] == 128
+
+
 CHECKS: dict[str, Callable[[Replayed], None]] = {
     "conformers": _conformers,
     "fairchem_sp": _fairchem_sp,
@@ -1455,6 +1478,7 @@ CHECKS: dict[str, Callable[[Replayed], None]] = {
     "nms_recovery": _nms_recovery,
     "pyscf": _pyscf,
     "pyscf_extopt": _pyscf_extopt,
+    "qiskit_handoff": _qiskit_handoff,
     "triage": _triage,
     "ts_path": _ts_path,
 }

@@ -1,7 +1,7 @@
 # CLI Reference
 
-ChemRefine is invoked as `chemrefine <command> CONFIG [TARGET] [flags]`. Every
-command takes the YAML config path; the recovery commands optionally take a step
+For pipeline execution, use `chemrefine <command> CONFIG [TARGET] [flags]`.
+Pass the YAML config path. Recovery commands optionally take a step
 **target** (a step number or its `name:`, defaulting to the latest step).
 
 ```bash
@@ -38,14 +38,39 @@ chemrefine run input.yaml --dry-run          # validate + describe; submit nothi
 A first run usually goes: `chemrefine validate input.yaml` → `chemrefine scaffold
 input.yaml` → edit the starters → `chemrefine run input.yaml`.
 
+For `qiskit`, `schema` lists operation profiles and describes each component category, including
+registered names, option schemas, defaults, capabilities, transitive requirements,
+provider profiles, research status and supported domains. The
+[GUI component editors](../workflow/builder.md#what-the-builder-knows) use that same
+catalog. Validation checks selections and compatibility without importing the quantum
+SDKs; execution requires the selected scientific stack. See
+[Qiskit workflows](../engines/index.md#qiskit-qiskit).
+
 Three more entry points build on the same tooling: [`chemrefine gui`](../workflow/builder.md) (the
 click-through workflow builder — [from a cluster](../workflow/builder.md#from-a-cluster) it prints
 its own SSH forwarding recipe), [`chemrefine mcp`](../workflow/agents.md) (the tool server for AI
 agents) and [`chemrefine agent`](../workflow/agents.md) (a terminal chat over the same tools).
 
+## Qiskit tools (`chemrefine qiskit`)
+
+These commands do not submit QPU jobs. See the [H₂ benchmark and IBM hardware
+guide](../engines/qiskit-hardware.md) for a local example and the meaning
+of each estimate.
+
+| Command | Argument(s) | What it does |
+| --- | --- | --- |
+| `qiskit devices` | `--fake-backend NAME` or `--account-name NAME [--instance INSTANCE]`, optional `--json` | Read an offline device snapshot or explicitly query IBM for operational QPUs, queues and active-instance resource units (RU). |
+| `qiskit estimate` | `CONFIG [--account-name NAME [--instance INSTANCE]] [--json]` | Estimate circuits, jobs and shots for a fresh pass. For a resolved `pauli_estimation` step this includes calibration and noise scaling. An explicit account lookup verifies the matching workflow targets and RU balance. |
+| `qiskit report` | `CONFIG [--json]` | Compare validated H₂ results on disk, including available sampling errors, mitigation settings, energies before and after Z verification and any completed hardware measurement. |
+| `qiskit qualify` | `[--json]` | Check the local worker's exact H₂ energies with Jordan–Wigner, parity and Bravyi–Kitaev mappings against a pinned FCI reference. Exit nonzero for a mismatch. |
+| `qiskit journal` | `DIRECTORY [--json]` | Read the local `provider_jobs` directory and show each recorded request, status and known job ID. |
+| `qiskit instances` | `[--json]` | Prompt for an IBM Cloud API key without saving it and list accessible instances. |
+| `qiskit connect` | `NAME [--instance CRN]` | Enter the key once, choose an instance if needed and verify hardware access before saving in the OS credential manager. |
+| `qiskit disconnect` | `NAME` | Remove that local credential. This leaves IBM and the SDK's own account file unchanged. |
+
 ## Backend environments (`chemrefine backends`)
 
-Conflicting MLIP stacks each live in one managed environment, provisioned once and
+MLIP stacks and optional quantum providers can live in managed environments, provisioned once and
 resolved **by name** at run time (see
 [Installation → available backends](../engines/installing.md#available-backends)):
 
@@ -55,6 +80,13 @@ resolved **by name** at run time (see
 | `backends list` | — | Every known backend extra and whether its env is provisioned. |
 | `backends path` | `EXTRA` | Print the managed env's `python` (exit 1 if not provisioned). |
 
+Qiskit picks its worker profile from the components a workflow actually consumes.
+For example, a local reference workflow can use `qiskit`, while an Aer estimator
+selects `qiskit-aer`. Multiple consumed provider requirements may select a broader
+profile such as `qiskit-toolkit`; an explicit `options.backend_python` overrides the
+managed interpreter choice, but still needs all consumed libraries. See
+[provider installation](../engines/installing.md#qiskit-nature).
+
 ## Global flags
 
 | Flag | Applies to | Effect |
@@ -62,6 +94,7 @@ resolved **by name** at run time (see
 | `--maxcores INT` | all run commands | Override `max_cores` from the YAML (≥ 1). Flag beats YAML. |
 | `--maxgpus INT` | all run commands | Override `max_gpus` from the YAML (≥ 0). Flag beats YAML; omit to keep the YAML value (`None` ⇒ auto-resolve). |
 | `--dry-run` | all run commands | Load and validate the config and describe the would-be actions; submit nothing. |
+| `--allow-hardware BACKEND` | `run`, `resume`, `rerun`, `rerun-errors` | Authorize real submissions to this exact device for this invocation. Review the [workload and limits](../engines/qiskit-hardware.md#authorize-a-specific-qpu) first. Charges may apply. |
 | `-v`, `--verbose` | global | Debug-level logging. |
 | `--version` | global | Print the ChemRefine version and exit. |
 

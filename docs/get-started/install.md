@@ -2,8 +2,9 @@
 
 ChemRefine is a **light orchestrator core** plus optional **compute backends**. The core
 — the pipeline, ORCA and Q-Chem driving, SLURM submission — installs anywhere in seconds
-and needs no backend environment of its own. Machine-learned potentials and PySCF are
-added afterwards; see [Installing engines & backends](../engines/installing.md).
+and needs no backend environment of its own. Machine-learned potentials, PySCF,
+and the Qiskit providers are added afterwards.
+See [Installing engines & backends](../engines/installing.md).
 
 ## Requirements
 
@@ -69,6 +70,41 @@ pip install -e ".[dev]"   # every tool the gates call — pytest, mypy, mkdocs,
 pre-commit install        # REQUIRED — installs the hook itself, which the line
                           # above does not; CI runs these same hooks
 ```
+
+Installing the contributor tools does not select every quantum provider. For
+the Qiskit examples, add the relevant backend profile as described below.
+
+## Add Qiskit
+
+New to Qiskit? [Check your installation in five minutes](qiskit.md) using
+an H₂ calculation on one CPU core. The core installation can discover and
+validate `qiskit` operations. Install a provider to run the calculation.
+
+| Calculation | Install in the active environment | Managed backend |
+| --- | --- | --- |
+| Molecular exact/VQE/ADAPT with the XYZ/PySCF driver | `python -m pip install "chemrefine[qiskit]"` | `chemrefine backends install qiskit` |
+| Local Aer expectation values or finite shots | `python -m pip install "chemrefine[qiskit-aer]"` | `chemrefine backends install qiskit-aer` |
+| [Local GUI and IBM device simulation](../tutorials/qiskit-gui.md) | `python -m pip install "chemrefine[gui,qiskit-runtime]"` | `chemrefine backends install qiskit qiskit-runtime` |
+| UCJ/LUCJ, SQD and fermionic preparation | `python -m pip install "chemrefine[qiskit-fermionic]"` | `chemrefine backends install qiskit-fermionic` |
+
+For **Connect an IBM Cloud API key**, install `gui` and `qiskit-runtime`
+in the environment running the GUI itself, even with a separate worker.
+The [account guide](../engines/qiskit-hardware.md#use-an-instance-bound-ibm-account)
+explains where the OS credential manager stores the connection.
+
+For a checkout, replace the pip package specifier with `-e ".[qiskit]"`,
+`-e ".[qiskit-aer]"` or the corresponding extra. The driver-independent Python
+integral API can use `[qiskit-core]` without PySCF. Runtime, cutting, RDM fitting
+and resource estimation have their own profiles; the
+[provider installation guide](../engines/installing.md#qiskit-nature) lists
+their complete dependencies, Python requirements and compatible CUDA recipe.
+The normal Aer extra supplies CPU Aer.
+
+Start with [Qiskit calculations](../engines/qiskit.md) or
+[quantum experiments](../engines/qiskit-experiment.md), and check the
+[support status](../engines/qiskit-status.md) for known bugs and unverified
+hardware paths. For repeatable calculations, preserve
+[integral and circuit checkpoints](../engines/qiskit-checkpoints.md).
 
 ## Check it works
 

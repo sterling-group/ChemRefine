@@ -19,6 +19,7 @@
 <script src="static/app.js"></script>
 <script src="static/vendor/js-yaml.min.js"></script>
 <script src="static/vendor/alpine.min.js" defer></script>
+<!-- engine-head -->
 </head>
 <body x-data="builder()" x-init="init()">
 
@@ -138,6 +139,7 @@
       </div>
     </details>
 
+    <!-- engine-workflow -->
     <h2>Steps</h2>
     <template x-for="(step, index) in cfg.steps" :key="stepKeys[index]">
       <details class="step" open>
@@ -175,14 +177,14 @@
           <label><span>operation</span>
             <select @change="setStep(index, 'operation', $event.target.value || undefined)">
               <option value="" :selected="!step.operation"
-                      x-text="operationsFor(step).length ? '(from template)' : '(not used)'">
+                      x-text="descriptorFor(step)?.operation_profiles ? '(default)' : operationsFor(step).length ? '(from template)' : '(not used)'">
               </option>
               <template x-for="op in operationsFor(step)" :key="op">
                 <option :value="op" :selected="op === step.operation" x-text="op"></option>
               </template>
             </select>
           </label>
-          <label><span>template</span>
+          <label x-show="!descriptorFor(step)?.operation_profiles || isTemplateDriven(step) || step.template"><span>template</span>
             <input type="text" :value="step.template ?? ''"
                    :placeholder="templatePlaceholder(step)"
                    @input="setStep(index, 'template', $event.target.value || undefined)">
@@ -251,9 +253,84 @@
             </template>
           </div>
         </div>
-        <p class="muted" x-show="!engineFields(step).length">
+        <p class="muted" x-show="!descriptorFor(step)?.options_schema">
           This engine is configured through its template file — no options form.
         </p>
+        <template x-for="category in componentCategories(step)" :key="category">
+          <details class="subform">
+            <summary x-text="category + ': ' + componentName(step, category)"></summary>
+            <label><span x-text="category"></span>
+              <select @change="setComponentName(index, category, $event.target.value)">
+                <template x-if="!componentName(step, category)">
+                  <option value="" selected disabled>choose a method</option>
+                </template>
+                <template x-for="choice in componentChoices(step, category)" :key="choice">
+                  <option :value="choice" :selected="choice === componentName(step, category)"
+                          x-text="choice + (componentCatalog(step)[category]?.components[choice]?.status === 'experimental' ? ' (experimental)' : '')"></option>
+                </template>
+              </select>
+            </label>
+            <template x-if="category === descriptorFor(step)?.methodField">
+              <div class="fields">
+                <label x-show="step.options?.source || descriptorFor(step)?.linked_methods?.includes(componentName(step, category))">
+                  <span>source</span>
+                  <select @change="setMethodSource(index, $event.target.value)">
+                    <option value="" :selected="!step.options?.source">Standalone inputs</option>
+                    <option value="previous" :disabled="index === 0"
+                            :selected="step.options?.source === 'previous'">Previous step per structure</option>
+                    <template x-for="prior in sourceChoices(step, index)" :key="prior.step">
+                      <option :value="(prior.name === 'previous' ? prior.step : prior.name || prior.step)"
+                              :selected="sourceSelected(step, prior)"
+                              x-text="'Step ' + prior.step + (prior.name ? ' · ' + prior.name : '')"></option>
+                    </template>
+                  </select>
+                </label>
+                <label x-show="step.options?.source?.step"><span>root</span>
+                  <input type="number" min="0" step="1" placeholder="selected state"
+                         :value="step.options?.source?.root ?? ''"
+                         @change="setMethodRoot(index, $event.target.value)">
+                </label>
+              </div>
+            </template>
+            <p class="muted">Changing the component keeps its existing settings. Validate after editing.</p>
+            <p class="muted" x-text="(componentCatalog(step)[category]?.components[componentName(step, category)]?.supported_domains || []).join('; ')"></p>
+            <div class="fields">
+              <template x-for="field in componentFields(step, category)" :key="field.key">
+                <label :title="field.doc">
+                  <span x-text="field.key"></span>
+                  <template x-if="field.kind === 'select'">
+                    <select @change="setComponentOption(index, category, field, $event.target.value)">
+                      <option value="" :selected="(componentValue(step, category, field.key) ?? '') === ''"
+                              x-text="'(default: ' + field.fallback + ')'"></option>
+                      <template x-for="option in field.options" :key="option">
+                        <option :value="option" :selected="option === componentValue(step, category, field.key)"
+                                x-text="option"></option>
+                      </template>
+                    </select>
+                  </template>
+                  <template x-if="field.kind === 'checkbox'">
+                    <input type="checkbox" :checked="componentValue(step, category, field.key) ?? (field.fallback === 'true')"
+                           @change="setComponentOption(index, category, field, $event.target.checked)">
+                  </template>
+                  <template x-if="field.kind === 'number'">
+                    <input type="number" step="any" :min="field.min" :max="field.max"
+                           :value="componentValue(step, category, field.key) ?? field.fallbackNum ?? ''"
+                           @input="setComponentOption(index, category, field, $event.target.value)">
+                  </template>
+                  <template x-if="field.kind === 'text'">
+                    <input type="text" :value="componentValue(step, category, field.key) ?? ''"
+                           :placeholder="field.fallback"
+                           @input="setComponentOption(index, category, field, $event.target.value)">
+                  </template>
+                </label>
+              </template>
+            </div>
+            <button type="button" :disabled="!componentName(step, category)" @click="openOptionsEditor(index, category)">Edit all component options as YAML</button>
+          </details>
+        </template>
+        <!-- engine-step -->
+        <button type="button" x-show="descriptorFor(step)?.options_schema"
+                @click="openOptionsEditor(index)">Edit all engine options as YAML</button>
 
         <div class="fields">
           <label><span>nms</span>
@@ -597,9 +674,11 @@
         <!-- `holder` is null for a lock that exists but is unreadable — the killed-mid-write
              residue the backend documents as `running: true, holder: null` — which is exactly
              the stuck-lock state this summary exists to show, so it must not TypeError on it. -->
-        <span class="muted" x-show="runStatus"
-              x-text="runStatus ? (runStatus.running ? (runStatus.holder ? 'running (pid ' + runStatus.holder.pid + ')' : 'running (unreadable lock)') : 'idle') : ''"></span>
+        <span class="muted" x-show="runStatus" role="status"
+              x-text="runStatus?.driver ? runStatus.driver.phase + ' (pid ' + runStatus.driver.pid + ')' :
+                      runStatus ? (runStatus.running ? (runStatus.holder ? 'running (pid ' + runStatus.holder.pid + ')' : 'running (unreadable lock)') : 'idle') : ''"></span>
       </summary>
+      <p class="warn" role="status" x-show="statusIssue" x-text="statusIssue"></p>
       <!-- The whole recovery vocabulary, rendered from the schema document's `actions`
            rather than written here: a tree whose cache predates a format, or whose NMS
            resolution needs redoing, is fixable from this panel. Each button's title is the
@@ -608,7 +687,7 @@
       <div class="row">
         <template x-for="action in (schema ? schema.actions : [])" :key="action.name">
           <button type="button" @click="launch(action.name)"
-                  :disabled="!action.takes_target && !!runTarget"
+                  :disabled="(runStatus?.driver && runStatus.running) || (!action.takes_target && !!runTarget)"
                   :title="actionTitle(action)" x-text="action.label"></button>
         </template>
         <!-- Optional, and refused by the whole-pipeline actions rather than ignored by
@@ -657,7 +736,7 @@
             </template>
           </select>
         </label>
-        <span class="muted" x-show="runResults"
+        <span class="muted" x-show="runResults && runResults.rows.length"
               x-text="runResults ? (runResults.offset + 1) + '–'
                       + (runResults.offset + runResults.rows.length) + ' of ' + runResults.total : ''"></span>
         <button type="button" class="mini" x-show="runResults && runResults.offset > 0"
@@ -666,6 +745,7 @@
                 x-show="runResults && runResults.offset + runResults.rows.length < runResults.total"
                 @click="pageResults(1)">next ›</button>
       </div>
+      <!-- engine-results -->
       <table class="runsteps" x-show="runResults && runResults.rows.length">
         <thead><tr><th>conformer</th><th>E (kcal/mol)</th><th>ΔE</th><th>weight</th></tr></thead>
         <tbody>
@@ -769,6 +849,20 @@
     <button type="button" class="mini" @click="browse.open = false">Close</button>
   </div>
 </div>
+
+<!-- ============ Nested options editor ============ -->
+<template x-if="optionsEditor">
+  <div class="modal" @click.self="optionsEditor = null">
+    <div class="dialog">
+      <h2 x-text="optionsEditor.category ? optionsEditor.category + ' options' : 'Engine options'"></h2>
+      <p>Nested settings, lists, and custom keys are kept as entered. Apply a YAML mapping, then validate the workflow.</p>
+      <textarea x-model="optionsEditor.text" spellcheck="false" aria-label="Options YAML"></textarea>
+      <p class="error" x-show="optionsEditor.error" x-text="optionsEditor.error"></p>
+      <button type="button" @click="applyOptionsEditor()">Apply</button>
+      <button type="button" @click="optionsEditor = null">Cancel</button>
+    </div>
+  </div>
+</template>
 
 <!-- ============ Template editor modal ============ -->
 <div class="modal" x-show="tmpl.open" style="display:none" @click.self="tmpl.open = false">

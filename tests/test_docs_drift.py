@@ -33,7 +33,7 @@ from pydantic import BaseModel
 
 from chemrefine.config import BoltzmannSample, Config, MaxSample, MinSample, StepConfig
 from chemrefine.engines._options import EngineOptions
-from chemrefine.engines.api import ENGINES, OptionsDeclaring, get_engine
+from chemrefine.engines.api import ENGINES, OptionsDeclaring, get_engine, get_step_engine
 from chemrefine.nms import NmsOptions
 
 _DOCS = Path(__file__).resolve().parent.parent / "docs"
@@ -109,6 +109,14 @@ def _documented_universe() -> dict[str, _Documented]:
         if isinstance(engine, OptionsDeclaring):
             page = _engine_page(name)
             heading = rf".*`{re.escape(name)}`" if page == _ENGINES_PAGE else None
+            if name == "qiskit":
+                # The same engine selects a different model for non-energy calculations.
+                heading = "Single-point options"
+                report = get_step_engine(StepConfig(step=1, engine=name, operation="properties"))
+                assert isinstance(report, OptionsDeclaring)
+                universe["options[qiskit reports]"] = _Documented(
+                    page, report.options_cls, "Report options"
+                )
             universe[f"options[{name}]"] = _Documented(page, engine.options_cls, heading)
     return universe
 

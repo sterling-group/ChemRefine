@@ -1,0 +1,2 @@
+# Two serial Python workers, including chemistry preparation and the circuit handoff.
+budget_s: 60

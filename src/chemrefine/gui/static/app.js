@@ -171,13 +171,15 @@ function sessionToken() {
 // biome-ignore lint/correctness/noUnusedVariables: the page is the caller
 function builder() {
   return {
+    ...Object.assign({}, ...(window.chemrefinePanels || []).map((panel) => panel.setup())),
     token: sessionToken(),
     staticMode: false,
     serverHost: "",
     ready: false,
     fatal: "",
-    schema: null,
+    schema: {}, // Alpine evaluates getters before the schema request returns.
     cfg: { steps: [] },
+    optionsEditor: null,
     execRows: [],
     stepKeys: [], // stable per-card identity; see rekeySteps()
     _uid: 0,
@@ -196,6 +198,7 @@ function builder() {
     report: null,
     flash: "",
     savedPath: null,
+    savedSource: "", // Original file, before the form normalizes defaults and comments.
     // The YAML as it stands on disk, set whenever we write or read the file. dirty() is
     // the comparison; without it the agent reload could not tell "adopt this" from
     // "you have unsaved edits I am about to throw away".
@@ -204,6 +207,7 @@ function builder() {
     // have discarded unsaved edits: { path } until the user answers.
     pendingReload: null,
     runStatus: null,
+    statusIssue: "",
     runFailures: null,
     runResults: null,
     resultsStep: "",
@@ -212,6 +216,7 @@ function builder() {
     // can say, before they are pressed, that they do not take one.
     runTarget: "",
     _statusTimer: null,
+    _statusGen: 0,
     _chatGen: 0,
     _checkGen: 0,
     chat: {
@@ -321,6 +326,7 @@ function builder() {
         this.serverHost = data.host || "";
         if (data.initial) {
           this.savedPath = data.initial.path;
+          this.savedSource = data.initial.yaml_text;
           // Through adopt(), like every other route from YAML text to a populated form.
           adopted = await this.adopt(data.initial.yaml_text);
         }
@@ -462,7 +468,51 @@ function builder() {
       // The step's engine as the config reads it — `engine:` in any case — so a step
       // naming an engine in capitals gets that engine's operations, fields and template, as
       // the loader and the run give it. Every lookup of a step's engine goes through here.
-      return this.schema.engines?.[foldEngineName(step.engine)];
+      const descriptor = this.schema.engines?.[foldEngineName(step.engine)];
+      const profiles = descriptor?.operation_profiles;
+      if (!profiles) return descriptor;
+      const operation = String(step.operation ?? "")
+        .toLowerCase()
+        .replaceAll("+", "_");
+      const profile = operation
+        ? profiles[operation]
+        : Object.values(profiles).find((item) => item.default);
+      if (!profile) return descriptor;
+      const fields = profile.options_schema.properties;
+      return {
+        ...descriptor,
+        ...profile,
+        methodField: Object.keys(fields).find((key) => fields[key].method_registry) ?? "algorithm",
+        template_suffix: profile.template_driven ? descriptor.template_suffix : null,
+      };
+    },
+    setMethodSource(index, source) {
+      const options = { ...this.cfg.steps[index].options };
+      if (source === "previous") options.source = source;
+      else if (source) options.source = { step: /^\d+$/.test(source) ? Number(source) : source };
+      else delete options.source;
+      this.setStep(index, "options", options);
+    },
+    setMethodRoot(index, raw) {
+      const options = { ...this.cfg.steps[index].options };
+      const source = { ...options.source };
+      if (raw === "") delete source.root;
+      else source.root = Number(raw);
+      this.setStep(index, "options", { ...options, source });
+    },
+    sourceChoices(step, index) {
+      const engine = foldEngineName(step.engine);
+      return this.cfg.steps.slice(0, index).filter((s) => foldEngineName(s.engine) === engine);
+    },
+    sourceSelector(step) {
+      // Config.find_step also treats a quoted decimal selector as a step number.
+      const source = step.options?.source?.step;
+      return typeof source === "string" && /^\d+$/.test(source) ? Number(source) : source;
+    },
+    sourceSelected(step, prior) {
+      // Alpine's :selected needs a boolean even for unnamed earlier steps.
+      const source = this.sourceSelector(step);
+      return source === Number(prior.step) || (Boolean(prior.name) && source === prior.name);
     },
     engineNamesFor(step) {
       // The registered names, plus the step's own when it names none of them (a typo, or
@@ -504,7 +554,59 @@ function builder() {
     engineFields(step) {
       const descriptor = this.descriptorFor(step);
       if (!descriptor?.options_schema) return [];
-      return fieldSpecs(descriptor.options_schema, ["backend_python"]);
+      return fieldSpecs(descriptor.options_schema, [
+        "backend_python",
+        ...this.componentCategories(step),
+      ]);
+    },
+    componentCatalog(step) {
+      const descriptor = this.descriptorFor(typeof step === "string" ? { engine: step } : step);
+      const catalog = descriptor?.component_catalog || {};
+      if (!descriptor?.methods) return catalog;
+      const { options_schema: schema, methodField } = descriptor;
+      const visible = Object.fromEntries(
+        Object.entries(catalog).filter(([key]) => key in schema.properties),
+      );
+      const key = schema.properties[methodField]?.method_registry;
+      // Older playground snapshots lacked a registry hint. Their method names
+      // identified a single catalog even when the YAML field had another name.
+      const registry = key
+        ? catalog[key]
+        : Object.values(catalog).find((entry) =>
+            descriptor.methods.every((name) => Object.hasOwn(entry.components, name)),
+          );
+      if (registry) {
+        visible[methodField] = {
+          default: schema.required?.includes(methodField) ? "" : registry.default,
+          components: Object.fromEntries(
+            descriptor.methods.map((name) => [name, registry.components[name]]),
+          ),
+        };
+      }
+      return visible;
+    },
+    componentCategories(step) {
+      return Object.keys(this.componentCatalog(step));
+    },
+    componentName(step, category) {
+      const selection = step.options?.[category];
+      const name = typeof selection === "string" ? selection : selection?.name;
+      return typeof name === "string"
+        ? name.trim().toLowerCase().replaceAll("-", "_")
+        : this.componentCatalog(step)[category]?.default || "";
+    },
+    componentChoices(step, category) {
+      const known = Object.keys(this.componentCatalog(step)[category]?.components || {});
+      const selected = this.componentName(step, category);
+      return selected && !known.includes(selected) ? [selected, ...known] : known;
+    },
+    componentFields(step, category) {
+      const spec =
+        this.componentCatalog(step)[category]?.components[this.componentName(step, category)];
+      return fieldSpecs(spec?.options_schema);
+    },
+    componentValue(step, category, key) {
+      return step.options?.[category]?.options?.[key];
     },
     sampleFields(step) {
       if (!step.sample) return [];
@@ -521,9 +623,10 @@ function builder() {
       return suffix ? `step${step.step}.${suffix} (default)` : "(no template)";
     },
     passthroughKeys(step) {
-      const declared = new Set(
-        engineAndNmsKeys(this.engineFields(step), step.nms ? this.nmsFields : []),
-      );
+      const declared = new Set([
+        ...Object.keys(this.descriptorFor(step)?.options_schema?.properties || {}),
+        ...engineAndNmsKeys([], step.nms ? this.nmsFields : []),
+      ]);
       return Object.keys(step.options || {}).filter((key) => !declared.has(key));
     },
 
@@ -554,6 +657,98 @@ function builder() {
       if (Object.keys(options).length) step.options = options;
       else delete step.options;
       this.syncYaml();
+    },
+    setComponentName(index, category, name) {
+      const step = this.cfg.steps[index];
+      const previous = step.options?.[category];
+      if (previous != null && typeof previous !== "string" && !optionMapping(previous)) {
+        this.flash = "Edit this component in YAML to repair its selection.";
+        return;
+      }
+      step.options = {
+        ...(step.options || {}),
+        [category]: { ...(typeof previous === "object" ? previous : {}), name },
+      };
+      this.syncYaml();
+    },
+    setComponentOption(index, category, field, raw) {
+      const step = this.cfg.steps[index];
+      const selection = step.options?.[category];
+      const previous = selection?.options;
+      if (
+        (selection != null && typeof selection !== "string" && !optionMapping(selection)) ||
+        (previous !== undefined && !optionMapping(previous))
+      ) {
+        this.flash = "Edit this component in YAML to repair its options.";
+        return;
+      }
+      const options = { ...(previous || {}) };
+      const value = coerceField(field, raw);
+      if (value === undefined) delete options[field.key];
+      else options[field.key] = value;
+      step.options = {
+        ...(step.options || {}),
+        [category]: {
+          ...(typeof selection === "object" ? selection : {}),
+          name: this.componentName(step, category),
+          options,
+        },
+      };
+      this.syncYaml();
+    },
+    openOptionsEditor(index, category = null) {
+      const step = this.cfg.steps[index];
+      const selection = step.options?.[category];
+      this.optionsEditor = {
+        step,
+        engine: step.engine,
+        operation: step.operation,
+        category,
+        text: jsyaml.dump(category ? (selection?.options ?? {}) : (step.options ?? {}), {
+          noRefs: true,
+        }),
+        error: "",
+      };
+    },
+    applyOptionsEditor() {
+      const editor = this.optionsEditor;
+      if (!editor) return;
+      if (
+        !this.cfg.steps.includes(editor.step) ||
+        editor.engine !== editor.step.engine ||
+        editor.operation !== editor.step.operation
+      ) {
+        editor.error = "The step changed. Close this editor and reopen its options.";
+        return;
+      }
+      try {
+        const options = jsyaml.load(editor.text, { schema: jsyaml.JSON_SCHEMA });
+        if (!optionMapping(options)) throw new Error("Options must be a YAML mapping.");
+        JSON.stringify(options, (_key, value) => {
+          if (typeof value === "number" && !Number.isFinite(value)) {
+            throw new Error("Options must contain finite numbers.");
+          }
+          return value;
+        });
+        if (editor.category) {
+          const previous = editor.step.options?.[editor.category];
+          if (previous != null && typeof previous !== "string" && !optionMapping(previous)) {
+            throw new Error("Repair the component selection in the engine options editor.");
+          }
+          editor.step.options = {
+            ...(editor.step.options || {}),
+            [editor.category]: {
+              ...(typeof previous === "object" ? previous : {}),
+              name: this.componentName(editor.step, editor.category),
+              options,
+            },
+          };
+        } else editor.step.options = options;
+        this.optionsEditor = null;
+        this.syncYaml();
+      } catch (error) {
+        editor.error = error.message;
+      }
     },
     setSampleMethod(index, method) {
       if (!method) delete this.cfg.steps[index].sample;
@@ -640,6 +835,16 @@ function builder() {
       this.syncYaml();
     },
     removeStep(index) {
+      const producer = this.cfg.steps[index];
+      const consumer = this.cfg.steps.find((step, i) => {
+        if (i === index || !this.descriptorFor(step)?.linked_methods) return false;
+        if (step.options?.source === "previous") return i === index + 1;
+        return this.sourceSelected(step, producer);
+      });
+      if (consumer) {
+        this.flash = `Change step ${consumer.step}'s source before removing step ${producer.step}.`;
+        return;
+      }
       this.cfg.steps.splice(index, 1);
       this.stepKeys.splice(index, 1);
       this.renumber();
@@ -659,7 +864,14 @@ function builder() {
       this.stepKeys = this.cfg.steps.map(() => ++this._uid);
     },
     renumber() {
+      // Numeric links follow their producer card. Named and relative links stay as written.
+      const positions = new Map(this.cfg.steps.map((step, i) => [Number(step.step), i + 1]));
       this.cfg.steps.forEach((step, i) => {
+        const source = this.sourceSelector(step);
+        const target = positions.get(source);
+        if (target && target !== source && this.descriptorFor(step)?.linked_methods) {
+          step.options = { ...step.options, source: { ...step.options.source, step: target } };
+        }
         step.step = i + 1;
       });
       // Three panels name a step by number, and after renumbering that number means a
@@ -686,11 +898,20 @@ function builder() {
     // ---------------- the two panes ----------------
     syncYaml() {
       if (this.rawEdit) return; // text is the source of truth right now
+      this.report = null;
       clearTimeout(this._timer);
-      this._timer = setTimeout(async () => {
-        const data = await this.api("POST", "/api/yaml", { config: this.cfg });
-        if (data) this.yamlText = data.yaml_text;
-      }, 150);
+      this._timer = setTimeout(() => this.emitYaml(), 150);
+    },
+    async emitYaml() {
+      const timer = this._timer;
+      clearTimeout(timer);
+      const data = await this.api("POST", "/api/yaml", { config: this.cfg });
+      if (!data || this.rawEdit) return false;
+      // A newer edit may be waiting, or another caller already flushed this edit.
+      if (timer !== this._timer) return this._timer === null && this.yamlText === data.yaml_text;
+      this.yamlText = data.yaml_text;
+      this._timer = null;
+      return true;
     },
     downloadYaml() {
       const blob = new Blob([this.yamlText], { type: "text/yaml" });
@@ -752,11 +973,18 @@ function builder() {
     // ---------------- actions ----------------
     async validateNow() {
       if (this.playgroundRefuses("validation runs the real models, so it")) return;
+      if (this.optionsEditor) return;
+      // A control's change event can fire immediately before the Validate click.
+      if (!this.rawEdit && this._timer !== null && !(await this.emitYaml())) return;
       const base = this.savedPath ? parentDir(this.savedPath) : null;
-      this.report = await this.api("POST", "/api/validate", {
-        yaml_text: this.yamlText,
+      const text = this.yamlText;
+      const report = await this.api("POST", "/api/validate", {
+        yaml_text: text,
         base_dir: base,
       });
+      if (text === this.yamlText && (this.rawEdit || this._timer === null) && !this.optionsEditor) {
+        this.report = report;
+      }
     },
     async scaffold() {
       const data = await this.api("POST", "/api/scaffold", { config_path: this.savedPath });
@@ -767,15 +995,49 @@ function builder() {
 
     // ---------------- run dashboard ----------------
     async refreshStatus() {
-      if (!this.savedPath) return;
-      const status = await this.api("POST", "/api/status", { config_path: this.savedPath });
-      if (status) this.runStatus = status;
-      this.runFailures = await this.api("POST", "/api/failures", { config_path: this.savedPath });
+      const path = this.savedPath;
+      const generation = ++this._statusGen;
+      const current = () => generation === this._statusGen && path === this.savedPath;
       clearTimeout(this._statusTimer);
-      if (status?.running) {
-        // Poll while a driver holds the tree; stop the moment it lets go.
-        this._statusTimer = setTimeout(() => this.refreshStatus(), 5000);
+      this._statusTimer = null;
+      if (!path) return;
+      // A manual refresh or a launch can overtake a poll. Keep stale failures
+      // out of the flash as well as stale data out of the Run panel.
+      let issue;
+      const options = {
+        quiet: true,
+        onFailure: (err) => {
+          issue = err.error;
+        },
+      };
+      const body = { config_path: path };
+      const status = await this.api("POST", "/api/status", body, options);
+      if (!current()) return;
+      const active = this.runStatus?.driver && this.runStatus.running;
+      const valid = typeof status?.running === "boolean";
+      if (valid) this.runStatus = status;
+      // During startup the driver may not hold a lock yet. A failed status
+      // request is not evidence that a previously live process has finished.
+      if (this.runStatus?.running) {
+        this._statusTimer = setTimeout(() => current() && this.refreshStatus(), 5000);
       }
+      if (!valid) {
+        this.statusIssue =
+          issue ||
+          (this.runStatus?.running
+            ? "Run status unavailable. Retrying…"
+            : "Run status unavailable. Refresh to check again.");
+        return;
+      }
+      this.statusIssue = "";
+      if (status.driver && status.running) this.runResults = null;
+      if (active && status.driver?.phase === "finished" && this.resultsStep) {
+        this.loadResults(this.resultsStep);
+      }
+      const failures = await this.api("POST", "/api/failures", body, options);
+      if (!current()) return;
+      this.runFailures = failures;
+      if (!failures) this.statusIssue = issue || "Could not refresh the failure list.";
     },
     // The published playground has no server behind it, so everything that reads or writes
     // the disk stops here. One wording in one place, so every caller refuses the same fact
@@ -815,6 +1077,9 @@ function builder() {
     async launch(action) {
       // Only the four that accept one, and only when a step is actually chosen.
       const target = this.takesTarget(action) && this.runTarget ? this.runTarget : null;
+      for (const panel of window.chemrefinePanels || []) {
+        if (await panel.review?.(this, action, target)) return;
+      }
       const where = target ? ` step ${target} of ` : " on ";
       if (
         !window.confirm(
@@ -840,16 +1105,24 @@ function builder() {
     },
     async loadResults(step, offset = 0) {
       this.resultsStep = step;
-      if (!step) {
-        this.runResults = null;
-        return;
-      }
-      this.runResults = await this.api("POST", "/api/results", {
-        config_path: this.savedPath,
+      this.runResults = null;
+      const driver = this.runStatus?.driver;
+      if (!step || (driver && this.runStatus.running)) return;
+      const path = this.savedPath;
+      const page = await this.api("POST", "/api/results", {
+        config_path: path,
         step: Number(step),
         limit: RESULTS_PAGE,
         offset,
       });
+      // A prior step's energies must never accompany the current step's report.
+      if (
+        step === this.resultsStep &&
+        path === this.savedPath &&
+        driver?.pid === this.runStatus?.driver?.pid
+      ) {
+        this.runResults = page;
+      }
     },
 
     // A method, not a getter: the asset guards resolve a bare name in an expression only
@@ -1496,6 +1769,7 @@ function builder() {
       if (!data) return false; // flash explains; the form keeps what it had
       if (!(await this.adopt(data.yaml_text))) return false;
       this.savedPath = data.path;
+      this.savedSource = data.yaml_text;
       this.pendingReload = null;
       this.rawEdit = false;
       this.recents = rememberRecent(this.recents, data.path);
@@ -1518,6 +1792,7 @@ function builder() {
     // not have.
     forgetPreviousWorkflow() {
       this.runStatus = null;
+      this.statusIssue = "";
       this.runFailures = null;
       this.runResults = null;
       this.resultsStep = "";
@@ -1738,6 +2013,7 @@ function builder() {
       if (await this.loadConfigFrom(path, { reason: "open" })) this.browse.open = false;
     },
     async openSave() {
+      if (this.optionsEditor) return;
       await this.openBrowse({ mode: "save", title: "Save workflow as…" });
     },
     async navigate(path) {
@@ -1798,12 +2074,25 @@ function builder() {
       }
     },
     async saveTo() {
+      if (this.optionsEditor) return;
+      if (!this.rawEdit && this._timer !== null && !(await this.emitYaml())) return;
       const path = joinPath(this.browse.path, this.browse.filename || "input.yaml");
-      const data = await this.api("POST", "/api/save", { path, yaml_text: this.yamlText });
+      const text = this.yamlText;
+      const data = await this.api("POST", "/api/save", { path, yaml_text: text });
       if (data) {
+        if (this.savedPath !== data.path || this.savedSource !== text) {
+          this._statusGen++;
+          clearTimeout(this._statusTimer);
+          this._statusTimer = null;
+          this.runStatus = this.runFailures = null;
+          this.statusIssue = "";
+          this.resultsStep = "";
+          this.runResults = null;
+        }
         this.savedPath = data.path;
         // Exactly the string that was written, so dirty() is a comparison and not a guess.
-        this.savedText = this.yamlText;
+        this.savedSource = text;
+        this.savedText = text;
         this.browse.open = false;
         this.flash = `saved ${data.path}`;
       }

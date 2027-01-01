@@ -44,7 +44,13 @@ from numpy.typing import NDArray
 from chemrefine import cache, ids, introspect, io, pipeline, scaffold
 from chemrefine.cache import load_failure_records
 from chemrefine.config import Config, StepConfig, load_config
-from chemrefine.engines.api import FrequencyOutputParsing, ParsedResult, get_engine
+from chemrefine.engines.api import (
+    FrequencyOutputParsing,
+    ParsedResult,
+    get_engine,
+    plan_inputs,
+    require_hardware_access,
+)
 from chemrefine.errors import (
     ENDPOINT_UNREACHABLE,
     EXIT_CODES,
@@ -55,6 +61,7 @@ from chemrefine.errors import (
     fetch,
     refusal_text,
 )
+from chemrefine.hardware_access import allow_hardware
 from chemrefine.io import expand_user_path
 from chemrefine.recovery import Action, resolve_target
 from chemrefine.state import Structure
@@ -237,6 +244,8 @@ def start_run(
     and validates ``action`` / ``target`` and the two budgets before anything launches, so
     the likeliest mistakes fail here with a message rather than in a log nobody is
     watching yet.
+    Real hardware submissions require separate human authorization. This tool
+    cannot grant it, even when a surrounding caller has permission.
     A log the run's output tree will not take — a full disk, a read-only mount — is
     :class:`~chemrefine.errors.OutputTreeError`, raised before anything launches; a child
     the OS will not start is :class:`~chemrefine.errors.JobSubmissionError`.
@@ -261,8 +270,46 @@ def start_run(
     # model's own floors, through `with_budgets` — so a refusal lands here, before a
     # pid is returned, rather than as exit 2 in a log nobody is watching yet.
     config.with_budgets(max_cores=max_cores, max_gpus=max_gpus)
+    selected = resolve_target(config, target) if target is not None else config.steps[-1]
+    if action not in (Action.REBUILD_CACHE, Action.REBUILD_NMS):
+        # A rerun may also resume earlier steps. Only rerun-errors makes the
+        # prefix cache-only. Match recovery before promising a pid to a caller.
+        steps = plan_inputs(config).steps
+        if action == Action.RERUN_ERRORS:
+            steps = [step for step in steps if step.step >= selected.step]
+        with allow_hardware(None):
+            require_hardware_access(steps)
+    argv = [sys.executable, "-m", "chemrefine", action]
+    if max_cores is not None:
+        argv += ["--maxcores", str(max_cores)]
+    if max_gpus is not None:
+        argv += ["--maxgpus", str(max_gpus)]
+    # `--` ends option parsing, so the positionals after it can never be read as flags —
+    # belt and braces under the config model's own leading-hyphen refusal, for the argv
+    # a *child* process parses after this call has already returned a pid.
+    argv.append("--")
+    argv.append(str(path))
     if target is not None:
-        resolve_target(config, target)
+        # A step number arrives as an `int`. Rendered here, so it reaches the child the
+        # way a shell would spell it — appended raw, an `int` would make `Popen` raise
+        # `TypeError` *after* the log file below exists: a 500, and an empty log that
+        # `run_status` would serve as the newest.
+        argv.append(str(target))
+    return launch_driver(config, action, argv)
+
+
+def launch_driver(
+    config: Config,
+    action: str,
+    argv: list[str],
+    *,
+    on_start: Callable[[subprocess.Popen[bytes], Path], None] | None = None,
+) -> dict[str, Any]:
+    """Start a validated driver with the standard lock check and per-run log.
+
+    Internal callers build argv and validate the action. A local observer can retain
+    the process handle before the child takes the lock. This is never an agent tool.
+    """
     status = pipeline.lock_status(config.output_dir)
     if status.held:
         # A held lock with no holder fields is the unreadable-file case — refused with
@@ -285,32 +332,12 @@ def start_run(
     # resolution they could resolve to one filename, where `open("wb")` would truncate the
     # first child's log out from under it while it is still writing.
     log_path = log_dir / f"{datetime.now(UTC):%Y%m%dT%H%M%S.%fZ}-{action}.log"
-    argv = [sys.executable, "-m", "chemrefine", action]
-    if max_cores is not None:
-        argv += ["--maxcores", str(max_cores)]
-    if max_gpus is not None:
-        argv += ["--maxgpus", str(max_gpus)]
-    # `--` ends option parsing, so the positionals after it can never be read as flags —
-    # belt and braces under the config model's own leading-hyphen refusal, for the argv
-    # a *child* process parses after this call has already returned a pid.
-    argv.append("--")
-    argv.append(str(path))
-    if target is not None:
-        # A step number arrives as an `int`. Rendered here, so it reaches the child the
-        # way a shell would spell it — appended raw, an `int` would make `Popen` raise
-        # `TypeError` *after* the log file below exists: a 500, and an empty log that
-        # `run_status` would serve as the newest.
-        argv.append(str(target))
     with contextlib.ExitStack() as stack:
         with io.tree_write(log_path):
             log_dir.mkdir(parents=True, exist_ok=True)
             log = stack.enter_context(log_path.open("wb"))
         try:
-            # No shell, and nothing in `argv` is free text: the interpreter is
-            # `sys.executable`, `action` was matched against `_ACTIONS` above, `path` is a
-            # resolved config file, `target` names a step the config was asked for, and the
-            # two budgets are ints. Passed as argv rather than interpolated, so none of it
-            # can become a command.
+            # The caller builds the command from validated arguments. Never use a shell.
             proc = subprocess.Popen(  # noqa: S603
                 argv, stdout=log, stderr=subprocess.STDOUT, start_new_session=True
             )
@@ -321,6 +348,8 @@ def start_run(
             with io.cleanup():
                 io.remove_tree_file(log_path)
             raise JobSubmissionError(f"could not start `chemrefine {action}`: {e}") from e
+    if on_start is not None:
+        on_start(proc, log_path)
     return {"pid": proc.pid, "log": str(log_path), "output_dir": str(config.output_dir)}
 
 
@@ -1368,4 +1397,12 @@ def guide_text() -> str:
     """
     from importlib import resources
 
-    return resources.files("chemrefine").joinpath("data/agent_guide.md").read_text(encoding="utf-8")
+    from chemrefine.engines.api import ENGINES, AgentGuide
+
+    base = resources.files("chemrefine").joinpath("data/agent_guide.md").read_text(encoding="utf-8")
+    sections = [
+        engine.agent_guide().strip()
+        for _, engine in sorted(ENGINES.items())
+        if issubclass(engine, AgentGuide)
+    ]
+    return base.replace("<!-- engine-guides -->", "\n\n".join(sections))

@@ -21,10 +21,12 @@ the configuration vocabulary and on nothing above it.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import cached_property
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from ase import Atoms
@@ -166,6 +168,15 @@ class PipelineState:
 
 
 @dataclass(frozen=True)
+class RowInput:
+    """Worker settings and portable provenance for one upstream result."""
+
+    options: Mapping[str, Any]
+    files: Mapping[str, Path]
+    identity: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
 class StepContext:
     """Per-step input bundle handed to ``engine.prepare`` / ``engine.parse``.
 
@@ -225,6 +236,8 @@ class StepContext:
     ``None`` waits indefinitely."""
     dispatch: Dispatch = "auto"
     """Job dispatch mode (``Config.dispatch``): auto / local / slurm."""
+    row_inputs: Mapping[str, RowInput] = field(default_factory=dict)
+    """Validated upstream inputs by surviving structure ID, populated before keying."""
 
 
 JobTriple = tuple[Path, Path, str]

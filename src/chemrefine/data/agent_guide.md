@@ -77,6 +77,8 @@ until the count is verified, mechanically.
 pipeline step; its template is the backend's own config — start from the shipped
 fine-tune example, not from scratch.
 
+<!-- engine-guides -->
+
 **Spin-state ladders** (the shipped spin tutorial's shape): optimise once in the
 ground-state guess, then score the same survivors at each multiplicity with per-step
 `multiplicity:` overrides and `sample: {method: min, count: 0}` — `count: 0` keeps

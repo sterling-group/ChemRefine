@@ -29,12 +29,16 @@ from chemrefine.engines.api import (
     ENGINES,
     ArtifactEngine,
     CalculationEngine,
+    ComponentCatalogDeclaring,
+    ComponentCategory,
     ExecutablesDeclaring,
     NmsCapableEngine,
+    OperationProfile,
     OperationsDeclaring,
     OptionsDeclaring,
     PreflightChecking,
     ProvisionableEngine,
+    StepVariants,
     StreamingSubmit,
     TemplateChecking,
     TemplateDriven,
@@ -91,6 +95,12 @@ class EngineDescriptor:
     :class:`~chemrefine.engines.api.NmsCapableEngine`); ``None`` for an engine that cannot
     sample."""
 
+    operation_profiles: dict[str, OperationProfile] | None = None
+    """Operation-specific overrides of the default template and option form."""
+
+    component_catalog: dict[str, ComponentCategory] | None = None
+    """Registered nested component choices, or ``None`` when the engine declares none."""
+
 
 def _describe(name: str, engine: CalculationEngine) -> EngineDescriptor:
     """Flatten one engine instance into its descriptor — one ``isinstance`` per capability."""
@@ -137,6 +147,12 @@ def _describe(name: str, engine: CalculationEngine) -> EngineDescriptor:
         ),
         frequency_request=(
             engine.frequency_request if isinstance(engine, NmsCapableEngine) else None
+        ),
+        operation_profiles=engine.operation_profiles()
+        if isinstance(engine, StepVariants)
+        else None,
+        component_catalog=(
+            engine.component_catalog() if isinstance(engine, ComponentCatalogDeclaring) else None
         ),
     )
 

@@ -1,0 +1,260 @@
+"""Template-driven ChemRefine engine that launches the modular Qiskit runner."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import replace
+from pathlib import Path
+from typing import Any, ClassVar
+
+from chemrefine.config import Config, StepConfig
+from chemrefine.engines._script import ScriptEngine
+from chemrefine.engines._script.contract import SCRIPT_OUTPUT, OutputField
+from chemrefine.engines._script.render import json_placeholder
+from chemrefine.engines.api import (
+    CalculationEngine,
+    ComponentCategory,
+    InputLink,
+    OperationProfile,
+    ParsedResult,
+    RunBlock,
+    register,
+)
+from chemrefine.engines.qiskit.backend import QiskitBackend
+from chemrefine.engines.qiskit.components.journal import read_journal
+from chemrefine.engines.qiskit.experiment import (
+    EXPERIMENTS,
+    REPORT_OPERATIONS,
+    SOURCE_FIELDS,
+    ReportOptions,
+)
+from chemrefine.engines.qiskit.inputs import (
+    QiskitInputs,
+    TypedInputReference,
+    typed_input_references,
+)
+from chemrefine.engines.qiskit.options import QiskitOptions
+from chemrefine.engines.qiskit.workflow import validate_options
+from chemrefine.errors import ConfigError
+from chemrefine.ids import StepTemplate
+from chemrefine.state import StepContext, StepInputs
+
+
+@register("qiskit")
+class QiskitEngine(
+    QiskitInputs,
+    QiskitBackend,
+    ScriptEngine[QiskitOptions],
+):
+    """Single Qiskit entry point for molecular energies and scientific reports."""
+
+    name: ClassVar[str] = "qiskit"
+    gui_module: ClassVar[str] = __package__ + ".gui"
+    qualification_module: ClassVar[str] = __package__ + ".qualification"
+    operations: ClassVar[tuple[str, ...]] = ("sp", *REPORT_OPERATIONS)
+    label: ClassVar[str] = "Qiskit Nature"
+    provider_journal = staticmethod(read_journal)
+    options_cls: ClassVar[type[QiskitOptions]] = QiskitOptions
+    output_globs: ClassVar[tuple[str, ...]] = ("*.json", "*.xyz", "*.npz", "*.qpy")
+    output_fields: ClassVar[tuple[OutputField, ...]] = (
+        *SCRIPT_OUTPUT,
+        OutputField("engine_metadata", field=None, finite=False),
+    )
+    """Keep Qiskit diagnostics in its raw JSON without extending structure records."""
+    template_starter: ClassVar[str] = (
+        "# Qiskit Nature single-point calculation; scientific choices come from options.\n"
+        "$OUTPUT_CONTRACT"
+        "import json\n"
+        "\n"
+        "from chemrefine.engines.qiskit.workflow import run_job\n"
+        "\n"
+        "result = run_job(\n"
+        '    "$XYZ_PATH",\n'
+        "    charge=$CHARGE,\n"
+        "    multiplicity=$MULTIPLICITY,\n"
+        '    options=json.loads("$OPTIONS_JSON"),\n'
+        '    artifact_dir=".",\n'
+        ")\n"
+        "\n"
+        "energy_hartree = result.energy_hartree\n"
+        "engine_metadata = result.as_metadata()\n"
+        "if result.converged is not None:\n"
+        "    converged = result.converged\n"
+    )
+    preflight_refuses: ClassVar[str] = (
+        "unknown Qiskit components, mismatched operations, invalid sources or "
+        "incompatible algorithm, ansatz and estimator selections"
+    )
+
+    @staticmethod
+    def agent_guide() -> str:
+        """Load the Qiskit instructions from the installed engine package."""
+        from importlib.resources import files
+
+        return files(__package__).joinpath("agent_guide.md").read_text(encoding="utf-8")
+
+    def for_step(self, step: StepConfig) -> CalculationEngine:
+        """Select a lifecycle without reading files, constructing providers or mutating state."""
+        if step.operation not in REPORT_OPERATIONS:
+            return self
+        from chemrefine.engines.qiskit.experiment import report_jobs
+
+        return report_jobs(step)
+
+    def input_link(self, config: Config, step: StepConfig) -> InputLink | None:
+        """Request only the upstream products that this report will consume."""
+        if step.options.get("source") is None:
+            return None
+        from chemrefine.engines.qiskit.links import plan_link
+
+        return plan_link(config, step)
+
+    def hardware_targets(self, step: StepConfig) -> tuple[str, ...]:
+        """Keep simulated and explicit retrieval paths separate from new QPU submissions."""
+        from chemrefine.engines.qiskit.estimates import runtime_controls
+
+        return tuple(
+            provider.backend_name
+            for provider in runtime_controls(step).values()
+            if provider.backend_name and not provider.retrieve_job_ids
+        )
+
+    def describe_work(self, step: StepConfig) -> str:
+        """Describe provider budgets, selected methods and requested exports."""
+        from chemrefine.engines.qiskit.estimates import describe_work
+
+        return describe_work(self, step)
+
+    @staticmethod
+    def role_methods() -> dict[str, tuple[str, ...]]:
+        """Read live method names without building any option schemas."""
+        from chemrefine.engines.qiskit.registry import ALGORITHMS
+
+        return {
+            "sp": tuple(sorted(ALGORITHMS.names())),
+            **{
+                op: tuple(
+                    sorted(n for n in EXPERIMENTS.names() if EXPERIMENTS.spec(n).operation == op)
+                )
+                for op in REPORT_OPERATIONS
+            },
+        }
+
+    def operation_profiles(self) -> dict[str, OperationProfile]:
+        """Describe each operation with its own options and compatible methods."""
+        registered = self.role_methods()
+        profiles = {
+            "sp": OperationProfile(
+                True,
+                self.options_cls.model_json_schema(),
+                ("provisionable", "streaming"),
+                registered["sp"],
+                default=True,
+            )
+        }
+        for op in REPORT_OPERATIONS:
+            methods = registered[op]
+            profiles[op] = OperationProfile(
+                False,
+                ReportOptions.model_json_schema(),
+                ("artifact", "provisionable"),
+                methods,
+                tuple(n for n in methods if n in SOURCE_FIELDS),
+            )
+        return profiles
+
+    def component_catalog(self) -> dict[str, ComponentCategory]:
+        """Describe the current registry using the same defaults as job validation."""
+        from chemrefine.engines.qiskit.registry import REGISTRIES
+
+        defaults = self.options_cls().component_selections()
+        categories = {
+            category: registry.describe(defaults[category].name)
+            for category, registry in REGISTRIES.items()
+        }
+        categories["experiment"] = EXPERIMENTS.describe("lattice_dynamics")
+        return categories
+
+    def check_step(self, step_cfg: StepConfig, *, charge: int, multiplicity: int) -> None:
+        """Validate the existing component graph before any pipeline step submits."""
+        opts = self.options_cls.from_raw(step_cfg.engine_options())
+        if opts.algorithm.name in EXPERIMENTS.names():
+            operation = EXPERIMENTS.spec(opts.algorithm.name).operation
+            raise ConfigError(f"algorithm {opts.algorithm.name!r} requires operation: {operation}")
+        validate_options(opts)
+
+    def input_references(self, options: Mapping[str, Any]) -> tuple[TypedInputReference, ...]:
+        """Locate the selected molecular input files."""
+        return typed_input_references(self.options_cls.from_raw(options))
+
+    def prepare(self, ctx: StepContext) -> StepInputs:
+        """Repeat the preflight checks for recovery callers, then render the inputs."""
+        self.check_step(ctx.step_cfg, charge=ctx.charge, multiplicity=ctx.multiplicity)
+        return super().prepare(ctx)
+
+    def validate_outputs(self, inputs: StepInputs, ctx: StepContext) -> None:
+        """Validate referenced state bundles before serving cached results."""
+        for _input_path, output_path, _identity in inputs.files:
+            self._validate_output(output_path, ctx)
+
+    def _validate_output(self, output_path: Path, ctx: StepContext) -> None:
+        """Check the native descriptor and its required state or circuit payloads."""
+        from chemrefine.engines.qiskit.artifacts.state_io import validate_state_references
+
+        resolved = self.options_cls.from_raw(ctx.step_cfg.engine_options())
+        circuit_limit = resolved.circuit_export.max_bytes if resolved.circuit_export else 33554432
+        validate_state_references(output_path, circuit_max_bytes=circuit_limit, options=resolved)
+
+    def parse_one(
+        self, output_path: Path, structure_id: str, ctx: StepContext
+    ) -> list[ParsedResult]:
+        """Parse a new or rebuilt structure and validate its required native payloads."""
+        parsed = super().parse_one(output_path, structure_id, ctx)
+        self._validate_output(output_path, ctx)
+        return parsed
+
+    def output_dirs(self, ctx: StepContext) -> tuple[str, ...]:
+        """Preserve reusable states, checkpoints and provider records from scratch."""
+        return ("checkpoints", "provider_jobs")
+
+    def run_block(self, ctx: StepContext, inp_path: Path, out_path: Path) -> RunBlock:
+        """Keep provider job records in the durable directory before scratch copy-back."""
+        block = super().run_block(ctx, inp_path, out_path)
+        return replace(
+            block,
+            body='export CHEMREFINE_PROVIDER_JOURNAL_DIR="$OUTPUT_DIR/provider_jobs"\n'
+            + block.body,
+        )
+
+    def build_input(
+        self,
+        *,
+        xyz_path: Path,
+        template: StepTemplate,
+        input_path: Path,
+        output_path: Path,
+        ctx: StepContext,
+    ) -> None:
+        """Render the worker with the scheduler's granted CPU budget.
+
+        Aer explicitly sets ``max_parallel_threads`` from the worker options, so the
+        thread environment alone cannot enforce the scheduler's clamp. Give the shared
+        renderer a copied context with that same grant; both JSON placeholders then
+        agree, while the user's requested options and standalone runner remain unchanged.
+        """
+        ntasks, cpus_per_task = self.slurm_layout(ctx)
+        worker_step = ctx.step_cfg.model_copy(
+            update={"options": {**ctx.step_cfg.options, "cores": ntasks * cpus_per_task}}
+        )
+        super().build_input(
+            xyz_path=xyz_path,
+            template=template,
+            input_path=input_path,
+            output_path=output_path,
+            ctx=replace(ctx, step_cfg=worker_step),
+        )
+
+    def _vars_from(self, opts: QiskitOptions) -> dict[str, object]:
+        """Preserve the original Qiskit placeholder using the shared JSON escaping."""
+        validate_options(opts)
+        return {"QISKIT_OPTIONS_JSON": json_placeholder(opts.as_job_spec())}

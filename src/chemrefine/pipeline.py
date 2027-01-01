@@ -38,6 +38,7 @@ from ase import Atoms
 from chemrefine import filtering, ids, io, slurm
 from chemrefine.config import Config, StepConfig
 from chemrefine.engines import preflight_backends, preflight_steps
+from chemrefine.engines.api import plan_inputs, require_hardware_access
 from chemrefine.errors import ConfigError, NoUsableCacheError, OutputTreeError, RunLockError
 from chemrefine.quantities import DEFAULT_TEMPERATURE_K
 from chemrefine.state import PipelineState, Structure
@@ -804,7 +805,9 @@ def run(config: Config, plan: RunPlan | None = None) -> list[StepOutcome]:
         # exemption: a step that cannot submit reaches `ChemRefineError` from `run_step` if
         # its cache is unusable, never the engine, so it never reaches the `prepare` this
         # walk stands before.
+        config = plan_inputs(config)
         submittable = [cfg for cfg in config.steps if plan.for_step(cfg.step).may_submit()]
+        require_hardware_access(submittable)
         preflight_backends(submittable)
         preflight_steps(submittable, charge=config.charge, multiplicity=config.multiplicity)
         # A key no reader declares changes nothing, and the walk says so as `chemrefine

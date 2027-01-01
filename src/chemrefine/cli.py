@@ -48,10 +48,13 @@ before the subcommand; it turns on debug logging.
 from __future__ import annotations
 
 import logging
+from importlib import import_module
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated
+from pkgutil import iter_modules
+from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
+from typer.core import TyperGroup
 from typer.main import get_group
 
 from chemrefine import __version__, cli_legacy
@@ -146,6 +149,7 @@ def _dispatch(
     maxgpus: int | None,
     target: str | None,
     dry_run: bool,
+    allow_hardware: str | None = None,
 ) -> int:
     """Load the config, then either describe the would-be execution (``--dry-run``) or run it.
 
@@ -168,6 +172,9 @@ def _dispatch(
 
             resolve_target(config, target)
         if dry_run:
+            from chemrefine.engines.api import preview_work
+
+            notes = preview_work(config)
             typer.echo(f"[dry-run] action={action_name}")
             typer.echo(f"[dry-run] output_dir={config.output_dir}")
             typer.echo(f"[dry-run] max_cores={config.max_cores}")
@@ -179,12 +186,16 @@ def _dispatch(
                     f"[dry-run] step {step_cfg.step}: "
                     f"{step_cfg.dir_name()} engine={step_cfg.engine} op={step_cfg.operation}"
                 )
+                if step_cfg.step in notes:
+                    typer.echo(f"[dry-run]   {notes[step_cfg.step]}")
             if target is not None:
                 typer.echo(f"[dry-run] target step: {target}")
             return 0
+        from chemrefine.hardware_access import allow_hardware as hardware_permission
         from chemrefine.recovery import Action
 
-        return execute(config, Action(action_name), target=target)
+        with hardware_permission(allow_hardware):
+            return execute(config, Action(action_name), target=target)
     except ChemRefineError as e:
         logger.error("%s", refusal_text(e))
         raise typer.Exit(code=e.exit_code) from e
@@ -216,6 +227,14 @@ DryRunOpt = Annotated[
         help="Validate the config and describe actions; do not execute.",
     ),
 ]
+HardwareOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--allow-hardware",
+        metavar="BACKEND",
+        help="Allow submissions to this exact device for this invocation. May incur charges.",
+    ),
+]
 TargetArg = Annotated[
     str | None,
     typer.Argument(help="Step number or name to target. Defaults to the last step."),
@@ -228,11 +247,18 @@ def run(
     maxcores: MaxCoresOpt = None,
     maxgpus: MaxGpusOpt = None,
     dry_run: DryRunOpt = False,
+    allow_hardware: HardwareOpt = None,
 ) -> None:
     """Run the full pipeline from step 1, invalidating any existing cache."""
     raise typer.Exit(
         _dispatch(
-            "run", config_path, maxcores=maxcores, maxgpus=maxgpus, target=None, dry_run=dry_run
+            "run",
+            config_path,
+            maxcores=maxcores,
+            maxgpus=maxgpus,
+            target=None,
+            dry_run=dry_run,
+            allow_hardware=allow_hardware,
         )
     )
 
@@ -243,11 +269,18 @@ def resume(
     maxcores: MaxCoresOpt = None,
     maxgpus: MaxGpusOpt = None,
     dry_run: DryRunOpt = False,
+    allow_hardware: HardwareOpt = None,
 ) -> None:
     """Resume the pipeline, hitting the on-disk cache for unchanged steps."""
     raise typer.Exit(
         _dispatch(
-            "resume", config_path, maxcores=maxcores, maxgpus=maxgpus, target=None, dry_run=dry_run
+            "resume",
+            config_path,
+            maxcores=maxcores,
+            maxgpus=maxgpus,
+            target=None,
+            dry_run=dry_run,
+            allow_hardware=allow_hardware,
         )
     )
 
@@ -311,11 +344,18 @@ def rerun(
     maxcores: MaxCoresOpt = None,
     maxgpus: MaxGpusOpt = None,
     dry_run: DryRunOpt = False,
+    allow_hardware: HardwareOpt = None,
 ) -> None:
     """Redo one whole step from scratch (default: latest); the others resume."""
     raise typer.Exit(
         _dispatch(
-            "rerun", config_path, maxcores=maxcores, maxgpus=maxgpus, target=target, dry_run=dry_run
+            "rerun",
+            config_path,
+            maxcores=maxcores,
+            maxgpus=maxgpus,
+            target=target,
+            dry_run=dry_run,
+            allow_hardware=allow_hardware,
         )
     )
 
@@ -327,6 +367,7 @@ def rerun_errors(
     maxcores: MaxCoresOpt = None,
     maxgpus: MaxGpusOpt = None,
     dry_run: DryRunOpt = False,
+    allow_hardware: HardwareOpt = None,
 ) -> None:
     """Re-attempt one step's pending failed jobs (default: latest), then continue the run."""
     raise typer.Exit(
@@ -337,6 +378,7 @@ def rerun_errors(
             maxgpus=maxgpus,
             target=target,
             dry_run=dry_run,
+            allow_hardware=allow_hardware,
         )
     )
 
@@ -682,6 +724,35 @@ def backends_path(
 # ---------------------------------------------------------------------------
 # Legacy (v1.3.1) flag-style CLI → subcommand translation
 # ---------------------------------------------------------------------------
+
+
+class _EngineCommands(TyperGroup):
+    """Load a plugin's optional commands only when its subgroup is selected."""
+
+    def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
+        """Import the command definitions without making top-level help load the SDK stack."""
+        module = import_module(f"chemrefine.engines.{self.name}.commands")
+        self.commands = get_group(module.app).commands
+        return super().parse_args(ctx, args)
+
+
+def _register_engine_commands() -> None:
+    """Discover opt-in command groups alongside the bundled engine packages."""
+    root = Path(__file__).parent / "engines"
+    for package in iter_modules([str(root)]):
+        if (
+            package.ispkg
+            and not package.name.startswith("_")
+            and any(mod.name == "commands" for mod in iter_modules([str(root / package.name)]))
+        ):
+            app.add_typer(
+                typer.Typer(cls=_EngineCommands, no_args_is_help=True),
+                name=package.name,
+                help=f"Inspect {package.name} devices, workloads and results.",
+            )
+
+
+_register_engine_commands()
 
 SUBCOMMANDS: frozenset[str] = frozenset(get_group(app).commands)
 """Every subcommand and command group, spelled as Typer spells them.

@@ -93,7 +93,20 @@ jobs:
         run: pip install -e ".[test]"
 
       - name: Run tests with coverage
-        run: pytest --cov=chemrefine --cov-report=term-missing --cov-report=xml --cov-fail-under=100 -q
+        env:
+          COVERAGE_FILE: ${{ github.workspace }}/.coverage.full-${{ matrix.python-version }}
+          OMP_NUM_THREADS: "1"
+        # Optional providers run in separate compatible environments. The coverage
+        # job combines every required worker and enforces 100% lines AND branches.
+        run: pytest --cov --cov-report=term-missing --cov-report=xml --cov-fail-under=0 -q
+
+      - name: Preserve coverage data for the complete provider graph
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-data-full-${{ matrix.python-version }}
+          path: .coverage.full-*
+          include-hidden-files: true
+          if-no-files-found: error
 
       # 100% -> 100% over a different set of lines is invisible in the gate alone;
       # keeping the report makes a drop reviewable after the fact.
@@ -354,9 +367,13 @@ jobs:
           print(*pins, sep="\n")
           PY
       - name: Install the floors and the test tools
-        run: pip install -e ".[test]" -c floors.txt
-      - name: The suite must pass on the floors
-        run: pytest -q
+        # The fermionic worker requires NumPy 2. Core still supports NumPy 1.26.
+        # The quantum-providers workflow exercises the numerical SDK floors separately.
+        run: pip install -e ".[test-core]" -c floors.txt
+      - name: The core suite must pass on the floors
+        run: |
+          pytest -q --ignore-glob='tests/test_engines_qiskit*.py'
+          pytest -q tests/test_engines_qiskit_optional_boundary.py
 
   type-check:
     runs-on: ubuntu-latest
@@ -389,8 +406,9 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip
+      # The RDM feasibility mutation must execute the CVXPY/SCS solver test.
       - name: Install package
-        run: pip install -e ".[test]"
+        run: pip install -e ".[test,qiskit-rdm]"
       - name: Break each critical predicate and require a red test
         run: python scripts/mutation_gate.py
 
@@ -561,11 +579,43 @@ jobs:
           pip install ".[test]"
           python -m pytest -q -p no:cacheprovider
 
+  quantum-providers:
+    uses: ./.github/workflows/quantum-providers.yml
+
+  coverage:
+    needs: [test, quantum-providers]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: pip install 'coverage>=7.10'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-data-*
+          merge-multiple: true
+          path: coverage-data
+      - name: Enforce complete line and branch coverage across provider workers
+        run: |
+          coverage combine coverage-data
+          coverage report --fail-under=100
+          coverage xml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-complete
+          path: coverage.xml
+          if-no-files-found: error
+
   required-checks-pass:
     if: always()
     needs:
       - pre-commit
       - test
+      - quantum-providers
+      - coverage
       - extras-resolve
       - floors
       - type-check

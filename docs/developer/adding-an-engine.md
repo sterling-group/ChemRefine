@@ -59,6 +59,10 @@ matches the backend:
 | ORCA optimises using *this* engine's gradients | `ExtOptOrcaEngine` | the ClassVars `backend` / `wrapper_filename` / `options_cls` / `calculator_cls`, plus a `ComputeBackend` in `extopt_calc.py` |
 | Not a per-structure job (e.g. a training step) | `CalculationEngine` directly | `prepare` / `submit` / `parse`, plus `artifact` + `run_dir` for `ArtifactEngine`, the `JobExecutable` members to run through the scheduler, and `label` / `template_suffix` / `template_starter` when it reads a template |
 
+The [Qiskit engine](../api/engines_qiskit.md) uses both shapes. Single points
+run a thin Python template per structure. Reports publish an artifact bundle
+once per step or per linked structure and preserve incoming molecular energies.
+
 A `JobEngine` provides only **primitives** — the public provision surface chemrefine requests
 (`build_input` / `run_block` / `parse_one` / `pal` / `gpus`, the `JobExecutable` contract). The
 base owns the lifecycle: `submit` delegates to `engines._execution.run_batch` (the scheduler),
@@ -109,8 +113,11 @@ flowchart LR
   A["import chemrefine.engines"] --> B["auto-discovers every\nbare-named engines/&lt;pkg&gt;/"]
   B --> C["each engine module runs\n@register('name')"]
   C --> D["ENGINES['name'] = EngineClass"]
-  E["step.run_step"] --> F["get_engine('name')"]
+  E["step.run_step"] --> S["get_step_engine(step)"] --> F["get_engine(step.engine)"]
   F --> D --> G["fresh EngineClass() instance"]
+  G --> H{"StepVariants?"}
+  H -->|yes| I["for_step(step)"]
+  H -->|no| J["use instance directly"]
 ```
 
 ```python
@@ -157,6 +164,34 @@ separate `wait`:
 ```
 prepare → submit → parse
 ```
+
+## Extending Qiskit components
+
+A new mapper, ansatz, algorithm, execution provider, or experiment belongs in the
+existing Qiskit engine's component graph. Register it in the matching molecular
+registry or `EXPERIMENTS`, with a frozen, `extra="forbid"` options model and a
+lazy builder. Declare capabilities and requirements accurately; these drive
+preflight, introspection, resource construction, and managed-environment selection.
+
+Nature algorithm builders return `AlgorithmArtifacts`; native algorithm builders
+declare `execution="native"` and return `NativeOutcome`. Native energies exclude
+the scalar offsets in `PreparedProblem.energy_offsets`, which the workflow
+restores exactly once. Estimator and sampler builders return their resource
+wrappers with cleanup callbacks and any required transpiler. A separately
+installed provider declares its `BackendRequirement` on the registry entry.
+
+Registrations must be imported in both the orchestrator and the backend worker.
+Public modules in `components/`, `solvers/` and `experiments/` are discovered
+in both processes. Use `@register_experiment` for a report method to declare its
+operation, artifact kind and local output validator together. Preflight refuses
+an experiment without that contract. Third-party modules must arrange equivalent
+early imports.
+
+Use the [Qiskit extension recipe](qiskit-components.md#extending-the-registries)
+and [component contracts](../api/engines_qiskit.md#component-registries-and-contracts)
+when adding a builder. Cover strict options, graph compatibility, lazy imports,
+provider cleanup, scientific conventions, allocation limits, and failure paths.
+Document supported domains and known limitations alongside the configuration.
 
 ## Supporting NMS
 
@@ -246,6 +281,51 @@ engine mirrors the *shape* above without importing a line of another engine's pa
 
 ## Tests
 
+### Declared files and artifact validation
+
+Engines with nested file-valued options implement `InputFileOptions` to enumerate
+their dictionary-key/list-index locations. The shared resolver uses the configuration
+directory, retains the written spelling, and supplies absolute paths to workers.
+`InputFileDependencies.input_file_dependencies(options, files)` receives the
+resolved engine options and existing direct files keyed by JSON-pointer option
+location. It enumerates manifest payloads by stable logical name. Interpret each
+format using the selected component's declaration; a similarly named field in
+another registered component must not determine its parser.
+
+For an example of deriving declarations from validated models, see the
+[Qiskit input declarations](qiskit-components.md#input-declarations-and-workload-previews).
+Each engine owns the interpretation of its selected models and file formats.
+
+The step/cache layers digest those files; engines must not import cache machinery.
+Files produced by upstream steps need not exist during preflight, but must exist
+before the consuming step prepares work.
+The public resolver functions are documented in
+[Declared Input Files](../api/input_files.md).
+
+Implement `OutputValidating.validate_outputs(inputs, ctx)` when a native result
+references required payloads. It raises `OutputParseError` for missing or corrupt
+products and must only read local outputs. The lifecycle invokes it on completion,
+cache consumption, and rebuild. It must never fetch provider results or submit jobs.
+
+For nested registry selections, implement `ComponentCatalogDeclaring` and derive
+component schemas and requirements from the same declarations used to validate
+options. Introspection and the GUI consume that catalog without importing SDKs.
+
+For Qiskit, `artifact_contract.json` lists executable tests and recorded
+fixtures for report operations. The molecular operation also retains its
+per-structure parsed-result cases below.
+
+When operations need different templates or execution contracts, implement
+`StepVariants` on the registered engine. Its `operation_profiles()` describes
+the supported methods, options and capabilities for discovery. Its `for_step`
+selects the execution object before template lookup. The [Qiskit engine](../api/engines_qiskit.md)
+also uses `LinkedInputs` to request upstream exports and bind accepted products
+to matching structure IDs. The pipeline supplies common job counts and
+linked-input warnings. Use `describe_work(step)` for engine-specific budgets
+and methods.
+An engine can supply static, packaged guidance to the CLI agent and MCP via
+`AgentGuide.agent_guide()`. See the [contract reference](../api/engines_api.md).
+
 Add `tests/test_engines_<name>*.py`, mirroring the existing engine tests. New code ships at 100%
 line+branch coverage with a docstring on every public symbol.
 
@@ -305,7 +385,10 @@ after the bundled list and checked for stale anchors like any other entry.
 ## Documentation
 
 An engine documents itself on a page of its own, `docs/engines/<name>.md`, and adds its nav
-line to `mkdocs.yml` (a page without one fails `mkdocs build --strict`). The drift guard
+line to `mkdocs.yml` (a page without one fails `mkdocs build --strict`). Add its
+Python API page under `docs/api/`, link it from the API index, and register it in
+the Python API navigation. Engines registered by one package may share an API
+page. Qiskit documents the operation variants on one page. The drift guard
 (`test_docs_drift`) looks for that page before the shared engines page, so every field of the
 options model must be named on it, and the generated engine table links the engine's row to
 the page the moment the file exists. The engine, backend and extras tables are generated from

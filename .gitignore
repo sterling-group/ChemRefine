@@ -41,6 +41,9 @@ coverage.xml
 .hypothesis/
 .pytest_cache/
 
+# Temporary: keep generated quantum benchmark runs local, including logs and reports.
+/benchmarks/quantum/runs/
+
 # Translations
 *.mo
 *.pot
@@ -122,3 +125,6 @@ __pycache__/
 
 # Machine-local paths for scripts/release-check.sh (PY / LIVE_PY / ORCA).
 scripts/release-check.env
+
+# Local quantum results, job journals and backend-specific run records.
+/examples/tutorials/qiskit*/outputs*/
