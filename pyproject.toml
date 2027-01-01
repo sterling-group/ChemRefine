@@ -271,6 +271,9 @@ qiskit-aer = [
 # Fermionic simulation and sample-based chemistry share one compatible worker.
 # Fermions 0.1 requires Qiskit 2.5; keep this research stack bounded together.
 qiskit-fermionic = [
+    # ffsim 0.0.84 uses scipy.linalg.logm, whose norm calls np.isfortran
+    # in SciPy 1.18.1. Limit this optional stack until it supports NumPy 2.6.
+    "numpy<2.6",
     "qiskit>=2.5,<2.6",
     "ffsim>=0.0.84,<0.0.85",
     "qiskit-fermions>=0.1.0,<0.2",

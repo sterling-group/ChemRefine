@@ -327,15 +327,28 @@ def test_docked_charge_and_template_ids_are_scoped_to_the_guest_instance(host):
     ],
 )
 def test_bad_external_inputs_and_incompatible_populations_stop_before_dispatch(
-    host, change, reason
+    host, change, reason, monkeypatch
 ):
     cfg, submit = host
     guest = cfg.template_dir / "cl.xyz"
     template = cfg.template_dir / "step1.inp"
     if change == "pal":
-        guest.rename(cfg.template_dir / "guest-PAL8.xyz")
-        shutil.copy(cfg.template_dir / "guest-PAL8.xyz", cfg.template_dir / "guest-PAL1.xyz")
-        template.write_text(template.read_text().replace("cl.xyz", "guest-PAL8.xyz"))
+        from chemrefine.engines.orca import input as orca_input
+
+        original = guest.rename(cfg.template_dir / "guest-PAL8.xyz")
+        substitute = cfg.template_dir / "guest-PAL1.xyz"
+        shutil.copy(original, substitute)
+        template.write_text(template.read_text().replace("cl.xyz", original.name))
+        render = orca_input.render_input
+
+        def redirect_guest(**kwargs):
+            # Real PAL clamping must preserve the quoted name. Inject a wrong
+            # path explicitly to exercise the independent pre-dispatch guard.
+            text = render(**kwargs)
+            assert f'"{original.resolve()}"' in text
+            return text.replace(original.name, substitute.name)
+
+        monkeypatch.setattr(orca_input, "render_input", redirect_guest)
     elif change == "multi":
         guest.write_text(guest.read_text() * 2)
     elif change == "position":

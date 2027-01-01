@@ -51,6 +51,7 @@ def test_double_factorized_real_circuits_converge_to_original_complex_hamiltonia
     assert refined.metadata["beta_particle_number"] == pytest.approx(1)
     assert refined.metadata["physical_product_formula_order"] == order
     assert refined.metadata["compiled_two_qubit_gates"] > 0
+    assert refined.statevector is not None
     assert not refined.statevector.flags.writeable
 
 
@@ -110,6 +111,7 @@ def test_imported_electronic_offsets_shift_df_phase_and_energy_once():
     second = simulate_double_factorized_evolution(
         replace(data, energy_offsets={"core": -2.0, "environment": 0.25}), options
     )
+    assert first.statevector is not None and second.statevector is not None
     np.testing.assert_allclose(
         second.statevector, np.exp(0.3j * 1.75) * first.statevector, atol=1e-12
     )

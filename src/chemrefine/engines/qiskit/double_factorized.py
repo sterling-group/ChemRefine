@@ -250,7 +250,9 @@ def simulate_double_factorized_evolution(
     from chemrefine.engines.qiskit.problem import prepare_problem
 
     reference = QuantumCircuit(width)
-    occupations = np.concatenate([data.orbital_occupations, data.orbital_occupations_beta])
+    occupations = np.concatenate(
+        (np.asarray(data.orbital_occupations), np.asarray(data.orbital_occupations_beta))
+    )
     for mode in np.flatnonzero(occupations):
         reference.x(int(mode))
     prepared = prepare_problem(data)

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, ClassVar, Protocol, runtime_checkable
 
 import yaml
+from pydantic import BaseModel, ConfigDict, Field
 
 from chemrefine import (
     cloud_plan,
@@ -206,6 +207,20 @@ def _check_payload(files: dict[str, bytes], expected: str) -> None:
             raise ValueError
 
 
+class _RecordedOptions(BaseModel):
+    """Scientific fields of a saved recipe, independent of the installed engine.
+
+    Read only the recorded contract. Engine-specific scheduling and implementation
+    details remain covered by the exact payload check.
+    """
+
+    model_config = ConfigDict(strict=True)
+    method: str
+    basis: str
+    xc: str | None = None
+    extra: dict[str, Any] = Field(default_factory=dict)
+
+
 def _recorded_request(raw: dict[str, Any], seed: bytes, operation: Operation) -> Calculation:
     """Recover scientific settings from the normalized study without loading an engine."""
     (step,) = raw["steps"]
@@ -218,8 +233,8 @@ def _recorded_request(raw: dict[str, Any], seed: bytes, operation: Operation) ->
     ):
         raise ValueError
     molecule = Molecule.from_xyz(seed, charge=raw["charge"], multiplicity=raw["multiplicity"])
-    options = step["options"]
-    extra = options.get("extra", {})
+    options = _RecordedOptions.model_validate(step["options"])
+    extra = options.extra
     if "geometry_angstrom" in extra and extra["geometry_angstrom"] != [
         [symbol, list(xyz)]
         for symbol, xyz in zip(molecule.symbols, molecule.positions_angstrom, strict=True)
@@ -228,8 +243,8 @@ def _recorded_request(raw: dict[str, Any], seed: bytes, operation: Operation) ->
     return Calculation(
         operation=operation,
         engine=step["engine"],
-        method=options["xc"] if options["method"] == "dft" else options["method"],
-        basis=options["basis"],
+        method=(options.xc or "") if options.method == "dft" else options.method,
+        basis=options.basis,
         molecule=molecule,
         max_steps=extra.get("max_steps"),
         gradient_tolerance=extra.get("gradient_tolerance"),

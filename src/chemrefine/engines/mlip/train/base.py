@@ -704,7 +704,7 @@ def split_structures(
 
     valid_start, test_start = bounds
     order = np.random.default_rng(seed).permutation(n)
-    pick = [structures[i] for i in order]
+    pick = [structures[int(i)] for i in order]
     return DatasetSplit(
         train=tuple(pick[:valid_start]),
         valid=tuple(pick[valid_start:test_start]),
