@@ -109,7 +109,7 @@ def test_limits_on_arrows_labels_and_proximity_guides():
     assert any("arrows: 12" in t and "labelled: 32/60" in t for t in text)
     dense = np.zeros((1500, 3))
     dense[:750, 0] = 0.8
-    assert not overlay_plot._guides(dense, np.ones(1500))
+    assert not overlay_plot.guides(dense, np.ones(1500))
     data.update(symbols=["C"] * 1500, reference=dense, aligned=dense, displacements=[0.0] * 1500)
     raw, _ = svg(data)
     assert len(raw) < 2_000_000

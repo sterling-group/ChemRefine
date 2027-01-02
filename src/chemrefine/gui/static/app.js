@@ -2445,6 +2445,13 @@ function desktopStart() {
     home: { goal: "energy", recent: null, request: 0, error: "" },
     destinations: {
       home: "Home",
+      pathways: "Reaction paths",
+      network: "Reaction network",
+      screening: "Catalyst lab",
+      "orbital-lab": "Orbital lab",
+      publication: "Publication",
+      sessions: "Sessions",
+
       sketch: "3D builder",
       orbitals: "Orbitals",
       molecules: "Molecules",
@@ -2764,8 +2771,7 @@ function moleculeScenes() {
         ),
       };
     });
-    // Only Home and archive previews supply distance guides. An explicit bond
-    // list, including an empty one, always wins.
+    // Source graphs stay immutable. A guide can only exist in this display copy.
     ctx.lineCap = "round";
     const layers = atoms.map((a) => ({ z: a.z, a }));
     for (const [i, j] of frame.bonds ?? frame.guides ?? []) {
@@ -2834,17 +2840,35 @@ function moleculeScenes() {
     for (const change of frame.changes || []) {
       const [u, v] = change.rows.map((n) => atoms[n - 1]);
       if (!u || !v) continue;
+      const dx = v.x - u.x,
+        dy = v.y - u.y,
+        length = Math.hypot(dx, dy);
+      if (length <= u.size + v.size) continue;
       ctx.beginPath();
       ctx.setLineDash(change.gained ? [] : [7, 5]);
-      ctx.strokeStyle = change.gained ? "#008769" : "#c95523";
+      ctx.strokeStyle = change.gained
+        ? dark
+          ? "#63e2cd"
+          : "#008769"
+        : dark
+          ? "#ffb17a"
+          : "#b54a12";
       ctx.lineWidth = 3;
-      ctx.moveTo(u.x, u.y);
-      ctx.lineTo(v.x, v.y);
+      ctx.moveTo(u.x + (u.size * dx) / length, u.y + (u.size * dy) / length);
+      ctx.lineTo(v.x - (v.size * dx) / length, v.y - (v.size * dy) / length);
       ctx.stroke();
       ctx.setLineDash([]);
     }
-    entry.atoms = atoms.sort((a, b) => b.z - a.z);
-    if (selected.length > 1) {
+    entry.atoms = [...atoms].sort((a, b) => b.z - a.z);
+    if (entry.probes?.length) {
+      measurementOverlay(
+        ctx,
+        atoms.map((a) => ({ ...a, r: a.size })),
+        w,
+        h,
+        entry.probes,
+      );
+    } else if (selected.length > 1) {
       ctx.beginPath();
       ctx.strokeStyle = "#087374";
       ctx.setLineDash([5, 4]);
@@ -2858,11 +2882,227 @@ function moleculeScenes() {
     }
   }
   return {
+    rulers: Object.fromEntries(
+      ["molImage", "progressScene", "resultImage", "baselineImage"].map((k) => [
+        k,
+        {
+          key: "",
+          ids: [],
+          pins: [],
+          labels: false,
+          guides: k === "resultImage" || k === "baselineImage",
+          optional: false,
+          description: "",
+          input: "",
+          error: "",
+          notice: "",
+          rows: [],
+          active: null,
+        },
+      ]),
+    ),
+    rulerReset(id) {
+      const state = this.rulers[id];
+      if (!state) return;
+      Object.assign(state, {
+        ids: [],
+        pins: [],
+        input: "",
+        error: "",
+        notice: "",
+        rows: [],
+        active: null,
+        key: "",
+        optional: false,
+        description: "",
+        guides: id === "resultImage" || id === "baselineImage",
+      });
+      scenes.delete(id);
+    },
+    rulerSource(id) {
+      if (id === "molImage") return this.currentFrame();
+      if (id === "progressScene") return this.monitor.snapshot?.frames[this.monitor.frame];
+      return id === "baselineImage" ? this.analysis.baseline?.row : this.resultRow();
+    },
+    rulerContext(id) {
+      if (id === "molImage") return this.molecule.source;
+      if (id === "progressScene") {
+        const s = this.monitor.snapshot;
+        return [s?.run_id, s?.step, s?.structure_id];
+      }
+      const base = this.analysis.baseline;
+      return id === "baselineImage"
+        ? [base?.summary.revision, base?.step.number, base?.row.structure_id]
+        : [
+            this.catalog.detail?.summary?.revision,
+            this.resultStep()?.number,
+            this.resultRow()?.structure_id,
+          ];
+    },
+    rulerIsCurrent(id) {
+      const entry = scenes.get(id),
+        f = this.rulerSource(id);
+      return (
+        !!entry &&
+        !!f &&
+        entry.raw.positions === (f.positions ?? f.positions_angstrom) &&
+        this.rulers[id].key === JSON.stringify([this.rulerContext(id), f.symbols])
+      );
+    },
+    rulerPrepare(id, entry) {
+      const s = this.rulers[id],
+        f = entry.raw;
+      if (!s || !f?.positions || !f.symbols) return;
+      const key = JSON.stringify([this.rulerContext(id), f.symbols]);
+      if (s.key !== key) {
+        if (s.key) this.rulerReset(id);
+        s.key = key;
+      }
+      // The raw XYZ importer uses [] for absent connectivity. Preserve supplied
+      // edge lists (including explicit empty lists) for all graph-bearing formats.
+      const rawXYZ = id === "molImage" && this.molecule.format === "xyz" && !f.bonds?.length;
+      const eligible = rawXYZ || f.bonds == null;
+      s.optional = eligible && f.symbols.length <= 1500;
+      let links = f.bonds;
+      if (eligible) {
+        if (s.guides && s.optional) {
+          entry.autoGuides ??=
+            f.guides ??
+            this.seedGuides(
+              f.symbols.map((el, i) => {
+                const [x, y, z] = f.positions[i];
+                return { el, x, y, z, radius: this.chemistry.elements[el]?.[1] };
+              }),
+            );
+          links = entry.autoGuides;
+          s.description = links.length + " distance guides · display only";
+        } else {
+          links = [];
+          s.description = s.optional
+            ? "Atoms only · no bond data"
+            : "Atoms only · guide limit 1,500 atoms";
+        }
+      } else s.description = links.length + " supplied bonds";
+      entry.frame = { ...f, bonds: links };
+      const valid = (ids) =>
+        Array.isArray(ids) &&
+        ids.length <= 4 &&
+        new Set(ids).size === ids.length &&
+        ids.every((i) => Number.isInteger(i) && i >= 0 && i < f.positions.length);
+      if (!Array.isArray(s.pins)) s.pins = [];
+      if (s.pins.length > 8 || s.pins.some((ids) => !valid(ids) || ids.length < 2))
+        s.pins = s.pins.filter((ids) => valid(ids) && ids.length >= 2).slice(0, 8);
+      const picks = id === "molImage" ? this.molecule.selected : s.ids;
+      entry.selected = valid(picks) ? picks : [];
+      entry.labels = id === "molImage" ? this.molecule.labels : s.labels;
+      const read = (ids, i) => {
+        if (ids.length < 2 || ids.some((n) => !f.positions[n])) return null;
+        return {
+          ...probeValue(f.positions, ids),
+          label: ids.map((n) => f.symbols[n] + (n + 1)).join(" – "),
+          color: i >= 0 ? this.probeColor(i) : "#006d73",
+        };
+      };
+      s.active = read(entry.selected, -1);
+      s.rows = s.pins.map(read).filter(Boolean);
+      entry.probes = [...s.rows];
+      if (s.active && !s.pins.some((row) => row.join() === entry.selected.join()))
+        entry.probes.push(s.active);
+    },
+    rulerRefresh(id) {
+      if (!this.rulerIsCurrent(id)) return;
+      const e = scenes.get(id);
+      this.rulerPrepare(id, e);
+      render(e, this.chemistry, this.theme === "dark");
+    },
+    rulerSelect(id, ids) {
+      if (!this.rulerIsCurrent(id)) return;
+      const state = this.rulers[id];
+      state.error = state.notice = "";
+      if (id === "molImage") {
+        this.stopMolecule();
+        this.molecule.selected = ids;
+        if (ids.length) this.molecule.begin = Math.floor(ids[ids.length - 1] / 12) * 12;
+      } else {
+        if (id === "progressScene") {
+          this.monitorPause();
+          this.monitor.following = false;
+        } else this.stopSeries();
+        state.ids = ids;
+      }
+      this.rulerRefresh(id);
+    },
+    rulerEnter(id) {
+      const s = this.rulers[id],
+        f = this.rulerSource(id);
+      if (!this.rulerIsCurrent(id)) return;
+      const ids = s.input
+        .trim()
+        .split(/[\s,]+/)
+        .map((token) => (/^\d+$/.test(token) ? Number(token) - 1 : -1));
+      if (
+        ids.length < 2 ||
+        ids.length > 4 ||
+        ids.some((i) => i < 0 || i >= f.symbols.length) ||
+        new Set(ids).size !== ids.length
+      ) {
+        s.error = "Choose 2–4 distinct atom numbers from 1 to " + f.symbols.length + ".";
+        return;
+      }
+      this.rulerSelect(id, ids);
+      s.input = "";
+    },
+    rulerPin(id) {
+      const s = this.rulers[id];
+      if (!this.rulerIsCurrent(id) || !s.active || s.active.value == null || s.pins.length >= 8)
+        return;
+      const ids = s.active.ids;
+      if (!s.pins.some((row) => row.join() === ids.join())) s.pins.push([...ids]);
+      this.rulerSelect(id, []);
+    },
+    rulerUnpin(id, i) {
+      if (!this.rulerIsCurrent(id)) return;
+      this.rulers[id].pins.splice(i, 1);
+      this.rulerRefresh(id);
+    },
+    rulerToggle(id, field) {
+      const s = this.rulers[id];
+      if (!this.rulerIsCurrent(id) || !["labels", "guides"].includes(field)) return;
+      if (field === "labels" && id === "molImage") this.molecule.labels = !this.molecule.labels;
+      else s[field] = !s[field];
+      this.rulerRefresh(id);
+    },
+    rulerPublish(id) {
+      const e = scenes.get(id),
+        s = this.rulers[id];
+      if (!this.rulerIsCurrent(id) || !e.canvas?.getBoundingClientRect().width) return;
+      if (id === "molImage") this.stopMolecule();
+      else if (id === "progressScene") this.monitorPause();
+      else this.stopSeries();
+      this.rulerRefresh(id);
+      const title =
+        id === "molImage"
+          ? this.frameFormula() + " · frame " + (this.molecule.index + 1)
+          : id === "progressScene"
+            ? "Step " + this.monitor.snapshot.step + " · frame " + (this.monitor.frame + 1)
+            : (id === "baselineImage" ? "Pinned · " : "Current · ") +
+              this.rulerSource(id).structure_id;
+      this.pubCanvas(
+        e.canvas,
+        title,
+        [s.description, ...e.probes.map((p) => p.label + " " + p.text)].join(" · "),
+      );
+      s.notice = this.pub.message;
+    },
     drawMolecule(id, frame, reset = false, selected = [], labels = false) {
       const canvas = this.$refs?.[id];
       if (!canvas || !frame || typeof canvas.getContext !== "function") return;
       const cam = (!reset && scenes.get(id)?.cam) || fresh();
-      const entry = { canvas, frame, cam, selected, labels, atoms: [] };
+      const entry = { canvas, frame, raw: frame, cam, selected, labels, atoms: [] };
+      if (this.rulers[id]) {
+        this.rulers[id].notice = "";
+        this.rulerPrepare(id, entry);
+      }
       scenes.set(id, entry);
       render(entry, this.chemistry, this.theme === "dark");
     },
@@ -2895,7 +3135,7 @@ function moleculeScenes() {
       if (!drag) return;
       obj.cam.drag = null;
       if (
-        (id !== "molImage" && id !== "trackImage") ||
+        (!this.rulers[id] && id !== "trackImage") ||
         e.type === "pointercancel" ||
         Math.hypot(e.clientX - drag.start, e.clientY - drag.top) > 4
       )
@@ -2907,7 +3147,18 @@ function moleculeScenes() {
           Math.max(a.size + 3, 6),
       );
       if (atom && id === "trackImage") this.geoPick(atom.i);
-      else if (atom) this.pickAtom(atom.i);
+      else if (atom && id === "molImage") this.pickAtom(atom.i);
+      else if (atom) {
+        const ids = this.rulers[id].ids;
+        this.rulerSelect(
+          id,
+          ids.includes(atom.i)
+            ? ids.filter((v) => v !== atom.i)
+            : ids.length >= 4
+              ? [atom.i]
+              : [...ids, atom.i],
+        );
+      }
     },
     redrawScenes() {
       for (const item of scenes.values())
@@ -2943,6 +3194,7 @@ function moleculeWorkbench() {
       frames: [],
       index: 0,
       source: "",
+      format: "",
       mode: "file",
       smiles: "",
       text: "",
@@ -3081,7 +3333,8 @@ function moleculeWorkbench() {
       const row = this.library.rows.find((r) => r.id === this.waterReference?.id);
       if (row?.xyz) await this.importMolecule("xyz", row.xyz, row.system);
     },
-    acceptFrames(frames, label) {
+    acceptFrames(frames, label, format = "") {
+      this.rulerReset("molImage");
       const d = this.molecule;
       const formula = frames[0].symbols.join(".");
       const same = frames.every(
@@ -3093,6 +3346,7 @@ function moleculeWorkbench() {
       Object.assign(d, {
         frames,
         source: label,
+        format,
         prior: null,
         changed: false,
         output: "",
@@ -3118,7 +3372,7 @@ function moleculeWorkbench() {
           d.error = this.flash || "No usable molecular frames found.";
           return;
         }
-        this.acceptFrames(result.frames, label);
+        this.acceptFrames(result.frames, label, format);
       } finally {
         d.busy = false;
       }
@@ -3710,7 +3964,7 @@ function resultExplorer() {
               return { el, x, y, z, radius: this.chemistry.elements[el]?.[1] };
             }),
           );
-        this.drawMolecule(id, { symbols, positions, guides }, reset);
+        this.drawMolecule(id, { symbols, positions, guides, bonds }, reset);
       }
     },
     paintResult(reset = false) {
@@ -3796,6 +4050,13 @@ function builder() {
     ...resultExplorer(),
     ...figureStudio(),
     ...desktopStart(),
+    ...reactionNetwork(),
+    ...orbitalLab(),
+    ...catalystScreening(),
+    ...guidedTutorials(),
+    ...workspaceStudio(),
+    ...pathStudio(),
+    ...publicationStudio(),
     ...moleculeScenes(),
     ...moleculeWorkbench(),
     ...jobCenter(),
@@ -6385,6 +6646,8 @@ function builder() {
       this.geoStop();
       this.stopSeries();
       this.stopMolecule();
+      this.pathStop();
+      if (this.page !== "sessions") this.desk.prior = this.page;
       this.molecule.revision++;
       if (this.page !== page) {
         this.studioLeave();
@@ -6397,6 +6660,12 @@ function builder() {
       if (page === "jobs") await this.readJobs();
       if (page === "monitor") await this.openMonitor();
       if (page === "geometry") this.geoPaint();
+      if (page === "pathways") await this.pathOpen();
+      if (page === "sessions") await this.sessionsOpen();
+      if (page === "orbital-lab") await this.orbitalLabOpen();
+      if (page === "network") await this.networkOpen();
+      if (page === "screening") await this.screeningOpen();
+      if (page === "publication") await this.pubOpen();
       if (page === "studies") await this.openStudies();
       if (page === "visuals") this.openVisuals();
       if (page === "tools") await this.toolTask();
@@ -7111,6 +7380,7 @@ function builder() {
         }
       }
       this.ready = true;
+      if (this.desktopMode && !this.staticMode) this.$nextTick?.(() => this.sessionsInit());
       if (this.savedPath) {
         // A launched config is on disk and the form now mirrors it, so record that —
         // otherwise savedText stays "" and dirty() answers true from the first paint,

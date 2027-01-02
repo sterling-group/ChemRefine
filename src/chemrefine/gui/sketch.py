@@ -395,6 +395,14 @@ def graph(
     return reseal(result, attrs)
 
 
+def portable(graph: Graph) -> Graph:
+    """Keep only matching bracket annotations and discard the ephemeral session seal."""
+    hints = graph.hints
+    if hints and hmac.compare_digest(hints.identity, _topology(graph, hints.attributes)):
+        return graph.model_copy(update={"hints": hints.model_copy(update={"identity": "0" * 64})})
+    return graph.model_copy(update={"hints": None})
+
+
 def build(graph: Graph, warnings: list[str]) -> Any:
     """Rebuild a draft for the editor, fragment placement and torsion scans from data only."""
     from rdkit import Chem

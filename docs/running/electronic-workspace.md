@@ -125,7 +125,9 @@ is undoable and does not launch the worker.
 
 ## Save the evidence
 
-The desktop retains up to eight jobs in memory. Use **Session results**
+The desktop retains up to eight jobs in memory. Enable automatic recovery in
+[Sessions](desktop-sessions.md) to keep completed results after restart.
+Use **Calculation history**
 to reopen a run. If the structure no longer matches the source, the
 calculation remains available for inspection and export but cannot
 overwrite the builder.

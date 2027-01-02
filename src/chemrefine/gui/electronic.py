@@ -206,9 +206,18 @@ def _result(session: electronic_jobs.Session, job_id: str) -> Row:
 def _select(session: electronic_jobs.Session, req: _Select, data: Row, levels: bool) -> Row:
     """Prepare a new undoable geometry or an orbital table only for a compatible input."""
     source = session.source_for(req.id)
-    if source["graph"] != req.graph.model_dump(mode="json", exclude_none=True) or source[
-        "layout"
-    ] != (req.layout.model_dump(mode="json") if req.layout else None):
+    # Annotation seals are per window. Compare every actual atom and bond via
+    # the same public representation used by the editor and recovered results.
+    original = source["graph"]
+    if original.get("hints", {}).get("identity") == "0" * 64:
+        stored = sketch.Graph.model_validate_json(canonical(original))
+        if stored.hints:
+            original = sketch.reseal(stored, stored.hints.attributes).model_dump(
+                mode="json", exclude_none=True
+            )
+    if original != req.graph.model_dump(mode="json", exclude_none=True) or source["layout"] != (
+        req.layout.model_dump(mode="json") if req.layout else None
+    ):
         raise ConfigError(
             "The builder changed. Return to the exact source structure to apply this state."
         )
@@ -234,9 +243,7 @@ def _select(session: electronic_jobs.Session, req: _Select, data: Row, levels: b
             {"symbols": req.graph.symbols, "positions": row["positions"]},
         )
     graph = sketch.Graph.model_validate_json(
-        canonical(
-            {**source["graph"], "positions": row["positions"], "multiplicity": row["multiplicity"]}
-        )
+        canonical({**original, "positions": row["positions"], "multiplicity": row["multiplicity"]})
     )
     approved = (
         catalyst.reinspect(graph, req.layout)

@@ -188,6 +188,13 @@ nav:
   - Running a workflow:
       - Command line: running/cli.md
       - Prepare a desktop study: running/studies.md
+      - Desktop sessions and recovery: running/desktop-sessions.md
+      - Guided tutorials: running/guided-tutorials.md
+      - Reaction paths and H3: running/pathways.md
+      - Reaction network and kinetics: running/network.md
+      - Publication and study reports: running/publication.md
+      - Catalyst screening: running/screening.md
+      - Orbital lab: running/orbital-lab.md
       - Monitor and recover runs: running/monitor.md
       - Parameter sweeps and benchmarks: running/desktop-studies.md
       - Geometry and atom tracking: running/geometry.md

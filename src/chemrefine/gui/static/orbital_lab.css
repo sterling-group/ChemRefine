@@ -1,0 +1,217 @@
+/* Keep a true linear energy axis. Each leader connects to its own row even at a degeneracy. */
+.ol {
+  font-variant-numeric: tabular-nums;
+  container-type: inline-size;
+}
+.ol .ol-meta {
+  margin: 0 0 14px;
+}
+.ol summary {
+  cursor: pointer;
+  font-weight: 650;
+  padding: 12px 18px;
+}
+.ol .ol-settings fieldset {
+  padding: 0 18px 18px;
+}
+.ol fieldset {
+  margin: 0;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+}
+.ol label input[type="checkbox"] {
+  width: 16px;
+  min-height: auto;
+  height: 16px;
+  accent-color: var(--ocean);
+}
+.ol .ol-settings {
+  margin-bottom: 16px;
+}
+.ol-options {
+  display: grid;
+  align-items: center;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(135px, 100%), 1fr));
+  margin-top: 12px;
+}
+.ol-grid,
+.ol-matrix {
+  display: grid;
+  grid-template-columns: minmax(375px, 0.92fr) minmax(380px, 1.25fr);
+  gap: 18px;
+  align-items: start;
+  margin-top: 14px;
+}
+.ol-grid.ol-wide {
+  grid-template-columns: 1fr;
+}
+.ol-tabs {
+  margin-bottom: 16px;
+}
+.ol-tabs button {
+  flex: 1;
+}
+.ol .ol-rows,
+.ol .ol-head {
+  --axis: 20%;
+  --columns: 0.5fr 0.9fr 1fr 1fr;
+  font-size: 12px;
+}
+.ol .ol-head {
+  color: var(--dim);
+  display: grid;
+  grid-template-columns: var(--axis) var(--columns);
+  align-items: center;
+  padding: 14px 0 6px;
+  text-align: center;
+}
+.ol-rows {
+  position: relative;
+  border-block: 1px solid var(--line);
+  background: linear-gradient(
+    90deg,
+    var(--night-layer, #f4f8fa) var(--axis),
+    transparent var(--axis)
+  );
+}
+.ol .ol-level {
+  display: grid;
+  grid-template-columns: var(--columns);
+  font-size: 12px;
+  padding: 3px;
+  gap: 0;
+  width: calc(100% - var(--axis));
+  margin-left: var(--axis);
+  border-color: transparent;
+  border-radius: 6px;
+  min-height: 39px;
+  font-weight: 450;
+}
+.ol .ol-level b {
+  font-weight: 600;
+}
+.ol-line {
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: var(--axis);
+  height: 100%;
+  color: var(--ocean);
+  pointer-events: none;
+}
+.ol-vacant {
+  color: var(--night-blue, #245cac);
+}
+.ol-line line {
+  stroke: currentColor;
+  stroke-width: 2;
+}
+.ol-line line:first-child {
+  stroke-width: 1;
+  opacity: 0.4;
+}
+.ol-line.ol-selected {
+  color: var(--hot);
+  z-index: 1;
+}
+.ol-selected line:last-child {
+  stroke-width: 4;
+}
+.ol-selected line:first-child {
+  stroke-width: 2;
+  opacity: 1;
+}
+.ol-stage {
+  width: 100%;
+  height: clamp(290px, 31vw, 540px);
+  background: white;
+  overflow: hidden;
+  border-block: 1px solid var(--line);
+}
+.ol .ol-scene,
+.ol-stage canvas {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.ol .ol-stage canvas {
+  display: block;
+}
+.ol-plus::before,
+.ol-minus::before,
+.ol-neg::before,
+.ol-pos::before {
+  content: "";
+  display: inline-block;
+  height: 10px;
+  width: 10px;
+  margin-right: 4px;
+  border-radius: 50%;
+  background: #087f83;
+}
+.ol-minus::before {
+  background: #c45426;
+}
+.ol-neg::before {
+  background: #bd2c23;
+}
+.ol-pos::before {
+  background: #2157bd;
+}
+.ol-esp {
+  display: inline-block;
+  width: 78px;
+  height: 9px;
+  border-radius: 10px;
+  background: linear-gradient(90deg, #c41f19, white, #1054bc);
+}
+.ol .ol-side {
+  width: 100%;
+}
+.ol-vector,
+.ol-pairs {
+  max-height: 205px;
+  overflow: auto;
+}
+.ol .ol-pairs button {
+  display: grid;
+  grid-template-columns: 75px 1fr 75px;
+  width: 100%;
+  margin: 4px 0;
+}
+.ol-vector .ms-row {
+  margin-top: 5px;
+  padding: 5px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.ol-track,
+.ol-track span {
+  display: block;
+  background: var(--line);
+  height: 7px;
+  border-radius: 4px;
+}
+.ol-track span {
+  background: var(--ocean);
+}
+@container (max-width: 805px) {
+  .ol-grid,
+  .ol-matrix {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@container (max-width: 375px) {
+  .ol .ol-rows,
+  .ol .ol-head {
+    --axis: 13%;
+  }
+  .ol .ol-level {
+    font-size: 11px;
+  }
+  .ol .ms-pad {
+    padding: 12px;
+  }
+}

@@ -37,7 +37,7 @@ def _project(xyz: _Array, yaw: float, pitch: float) -> _Array:
     return screen
 
 
-def _guides(xyz: _Array, radii: _Array) -> list[tuple[int, int]]:
+def guides(xyz: _Array, radii: _Array) -> list[tuple[int, int]]:
     """Use the viewer's 3D distance rule, omitting guides for excessively dense data."""
     edges: list[tuple[int, int]] = []
     for i, p in enumerate(xyz[:-1]):
@@ -94,7 +94,7 @@ def _scene(ax: Axes, data: dict[str, Any], xyz: _Array, radii: _Array) -> list[s
     points = _project(xyz, data["yaw"], data["pitch"])
     notes = ["Lines are distance guides only"]
     for offset, ink in ((0, _AMBER), (count, _TEAL)):
-        edges = _guides(xyz[offset : offset + count], radii)
+        edges = guides(xyz[offset : offset + count], radii)
         if edges:
             lines = points[np.asarray(edges) + offset, :2]
             ax.add_collection(

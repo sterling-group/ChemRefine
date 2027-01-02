@@ -54,7 +54,14 @@ OURS = (
     "catalyst.js",
     "nuclei.js",
     "electronic.js",
+    "tutorials.js",
     "workbench.js",
+    "network.js",
+    "orbital_lab.js",
+    "screening.js",
+    "workstation.js",
+    "pathways.js",
+    "publication.js",
 )
 
 # Alpine attributes whose value is a JavaScript expression.

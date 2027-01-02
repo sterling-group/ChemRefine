@@ -1,5 +1,5 @@
 // biome-ignore lint/correctness/noUnusedVariables: app.js instantiates this Alpine component.
-function visualStudio() {
+function visualStudio(workspace = "visuals") {
   // Keep the raw grids, selected files and WebGL context outside Alpine's data proxies.
   let viewer = null,
     grid = null,
@@ -95,16 +95,16 @@ function visualStudio() {
   function stamp(v) {
     return JSON.stringify([v.view, v.level, v.span, v.opacity, v.plane, v.molecule]);
   }
-  function capture(v) {
+  function captureImage(v, maxSize) {
     const canvas = document.createElement("canvas");
     let camera = [];
-    if (v.view === "slice") slice(canvas, v, 4096);
+    if (v.view === "slice") slice(canvas, v, maxSize);
     else {
       camera = viewer.getView().slice(0, 8);
       const original = viewer.getCanvas();
       const ratio = original.width / original.height;
-      const width = ratio >= 1 ? 4096 : Math.max(1, Math.round(4096 * ratio));
-      const height = ratio <= 1 ? 4096 : Math.max(1, Math.round(4096 / ratio));
+      const width = ratio >= 1 ? maxSize : Math.max(1, Math.round(maxSize * ratio));
+      const height = ratio <= 1 ? maxSize : Math.max(1, Math.round(maxSize / ratio));
       const ratioDpi = Math.max(1, original.width / Math.max(1, original.clientWidth));
       try {
         viewer.setWidth(Math.round(width / ratioDpi));
@@ -119,6 +119,10 @@ function visualStudio() {
         viewer.render();
       }
     }
+    return { canvas, camera };
+  }
+  function capture(v) {
+    const { canvas, camera } = captureImage(v, 4096);
     const { width, height } = canvas;
     const pixels = canvas.getContext("2d").getImageData(0, 0, width, height).data;
     return {
@@ -220,7 +224,10 @@ function visualStudio() {
       v.busy = false;
       v.error = v.message = "";
       // A hidden viewer has a zero-sized framebuffer. Redraw it only on a visible canvas.
-      if (viewer && this.$refs?.fieldScene?.offsetWidth) viewer.clear().render();
+      if (viewer && this.$refs?.fieldScene?.offsetWidth) {
+        viewer.clear();
+        if (workspace === "visuals") viewer.render();
+      }
     },
     async visualLinked(kind, name, text, link) {
       const v = this.visuals;
@@ -297,19 +304,7 @@ function visualStudio() {
           v.error ||= "Could not load the cube. Check the local connection.";
           return;
         }
-        fieldReply = { receipt: data.receipt, approval: data.approval };
-        grid = floats(data.data);
-        potential = data.potential ? floats(data.potential) : null;
-        const info = JSON.parse(data.receipt);
-        v.info = info;
-        v.plane = Math.floor(info.shape[2] / 2);
-        v.level = info.level;
-        v.span = Number(
-          (info.span || Math.max(Math.abs(info.minimum), Math.abs(info.maximum))).toPrecision(6),
-        );
-        v.view = "surface";
-        await this.$nextTick();
-        await this.visualDraw(!keepView);
+        await this.visualMount(data, !keepView);
       } catch {
         if (ticket === serial)
           v.error = "Could not read this field. Use a text cube with a regular grid.";
@@ -317,11 +312,44 @@ function visualStudio() {
         if (ticket === serial) v.busy = false;
       }
     },
+    // Each workspace owns its camera, fields and ticket sequence. The signed
+    // receipt can travel with its immutable data without copying the camera.
+    visualSnapshot() {
+      return grid && fieldReply
+        ? {
+            ...fieldReply,
+            data: encode(new Uint8Array(grid.buffer)),
+            potential: potential ? encode(new Uint8Array(potential.buffer)) : null,
+          }
+        : null;
+    },
+    visualCanvas() {
+      const v = this.visuals;
+      if (!v.drawn || plotStamp !== stamp(v)) return null;
+      return captureImage(v, 2048).canvas;
+    },
+    async visualMount(data, reset = true) {
+      const v = this.visuals;
+      fieldReply = { receipt: data.receipt, approval: data.approval };
+      grid = floats(data.data);
+      potential = data.potential ? floats(data.potential) : null;
+      const info = JSON.parse(data.receipt);
+      v.info = info;
+      v.kind = info.kind;
+      v.plane = Math.floor(info.shape[2] / 2);
+      v.level = info.level;
+      v.span = Number(
+        (info.span || Math.max(Math.abs(info.minimum), Math.abs(info.maximum))).toPrecision(6),
+      );
+      if (reset || workspace === "visuals") v.view = "surface";
+      await this.$nextTick();
+      await this.visualDraw(reset);
+    },
     async visualDraw(reset = false) {
       const v = this.visuals,
         info = v.info,
         ticket = serial;
-      if (!grid || !info || this.page !== "visuals" || v.tab !== "field") return;
+      if (!grid || !info || this.page !== workspace || v.tab !== "field") return;
       v.drawn = false;
       v.error = v.message = "";
       // An invalid, hidden input must not trap someone on a different view.
@@ -361,7 +389,7 @@ function visualStudio() {
         if (
           ticket !== serial ||
           v.view !== "surface" ||
-          this.page !== "visuals" ||
+          this.page !== workspace ||
           v.tab !== "field"
         )
           return;
@@ -401,6 +429,12 @@ function visualStudio() {
         viewer.zoomTo();
         // zoomTo restores scale and centering but keeps the previous rotation.
         viewer.setView(camera || [...viewer.getView().slice(0, 4), 0, 0, 0, 1]);
+        if (!camera && workspace === "orbital-lab" && info.atoms.length <= 5) {
+          // Small molecules otherwise occupy a tiny fraction of the default scene.
+          // Tilt the view so an out-of-plane pair remains visible on a planar input.
+          viewer.rotate(55, "x");
+          viewer.zoom(1.65);
+        }
         viewer.render();
         plotStamp = stamp(v);
         v.drawn = true;

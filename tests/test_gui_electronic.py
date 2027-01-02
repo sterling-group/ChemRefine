@@ -391,3 +391,23 @@ def test_bad_worker_rows_or_stale_identity_never_apply(client, monkeypatch):
         with monkeypatch.context() as changed:
             changed.setattr(session, "result", lambda _job, d=data: d)
             _post(client, endpoint, stale, 400)
+
+
+def test_desktop_history_reopens_evidence_without_launch_authority(client, tmp_path, monkeypatch):
+    """A new desktop can use an opted-in result even if the original worker is absent."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    assert not _post(client, "research/list", {})["history"]
+    _post(client, "research/preference", {"enabled": True})
+    job = _run(client)
+    before = _post(client, "results", job)
+    recent = _post(client, "research/list", {})["history"][0]
+    assert recent["persisted"] and recent["id"] == job["id"]
+    client.application.extensions["electronic_jobs"].close()
+    other = _client()
+    monkeypatch.setattr(electronic_jobs, "_command", lambda: pytest.fail("unexpected execution"))
+    assert _post(other, "results", job) == before
+    assert _post(other, "status", job)["phase"] == "complete"
+    assert (tmp_path / "chemrefine/desktop-records-v1/electronic" / (job["id"] + ".json")).is_file()
+    _post(other, "research/delete", {**job, "kind": "electronic", "confirm": True})
+    _post(other, "results", job, 400)
+    other.application.extensions["electronic_jobs"].close()

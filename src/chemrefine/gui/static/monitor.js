@@ -97,6 +97,7 @@ function runMonitor() {
       if (!path) return;
       const m = this.monitor;
       this.monitorPause();
+      this.rulerReset("progressScene");
       Object.assign(m, {
         path,
         step,

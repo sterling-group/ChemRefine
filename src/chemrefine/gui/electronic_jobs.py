@@ -24,10 +24,10 @@ from pydantic import Field
 
 from chemrefine import compute, io, runtime
 from chemrefine import remote_wire as wire
-from chemrefine.catalog_models import canonical
+from chemrefine.catalog_models import canonical, digest
 from chemrefine.engines.api import ENGINES
-from chemrefine.errors import ConfigError
-from chemrefine.gui import orbital_run
+from chemrefine.errors import ChemRefineError, ConfigError
+from chemrefine.gui import orbital_run, session_store
 
 Row = dict[str, Any]
 _RETAIN = 8
@@ -86,6 +86,8 @@ class _Job(_Activity):
     phase: str = "running"
     error: str = ""
     output: bytes | None = None
+    saved: bool = False
+    save_warning: str = ""
 
 
 def _command() -> tuple[str, ...]:
@@ -207,7 +209,8 @@ def _worker(command: tuple[str, ...], spec: bytes, version: str | None, activity
 class Session:
     """Per-window state; only the process-wide CPU slot is shared across sessions."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, desktop_history: bool = False) -> None:
+        self.desktop_history = desktop_history
         self._lock = threading.RLock()
         self._closed = False
         self._active: _Activity | None = None
@@ -335,10 +338,55 @@ class Session:
                     job.phase, job.error = "failed", error
                 else:
                     job.phase, job.output = "complete", output
+                    if self.desktop_history and session_store.enabled():
+                        self._persist(ticket, job)
                 self._release(job)
+
+    def _persist(self, ticket: _Review, job: _Job) -> None:
+        """Keep completed data without any launcher, launch authority or pending state."""
+        try:
+            source = compute.decode_object(ticket.source)
+            if hints := source.get("graph", {}).get("hints"):
+                hints["identity"] = "0" * 64
+            snapshot = self._snapshot(ticket, job)
+            data = {
+                "source": source,
+                "settings": compute.decode_object(ticket.info),
+                "result": compute.decode_object(job.output or b"{}"),
+                "summary": snapshot,
+            }
+            session_store.store("electronic", job.id, data, {**snapshot, "persisted": True})
+            job.saved = True
+        except (ValueError, TypeError, OSError, ChemRefineError, KeyError, AttributeError):
+            job.save_warning = (
+                "Local history could not be written. Export this result before closing."
+            )
 
     def _get(self, job_id: str) -> tuple[_Review, _Job]:
         """Resolve opaque handles only in this session's retained history."""
+        if self.desktop_history and not self._closed and job_id not in self._jobs:
+            saved = session_store.read("electronic", job_id)
+            source, info, summary = saved["source"], saved["settings"], saved["summary"]
+            if summary["id"] != job_id or summary["phase"] != "complete":
+                raise ConfigError("Incomplete saved calculation.")
+            restored = _Review(
+                b"{}",
+                digest(source),
+                "",
+                0,
+                info["engine_version"],
+                (),
+                canonical(source),
+                canonical(info),
+                summary["mode"],
+                summary["method"],
+            )
+            job = _Job(id=job_id, phase="complete", output=canonical(saved["result"]), saved=True)
+            job.started = 0
+            job.ended = summary["elapsed_s"]
+            job.progress = summary["progress"]
+            job.done.set()
+            return restored, job
         if job_id not in self._jobs:
             raise ConfigError("This electronic job is not available in the current session.")
         return self._jobs[job_id]
@@ -354,6 +402,8 @@ class Session:
             "cancelling": job.phase == "running" and job.stop.is_set(),
             "error": job.error,
             "elapsed_s": int((job.ended or time.monotonic()) - job.started),
+            **({"persisted": True} if job.saved else {}),
+            **({"save_warning": job.save_warning} if job.save_warning else {}),
         }
 
     def status(self, job_id: str) -> Row:
@@ -362,9 +412,14 @@ class Session:
             return self._snapshot(*self._get(job_id))
 
     def recent(self) -> list[Row]:
-        """Return read-only summaries of up to eight jobs, newest first."""
+        """Include private history after live sessions. Never replay a saved job."""
         with self._lock:
-            return [self._snapshot(*entry) for entry in reversed(self._jobs.values())]
+            rows = [self._snapshot(*entry) for entry in reversed(self._jobs.values())]
+            if self.desktop_history and not self._closed:
+                rows.extend(
+                    r for r in session_store.listing("electronic") if r["id"] not in self._jobs
+                )
+            return rows
 
     def cancel(self, job_id: str) -> Row:
         """Request cancellation only for the exact run; terminal states are permanent."""

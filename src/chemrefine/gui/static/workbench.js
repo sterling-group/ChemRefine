@@ -1053,6 +1053,12 @@ function frontierStudio() {
             " Ha"
         : "";
     },
+    async frontierLabCube(spin, role) {
+      if (!calculation || !["homo", "lumo"].includes(role)) return "";
+      return this.fo.source === "example"
+        ? (await this.studioPost("reference", { role })).cube
+        : calculation.channels.find((v) => v.spin === spin)?.cubes?.[role];
+    },
     async frontierCube(role) {
       const f = this.fo;
       if (f.busy || !calculation || this.visuals.busy || this.visuals.saving) return;
@@ -1062,10 +1068,7 @@ function frontierStudio() {
       f.busy = "Opening signed surface…";
       f.error = "";
       try {
-        const text =
-          f.source === "example"
-            ? (await this.studioPost("reference", { role })).cube
-            : calculation.channels.find((v) => v.spin === c.spin)?.cubes?.[role];
+        const text = await this.frontierLabCube(c.spin, role);
         if (id !== ticket || this.page !== page || this.frontierChannel()?.spin !== c.spin) return;
         if (!text) throw new Error("This level has no signed orbital grid.");
         const origin = f.source === "example" ? "Example" : "Local";

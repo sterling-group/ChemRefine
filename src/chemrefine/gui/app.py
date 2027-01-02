@@ -62,17 +62,21 @@ from chemrefine.gui.fragments import routes as fragments_routes
 from chemrefine.gui.frontier import routes as frontier_routes
 from chemrefine.gui.geometry import routes as geometry_routes
 from chemrefine.gui.monitor import routes as monitor_routes
+from chemrefine.gui.network import routes as network_routes
+from chemrefine.gui.orbital_lab import routes as orbital_lab_routes
 from chemrefine.gui.orbital_run import routes as orbital_run_routes
 from chemrefine.gui.reference import routes as reference_routes
 from chemrefine.gui.roles import routes as role_routes
 from chemrefine.gui.scan_quantum import routes as scan_quantum_routes
 from chemrefine.gui.scene import routes as scene_routes
+from chemrefine.gui.screening import routes as screening_routes
 from chemrefine.gui.sketch import routes as sketch_routes
 from chemrefine.gui.studies import routes as study_routes
 from chemrefine.gui.team import routes as team_routes
 from chemrefine.gui.telemetry import routes as telemetry_routes
 from chemrefine.gui.torsion import routes as torsion_routes
 from chemrefine.gui.visuals import routes as visual_routes
+from chemrefine.gui.workstation import routes as workstation_routes
 from chemrefine.io import expand_user_path
 
 
@@ -442,26 +446,38 @@ def create_app(
     app.extensions["catalog_review_key"] = secrets.token_bytes(32)
     app.extensions["team_review_key"] = secrets.token_bytes(32)
     if desktop:
-        from chemrefine.gui import diagnostics, electronic_jobs, maintenance, trust, vendor_setup
+        from chemrefine.gui import (
+            diagnostics,
+            electronic_jobs,
+            maintenance,
+            transfer_study,
+            trust,
+            vendor_setup,
+        )
         from chemrefine.gui.slurm import Session
         from chemrefine.worker_setup import DesktopSetup
 
         tools = maintenance.Session()
+        app.extensions["transfer_study"] = transfer_study.Session()
         app.extensions["desktop_tools"] = tools
         app.extensions["vendor_setup"] = vendor_setup.Session()
         app.extensions["diagnostics"] = diagnostics.Session()
         app.extensions["launch_reviews"] = trust.Reviews()
         app.extensions["worker_setup"] = DesktopSetup()
         app.extensions["slurm_desk"] = Session()
-        app.extensions["electronic_jobs"] = electronic_jobs.Session()
+        app.extensions["electronic_jobs"] = electronic_jobs.Session(desktop_history=True)
         tools.bind_window(
             native=heartbeat is None,
             occupied=lambda: any(
                 app.extensions[task].running()
-                for task in ("worker_setup", "electronic_jobs", "vendor_setup")
+                for task in ("worker_setup", "electronic_jobs", "vendor_setup", "transfer_study")
             ),
         )
         app.config["DESKTOP_UPDATE_CHECKS"] = tools.automatic()
+    app.register_blueprint(network_routes)
+    app.register_blueprint(orbital_lab_routes)
+    app.register_blueprint(screening_routes)
+    app.register_blueprint(workstation_routes)
     app.register_blueprint(team_routes)
     app.register_blueprint(catalog_routes)
     app.register_blueprint(catalyst_routes)

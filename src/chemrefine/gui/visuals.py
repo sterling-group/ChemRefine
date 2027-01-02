@@ -105,21 +105,26 @@ def save_capture(folder: str, stem: str, meta: Row, payload: dict[str, bytes]) -
     return {"path": str(dest), "files": [stem + "." + suffix for suffix in payload]}
 
 
+def field_reply(data: Row) -> Row:
+    """Package a new, validated field and bind its description to this window."""
+    main = data.pop("data")
+    potential = data.pop("potential", None)
+    # Preserve floating-point spellings through the JavaScript round trip.
+    receipt = canonical(data).decode("ascii")
+    return {
+        "receipt": receipt,
+        "data": main,
+        "potential": potential,
+        "approval": _seal({"receipt": receipt}),
+    }
+
+
 @routes.post("/field")
 def field() -> Row:
     """Return bounded field data and authenticated metadata in one response."""
     try:
         data = field_data(FieldFile.model_validate(desktop_body(53 * MIB)))
-        main = data.pop("data")
-        potential = data.pop("potential", None)
-        # Preserve floating-point spellings through the JavaScript round trip.
-        receipt = canonical(data).decode("ascii")
-        return {
-            "receipt": receipt,
-            "data": main,
-            "potential": potential,
-            "approval": _seal({"receipt": receipt}),
-        }
+        return field_reply(data)
     except ValidationError:
         raise ConfigError("Choose a field type and a cube of at most 24 MiB per input.") from None
 

@@ -1,0 +1,405 @@
+/* Catalyst lab shares the desktop surface and native controls in both themes. */
+.sc-lab {
+  --sc-teal: var(--night-teal, #006a65);
+  --sc-soft: var(--night-aqua-fill, #e7f7f4);
+  --sc-label: var(--night-body, #3b536a);
+  --sc-warning: var(--night-gold, #7d4706);
+  font-variant-numeric: tabular-nums;
+}
+.sc-lab .sheet {
+  min-width: 0;
+  margin: 0;
+  padding: 18px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  color: var(--ink);
+}
+.sc-columns {
+  display: grid;
+  grid-template-columns: minmax(280px, 0.83fr) minmax(0, 2fr);
+  gap: 18px;
+  align-items: start;
+}
+.sc-stack,
+.sc-pair,
+.sc-compare,
+.sc-maps,
+.sc-quads {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 13px;
+}
+.sc-pair,
+.sc-double {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.sc-pair {
+  align-items: center;
+}
+.sc-quads {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.sc-quads > div {
+  background: var(--sc-soft);
+  color: var(--sc-teal);
+  text-align: center;
+  padding: 8px 0;
+  border-radius: 8px;
+}
+.sc-line,
+.sc-tags,
+.sc-key,
+.sc-orbitals {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.sc-line {
+  justify-content: space-between;
+  min-width: 0;
+}
+.sc-line > select {
+  flex: 1;
+  max-width: 230px;
+}
+.sc-lab .sheet h3 {
+  color: var(--ink);
+  text-transform: none;
+  margin: 0;
+  font-size: 19px;
+  letter-spacing: -0.025em;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.sc-lab .sheet {
+  font-size: 14px;
+  line-height: 1.45;
+}
+.sc-lab small {
+  display: block;
+  color: var(--sc-label);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.sc-lab label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  color: var(--sc-label);
+  font-size: 13px;
+  font-weight: 600;
+}
+.sc-lab button {
+  font-size: 13px;
+  min-height: 35px;
+  padding: 8px 12px;
+}
+.sc-lab button[aria-pressed="true"].secondary,
+.sc-tags button.secondary {
+  color: var(--sc-teal);
+  background: var(--sc-soft);
+  border-color: var(--sc-teal);
+}
+.sc-lab button:disabled {
+  cursor: default;
+}
+.sc-lab select,
+.sc-lab input:not([type="checkbox"]) {
+  font: inherit;
+  font-size: 14px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--ink);
+}
+.sc-lab .sc-check,
+.sc-checks label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  cursor: pointer;
+}
+.sc-lab input[type="checkbox"] {
+  flex: 0 0 auto;
+  margin: 0;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--night-action-teal, #006a65);
+}
+.sc-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px 14px;
+  max-height: 174px;
+  overflow: auto;
+  background: var(--bg);
+  padding: 11px;
+  border-radius: 8px;
+}
+.sc-tags {
+  gap: 5px;
+  margin-top: 8px;
+}
+.sc-tags button {
+  padding: 5px 10px;
+  min-height: 30px;
+  border-radius: 20px;
+}
+.sc-kicker {
+  color: var(--sc-teal);
+  font-size: 11px;
+  text-transform: none;
+  letter-spacing: 0.12em;
+  font-weight: 800;
+}
+.sc-separator {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.sc-warn,
+.sc-notice,
+.sc-alert {
+  border-radius: 8px;
+  padding: 12px;
+  color: var(--sc-warning);
+  background: var(--night-gold-fill, #fff2dd);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.sc-notice {
+  color: var(--sc-teal);
+  background: var(--sc-soft);
+}
+.sc-alert,
+.sc-lab .sc-rejected small {
+  color: var(--night-red, #992737);
+  background: var(--night-red-fill, #fff3f2);
+}
+.sc-scroll {
+  max-height: 278px;
+  overflow: auto;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+}
+.sc-lab table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 13px;
+  line-height: 1.4;
+  table-layout: auto;
+}
+.sc-lab th,
+.sc-lab td {
+  padding: 7px;
+  white-space: nowrap;
+  text-align: right;
+  color: var(--ink);
+  border-bottom: 1px solid var(--line);
+}
+.sc-lab th {
+  background: var(--bg);
+  color: var(--sc-label);
+  top: 0;
+  position: sticky;
+  z-index: 1;
+  font-size: 12px;
+}
+.sc-lab td:first-child,
+.sc-lab th:first-child {
+  text-align: left;
+  white-space: normal;
+}
+.sc-lab td:first-child {
+  min-width: 145px;
+}
+.sc-lab td button {
+  padding: 2px 4px;
+  text-align: left;
+  min-height: 24px;
+  white-space: normal;
+  background: none;
+  border: 0;
+  box-shadow: none;
+  color: var(--accent);
+}
+.sc-lab td button:not(:disabled):hover {
+  text-decoration: underline;
+}
+.sc-lab .sc-current td {
+  background: var(--sc-soft);
+  color: var(--sc-teal);
+  font-weight: 650;
+}
+.sc-lab .sc-current td:first-child {
+  box-shadow: inset 3px 0 var(--sc-teal);
+}
+.sc-lab .sc-current button {
+  color: var(--sc-teal);
+}
+.sc-model,
+.sc-map {
+  display: block;
+  width: 100%;
+  border-radius: 12px;
+  margin: 0 auto 8px;
+}
+.sc-model {
+  background:
+    radial-gradient(var(--night-grid, #cadbe7) 1px, transparent 1px) 0 0 / 20px 20px,
+    var(--night-layer, #eef5fa);
+  height: clamp(235px, 35vh, 384px);
+  cursor: grab;
+  touch-action: none;
+}
+.sc-model:active {
+  cursor: grabbing;
+}
+.sc-compare small,
+.sc-maps small {
+  text-align: center;
+}
+.sc-map {
+  max-width: 365px;
+  aspect-ratio: 1;
+  cursor: crosshair;
+}
+.sc-key {
+  width: min(100%, 450px);
+  margin: auto;
+  color: var(--sc-label);
+  font-size: 12px;
+}
+.sc-key i {
+  display: block;
+  flex: 1;
+  height: 10px;
+  border-radius: 6px;
+  background: linear-gradient(
+    to right,
+    #440154,
+    #472d7b,
+    #3b528b,
+    #2c728e,
+    #21918c,
+    #28ae80,
+    #5ec962,
+    #addc30,
+    #fde725
+  );
+}
+.sc-level {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 62px minmax(120px, 1fr) minmax(0, 1.3fr);
+  gap: 12px;
+}
+.sc-level b {
+  text-align: right;
+  color: var(--sc-label);
+}
+.sc-orbitals {
+  justify-content: center;
+  flex-wrap: nowrap;
+}
+.sc-orbitals span {
+  flex: 1;
+  max-width: 48px;
+  height: 27px;
+  text-align: center;
+  border-bottom: 3px solid var(--sc-teal);
+  font-size: 17px;
+  font-weight: bold;
+  color: var(--accent);
+}
+@media (max-width: 1020px) {
+  .sc-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sc-setup > .sc-stack {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: center;
+  }
+}
+@media (max-width: 660px) {
+  .sc-setup > .sc-stack,
+  .sc-double {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sc-quads {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .sc-level {
+    grid-template-columns: 55px minmax(0, 1fr);
+  }
+  .sc-level small {
+    grid-column: 2;
+  }
+}
+
+/* Shared annotations in Molecules, Monitor and archived structures. */
+.scene-ruler {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 14px 0;
+  font-size: 14px;
+  border-top: 1px solid var(--line);
+  color: var(--ink);
+}
+.scene-ruler .sr-controls,
+.scene-ruler .sr-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.scene-ruler .sr-controls button,
+.scene-ruler .sr-row button {
+  min-height: 30px;
+  padding: 6px 9px;
+  font-size: 13px;
+  line-height: 1.25;
+}
+.scene-ruler button[aria-pressed="true"] {
+  background: var(--night-aqua-fill, #e7f7f4);
+  border-color: var(--night-teal, #006a65);
+  color: var(--night-teal, #006a65);
+}
+.scene-ruler .sr-controls input {
+  width: 184px;
+  max-width: 100%;
+  border-radius: 8px;
+  padding: 7px;
+  font-size: 13px;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+.scene-ruler .sr-row {
+  padding: 5px;
+  border-left: 4px solid;
+  background: var(--bg);
+  border-radius: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.scene-ruler .sr-row button:last-child {
+  margin-left: auto;
+}
+.scene-ruler small {
+  font-size: 12px;
+  color: var(--night-body, #3b536a);
+  overflow-wrap: anywhere;
+}
+.cr-mol-view > .scene-ruler,
+.cm-grid .scene-ruler {
+  padding: 12px 16px;
+}
