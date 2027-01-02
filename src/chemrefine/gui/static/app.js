@@ -2560,24 +2560,28 @@ function desktopStart() {
       this.showHomeMolecule();
     },
     showHomeMolecule() {
-      const row = this.recommendedStudy();
-      if (!row?.xyz || this.page !== "home") return;
+      if (this.page !== "home") return;
       this.$nextTick?.(() => {
-        if (this.page === "home" && this.$refs?.homeImage && this.home.goal !== "quantum") {
+        const row = this.recommendedStudy();
+        if (this.page === "home" && this.$refs?.homeImage && row?.xyz) {
           this.plotHomeSeed(row.xyz);
         }
       });
     },
     plotHomeSeed(text) {
-      const lines = text.split("\n").slice(2);
-      const frame = { symbols: [], positions: [] };
-      for (const line of lines) {
-        const [symbol, x, y, z] = line.trim().split(/\s+/);
-        if (!z) continue;
-        frame.symbols.push(symbol);
-        frame.positions.push([x, y, z].map(Number));
-      }
-      this.drawMolecule("homeImage", frame, true);
+      const points = this.seedPoints(text);
+      // The same first frame and 3D distances as the library. Rotation changes
+      // only the camera, never which atoms are connected.
+      this.drawMolecule(
+        "homeImage",
+        {
+          symbols: points.map((a) => a.el),
+          positions: points.map((a) => [a.x, a.y, a.z]),
+          guides: this.seedGuides(points),
+          preview: this.seedView(points, true),
+        },
+        true,
+      );
     },
     async homeSnapshot() {
       const seq = ++this.home.request;
@@ -2676,7 +2680,7 @@ function moleculeScenes() {
       pz = z * Math.cos(a) - x * Math.sin(a);
     return [px, y * Math.cos(b) - pz * Math.sin(b), y * Math.sin(b) + pz * Math.cos(b)];
   };
-  function render(entry, chemistry) {
+  function render(entry, chemistry, dark) {
     const { canvas, frame, selected, cam, labels } = entry;
     const rect = canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
@@ -2691,7 +2695,7 @@ function moleculeScenes() {
     canvas.height = Math.round(h * ratio);
     const ctx = canvas.getContext("2d");
     ctx.scale(ratio, ratio);
-    const positions = frame.positions,
+    const positions = frame.preview?.map((a) => [a.x, a.y, a.z]) ?? frame.positions,
       extent = positions.length;
     if (!extent) {
       entry.atoms = [];
@@ -2713,18 +2717,40 @@ function moleculeScenes() {
       cam.radius = radius;
       const spans = [0, 1, 2].map((k) => base.reduce((m, p) => Math.max(m, Math.abs(p[k])), 0));
       cam.side = spans[0] < radius * 0.12 && spans[2] > spans[0];
-      if (cam.side) {
+      if (frame.preview) {
+        cam.side = false;
+        cam.yaw = 0;
+        cam.pitch = 0;
+      } else if (cam.side) {
         cam.yaw = -0.16;
         cam.pitch = 0.12;
       }
     }
-    const scale = (Math.min(w * 0.89, h * 0.98) * cam.zoom) / (2 * (cam.radius + 0.38));
-    const atoms = base.map((p, i) => {
-      const [x, y, z] = project(cam.side ? [p[1], p[2], p[0]] : p, cam);
+    const projected = base.map((p) => project(cam.side ? [p[1], p[2], p[0]] : p, cam));
+    let scale = (Math.min(w * 0.89, h * 0.98) * cam.zoom) / (2 * (cam.radius + 0.38));
+    if (frame.preview) {
+      // Fit the wide Home card to the visible silhouette, including atom rims.
+      // Cap the magnification when rotating an elongated structure end-on.
+      const fit = (points) =>
+        Math.min(
+          ...[w, h].map((size, axis) => {
+            const half = Math.max(...points.map((p) => Math.abs(p[axis])));
+            return (0.9 * size) / (2 * (half + 0.52));
+          }),
+        );
+      scale = Math.min(fit(projected), fit(base)) * cam.zoom;
+    }
+    const atoms = projected.map(([x, y, z], i) => {
       const symbol = frame.symbols[i];
       const [, r, color] = chemistry.elements[symbol] || [0, 0.75, "#8898a8"];
       const tint =
-        { C: "#47627a", O: "#e63e43", N: "#3864cb", H: "#f1f6fc", S: "#efbe37" }[symbol] || color;
+        {
+          C: dark ? "#829cb6" : "#47627a",
+          O: "#e63e43",
+          N: dark ? "#598aff" : "#3864cb",
+          H: "#f1f6fc",
+          S: "#efbe37",
+        }[symbol] || color;
       return {
         i,
         symbol,
@@ -2732,13 +2758,17 @@ function moleculeScenes() {
         y: h / 2 - y * scale,
         z,
         tint,
-        size: Math.max(1.25, (0.125 + Math.min(r, 1.6) * 0.31) * scale),
+        size: Math.max(
+          1.25,
+          (frame.preview ? frame.preview[i].size * 0.9 : 0.125 + Math.min(r, 1.6) * 0.31) * scale,
+        ),
       };
     });
-    // Only a frame with explicit connectivity can supply bonds. XYZ contains positions.
+    // Only Home and archive previews supply distance guides. An explicit bond
+    // list, including an empty one, always wins.
     ctx.lineCap = "round";
     const layers = atoms.map((a) => ({ z: a.z, a }));
-    for (const [i, j] of frame.bonds || []) {
+    for (const [i, j] of frame.bonds ?? frame.guides ?? []) {
       const a = atoms[i],
         b = atoms[j];
       // Draw the bond just behind the farther endpoint to preserve both atom rims.
@@ -2750,16 +2780,16 @@ function moleculeScenes() {
         const [a, b] = layer.bond;
         const shade = ctx.createLinearGradient(a.x, a.y, b.x, b.y);
         shade.addColorStop(0, a.tint);
-        shade.addColorStop(0.45, "#92a7b9");
-        shade.addColorStop(0.55, "#92a7b9");
+        shade.addColorStop(0.45, dark ? "#d3e8fa" : "#92a7b9");
+        shade.addColorStop(0.55, dark ? "#d3e8fa" : "#92a7b9");
         shade.addColorStop(1, b.tint);
         ctx.beginPath();
         ctx.moveTo(a.x, a.y);
         ctx.lineTo(b.x, b.y);
-        ctx.lineWidth = Math.max(1.5, 0.146 * scale);
-        ctx.strokeStyle = "#647f99";
+        ctx.lineWidth = Math.max(frame.preview ? 3 : 1.5, 0.17 * scale);
+        ctx.strokeStyle = dark ? "#91b4d0" : "#58758e";
         ctx.stroke();
-        ctx.lineWidth = Math.max(1, 0.127 * scale);
+        ctx.lineWidth = Math.max(frame.preview ? 2 : 1, 0.13 * scale);
         ctx.strokeStyle = shade;
         ctx.stroke();
         continue;
@@ -2834,14 +2864,14 @@ function moleculeScenes() {
       const cam = (!reset && scenes.get(id)?.cam) || fresh();
       const entry = { canvas, frame, cam, selected, labels, atoms: [] };
       scenes.set(id, entry);
-      render(entry, this.chemistry);
+      render(entry, this.chemistry, this.theme === "dark");
     },
     fitMolecule(id, zoom = 0) {
       const entry = scenes.get(id);
       if (!entry) return;
       if (zoom) entry.cam.zoom = Math.max(0.3, Math.min(entry.cam.zoom * zoom, 6));
       else entry.cam = fresh();
-      render(entry, this.chemistry);
+      render(entry, this.chemistry, this.theme === "dark");
     },
     rotateStart(id, e) {
       const obj = scenes.get(id);
@@ -2857,7 +2887,7 @@ function moleculeScenes() {
       obj.cam.pitch -= (e.clientY - drag.y) * 0.014;
       drag.x = e.clientX;
       drag.y = e.clientY;
-      render(obj, this.chemistry);
+      render(obj, this.chemistry, this.theme === "dark");
     },
     rotateEnd(id, e) {
       const obj = scenes.get(id),
@@ -2881,7 +2911,8 @@ function moleculeScenes() {
     },
     redrawScenes() {
       for (const item of scenes.values())
-        if (item.canvas.isConnected && item.canvas.offsetWidth) render(item, this.chemistry);
+        if (item.canvas.isConnected && item.canvas.offsetWidth)
+          render(item, this.chemistry, this.theme === "dark");
     },
     measureAtoms(points) {
       const [a, b, c, d] = points;
@@ -3670,7 +3701,16 @@ function resultExplorer() {
     },
     plotGeometry(id, row, reset) {
       if (row?.symbols?.length && row.symbols.length <= 1500) {
-        this.drawMolecule(id, { symbols: row.symbols, positions: row.positions_angstrom }, reset);
+        const { symbols, positions_angstrom: positions, bonds } = row;
+        const guides =
+          bonds ??
+          this.seedGuides(
+            symbols.map((el, i) => {
+              const [x, y, z] = positions[i];
+              return { el, x, y, z, radius: this.chemistry.elements[el]?.[1] };
+            }),
+          );
+        this.drawMolecule(id, { symbols, positions, guides }, reset);
       }
     },
     paintResult(reset = false) {
@@ -3786,7 +3826,10 @@ function builder() {
     async toggleTheme() {
       this.setTheme(this.theme === "dark" ? "light" : "dark");
       this.themeNotice = "";
-      this.$nextTick?.(() => this.plotSeries());
+      this.$nextTick?.(() => {
+        this.redrawScenes();
+        this.plotSeries();
+      });
       if (!this.desktopMode) {
         storage("localStorage", "setItem", "cr-theme", this.theme);
         return;
@@ -6578,7 +6621,7 @@ function builder() {
         this.library.copying = false;
       }
     },
-    // Library thumbnails only. Use the Geometry viewer's 3D distance criterion before
+    // Display guides only. Use the Geometry viewer's 3D distance criterion before
     // projecting the first frame. These guides never become model bonds or bond orders.
     seedGuides(atoms) {
       const pairs = [];
@@ -6595,9 +6638,8 @@ function builder() {
       }
       return pairs;
     },
-    // The thumbnail cannot be rotated by hand. Prefer a view where the spheres
-    // do not eclipse one another or hide a bond end-on (e.g. the water seed).
-    seedView(points) {
+    // Prefer a view where spheres do not eclipse one another or hide a bond end-on.
+    seedView(points, wide = false) {
       const views = [
         [0.64, -0.93],
         [0.64, 0.93],
@@ -6607,6 +6649,13 @@ function builder() {
         [0, Math.PI / 2],
         [Math.PI / 2, 0],
       ];
+      if (wide) {
+        // A few axis-aligned views leave the bridged ring almost end-on.
+        // Sample a hemisphere once per Home example, never during a drag.
+        const turn = Math.PI * (3 - Math.sqrt(5));
+        const samples = 160;
+        for (let i = 1; i <= samples; i++) views.push([i * turn, Math.asin(i / samples)]);
+      }
       let best = points,
         leastOverlap = Infinity;
       for (const [yaw, pitch] of views) {
@@ -6633,7 +6682,46 @@ function builder() {
           if (!overlap) break;
         }
       }
-      return best;
+      if (!wide || best.length < 2) return best;
+      // Align the long axis with the wide preview by rotating the entire view.
+      const cx = best.reduce((sum, p) => sum + p.x, 0) / best.length;
+      const cy = best.reduce((sum, p) => sum + p.y, 0) / best.length;
+      let xx = 0,
+        xy = 0,
+        yy = 0;
+      for (const p of best) {
+        xx += (p.x - cx) ** 2;
+        xy += (p.x - cx) * (p.y - cy);
+        yy += (p.y - cy) ** 2;
+      }
+      const angle = Math.atan2(2 * xy, xx - yy) / 2;
+      const c = Math.cos(angle),
+        s = Math.sin(angle);
+      return best.map((p) => ({ ...p, x: p.x * c + p.y * s, y: p.y * c - p.x * s }));
+    },
+    seedPoints(xyz) {
+      if (!xyz) return [];
+      const dark = this.theme === "dark";
+      const colors = {
+        H: "#e7edf3",
+        O: "#db5056",
+        N: "#457ad7",
+        C: dark ? "#829cb6" : "#415970",
+        Cl: "#309665",
+        P: "#ed923d",
+        Fe: "#ad634d",
+      };
+      const lines = xyz.split("\n");
+      const count = Number(lines[0]);
+      if (!Number.isInteger(count) || count < 1 || count + 2 > lines.length) return [];
+      const points = lines.slice(2, count + 2).map((line) => {
+        const [el, ...coords] = line.trim().split(/\s+/);
+        const [x, y, z] = coords.map(Number);
+        const [, radius, tint] = this.chemistry.elements[el] || [];
+        const size = el === "H" ? 0.205 : 0.32;
+        return { el, x, y, z, radius, size, color: colors[el] || tint || "#7395ac" };
+      });
+      return points.every((a) => [a.x, a.y, a.z].every(Number.isFinite)) ? points : [];
     },
     drawSeed(xyz) {
       if (!xyz) return;
@@ -6642,26 +6730,8 @@ function builder() {
       const { width, height } = canvas;
       ctx.clearRect(0, 0, width, height);
       const dark = this.theme === "dark";
-      const colors = {
-        H: "#e7edf3",
-        O: "#db5056",
-        N: "#457ad7",
-        C: "#415970",
-        Cl: "#309665",
-        P: "#ed923d",
-        Fe: "#ad634d",
-      };
-      const lines = xyz.split("\n");
-      const count = Number(lines[0]);
-      if (!Number.isInteger(count) || count < 1 || count + 2 > lines.length) return;
-      const points = lines.slice(2, count + 2).map((line) => {
-        const [el, ...coords] = line.trim().split(/\s+/);
-        const [x, y, z] = coords.map(Number);
-        const [, radius, tint] = this.chemistry.elements[el] || [];
-        const size = el === "H" ? 0.205 : 0.32;
-        return { el, x, y, z, radius, size, color: colors[el] || tint || "#7395ac" };
-      });
-      if (points.some((a) => ![a.x, a.y, a.z].every(Number.isFinite))) return;
+      const points = this.seedPoints(xyz);
+      if (!points.length) return;
       const atoms = this.seedView(points);
       const guides = this.seedGuides(points).map(([i, j]) => [atoms[i], atoms[j]]);
       atoms.sort((a, b) => a.z - b.z);

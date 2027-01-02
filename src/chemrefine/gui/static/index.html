@@ -293,8 +293,8 @@
       </fieldset>
       <article class="sheet cr-recommendation">
         <div class="cr-demo" x-show="recommendedStudy()?.xyz">
-          <canvas width="640" height="220" x-ref="homeImage" aria-label="Example structure" @pointerdown="rotateStart('homeImage',$event)" @pointermove="rotateView('homeImage',$event)" @pointerup="rotateEnd('homeImage',$event)" @pointercancel="rotateEnd('homeImage',$event)"></canvas>
-          <span class="cr-caption" x-text="recommendedStudy()?.system"></span>
+          <canvas width="640" height="220" x-ref="homeImage" aria-label="Example structure with inferred bonds for display only" @pointerdown="rotateStart('homeImage',$event)" @pointermove="rotateView('homeImage',$event)" @pointerup="rotateEnd('homeImage',$event)" @pointercancel="rotateEnd('homeImage',$event)"></canvas>
+          <span class="cr-caption" x-text="(recommendedStudy()?.system || 'Example')+' · inferred bonds'"></span>
           <span class="cr-gesture">Drag to rotate</span>
         </div>
         <div class="cr-recommendation-body">

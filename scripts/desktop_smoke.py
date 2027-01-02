@@ -10,6 +10,82 @@ from typing import Any
 from unittest.mock import patch
 
 
+def _check_home_preview(window: Any) -> None:
+    """Exercise the real Home canvas and footer in both palettes, without saving preferences."""
+    # The pinned click-reaction example has 31 atoms and 32 display sticks.
+    # Count the finished gradient strokes, excluding their solid outlines.
+    for _ in range(150):
+        if window.evaluate_js(
+            """(() => {
+                const ui = window.Alpine?.$data(document.body);
+                const button = Array.from(document.querySelectorAll('.cr-objective'))
+                  .find(b => b.querySelector('b')?.textContent === 'Reaction paths');
+                if (!button || !ui?.chemistry?.elements?.C ||
+                    !ui.library.rows.some(r => r.id === 'transition-state' && r.xyz)) return false;
+                button.click();
+                return true;
+            })()"""
+        ):
+            break
+        time.sleep(0.1)
+    else:
+        raise RuntimeError("Missing reaction example on Home.")
+    for _ in range(150):
+        result = window.evaluate_js(
+            r"""(() => {
+                const ui = Alpine.$data(document.body);
+                const card = document.querySelector('.cr-demo');
+                const canvas = card.querySelector('canvas');
+                const caption = card.querySelector('.cr-caption');
+                const hint = card.querySelector('.cr-gesture');
+                if (!canvas.offsetHeight || !caption.textContent.includes('Click reaction'))
+                    return null;
+                const ctx = canvas.getContext('2d'), initial = ui.theme;
+                const stroke = ctx.stroke;
+                let sticks = 0;
+                ctx.stroke = function(...args) {
+                    if (this.strokeStyle instanceof CanvasGradient) sticks++;
+                    return stroke.apply(this, args);
+                };
+                const lum = color => {
+                    const rgb = color.match(/[\d.]+/g).map(Number);
+                    if (rgb.length !== 3) return NaN;
+                    const [r,g,b] = rgb.map(x => x / 255).map(x =>
+                        x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4);
+                    return 0.2126*r + 0.7152*g + 0.0722*b;
+                };
+                try {
+                    for (const mode of ['light','dark']) {
+                        ui.setTheme(mode);
+                        sticks = 0;
+                        ui.redrawScenes();
+                        if (sticks !== 32) return mode + ' reaction bonds: ' + sticks;
+                        const bottom = canvas.getBoundingClientRect().bottom;
+                        for (const el of [caption, hint]) {
+                            if (!el.offsetWidth || el.getBoundingClientRect().top < bottom)
+                                return mode + ' hidden or overlapping ' + el.className;
+                            const css = getComputedStyle(el);
+                            const a = lum(css.color), b = lum(css.backgroundColor);
+                            const ratio = (Math.max(a,b) + .05) / (Math.min(a,b) + .05);
+                            if (!(ratio >= 4.5)) return mode + ' contrast: ' + el.className;
+                        }
+                    }
+                    return 'ok';
+                } finally {
+                    ctx.stroke = stroke;
+                    ui.setTheme(initial);
+                    ui.chooseObjective('energy');
+                }
+            })()"""
+        )
+        if result is not None:
+            if result != "ok":
+                raise RuntimeError(f"Invalid Home preview: {result}")
+            return
+        time.sleep(0.1)
+    raise RuntimeError("Reaction preview did not render.")
+
+
 def main() -> None:
     """Exercise private-mode WebKit with the real launcher, listener and installed assets."""
     with tempfile.TemporaryDirectory() as temp:
@@ -95,6 +171,8 @@ def main() -> None:
                             "location.search === '' && location.hash === ''"
                         ):
                             wait_for("Start a study")
+                            stage[0] = "Home reaction preview"
+                            _check_home_preview(window)
                             select("Prepare molecule")
                             select("Load water")
                             wait_for("parity consistent")

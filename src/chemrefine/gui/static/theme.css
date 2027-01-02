@@ -8,6 +8,7 @@
   --night-bg: #0d1620;
   --night-panel: #152231;
   --night-layer: #1e2e41;
+  --night-grid: #8fb0cb42;
   --night-hover: #263a50;
   --night-focus: #204261;
   --night-edge: #32475b;
@@ -91,7 +92,7 @@
 }
 :root[data-theme="dark"] :is(.preview-top, .ms-scene) {
   background:
-    radial-gradient(#8fb0cb42 0.85px, transparent 1px) 0 0 / 18px 18px,
+    radial-gradient(var(--night-grid) 0.85px, transparent 1px) 0 0 / 18px 18px,
     linear-gradient(115deg, #142c3a, #1e344b);
 }
 

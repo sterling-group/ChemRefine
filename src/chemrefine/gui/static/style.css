@@ -1014,7 +1014,7 @@ body:has(.workspace:not([style*="display: none"]))::before {
 }
 .arrow {
   font-size: 23px;
-  color: var(--night-muted, #6888a5);
+  color: var(--night-muted, #506d84);
   font-weight: 400;
 }
 .catalog-icon {
@@ -3573,7 +3573,7 @@ button.add-role {
     display: flex;
     align-items: center;
     gap: 12px;
-    color: var(--night-muted, #637c8e);
+    color: var(--muted);
     font-size: 13px;
   }
   .cr-location b {
@@ -3582,7 +3582,7 @@ button.add-role {
   .cr-desktop .cr-group,
   .cr-desktop .cr-build {
     display: block;
-    color: var(--night-muted, #647b8f);
+    color: var(--muted);
     padding: 17px 11px 5px;
     font-size: 10.5px;
     font-weight: 680;
@@ -3834,21 +3834,33 @@ button.add-role {
   position: relative;
   overflow: hidden;
   background-color: var(--night-layer, #f4f9fc);
-  background-image: radial-gradient(#c9dbe484 0.8px, transparent 1px);
+  background-image: radial-gradient(var(--night-grid, #c9dbe484) 0.8px, transparent 1px);
   background-size: 18px 18px;
 }
+/* Reserve the entire first row for the molecule, even when labels wrap. */
 .cr-demo {
-  min-height: 148px;
-  height: 174px;
-  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(200px, 1fr) auto;
+  flex: 1 0 auto;
   border-bottom: 1px solid var(--night-rule, #dce9ee);
   background-color: var(--night-layer, #ecf5f8);
 }
-.cr-demo canvas,
+.cr-demo canvas {
+  display: block;
+  grid-column: 1 / -1;
+  contain: size;
+  min-width: 0;
+  min-height: 0;
+}
 .cr-scene canvas,
 .cr-result-scene canvas {
   position: absolute;
   inset: 0;
+}
+.cr-demo canvas,
+.cr-scene canvas,
+.cr-result-scene canvas {
   width: 100%;
   height: 100%;
   cursor: grab;
@@ -3861,25 +3873,37 @@ button.add-role {
 }
 .cr-caption,
 .cr-gesture {
-  position: absolute;
-  left: 14px;
-  bottom: 11px;
-  font-size: 11px;
+  background: var(--panel);
   color: var(--night-body, #38536c);
   letter-spacing: 0.15px;
   pointer-events: none;
   font-weight: 620;
-  background: #f7fcffdd;
+  overflow-wrap: anywhere;
+}
+.cr-scene .cr-caption,
+.cr-result-scene .cr-caption {
+  position: absolute;
+  left: 14px;
+  bottom: 11px;
+  font-size: 11px;
   padding: 3px 7px;
   border-radius: 5px;
   max-width: 65%;
-  overflow-wrap: anywhere;
 }
-.cr-gesture {
-  left: auto;
-  right: 14px;
-  color: var(--night-muted, #587286);
+.cr-demo .cr-caption,
+.cr-demo .cr-gesture {
+  display: flex;
+  align-items: center;
+  border-top: 1px solid var(--line);
+  padding: 7px 14px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+.cr-demo .cr-gesture {
+  color: var(--muted);
   font-weight: 500;
+  padding-left: 0;
+  white-space: nowrap;
 }
 .cr-recommendation-body {
   padding: 19px 21px 20px;
@@ -4092,9 +4116,6 @@ button.add-role {
   .cr-recommendation-body {
     padding: 16px;
   }
-  .cr-demo {
-    min-height: 170px;
-  }
   .cr-cloud .desk-layout {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -4123,8 +4144,7 @@ button.add-role {
   .cr-line {
     flex-wrap: wrap;
   }
-  .cr-objective small,
-  .cr-gesture {
+  .cr-objective small {
     display: none;
   }
   #workspace .cr-objective {
@@ -4133,7 +4153,7 @@ button.add-role {
   .cr-choices {
     gap: 9px;
   }
-  .cr-caption {
+  .cr-scene .cr-caption {
     max-width: 90%;
   }
 }
