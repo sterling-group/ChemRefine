@@ -1,0 +1,47 @@
+.atomistic .atm-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 114px), 1fr));
+  align-items: end;
+  gap: 12px;
+}
+.atomistic input[type="number"] {
+  box-sizing: border-box;
+  width: 100%;
+  display: block;
+  font: inherit;
+  font-weight: 400;
+  padding: 9px;
+  border: 1px solid var(--w-edge);
+  border-radius: 8px;
+  color: var(--w-ink);
+  background: var(--w-fill);
+  margin-top: 6px;
+}
+.atomistic input.atm-rate {
+  width: 62px;
+  display: inline;
+  margin-top: 0;
+}
+.atomistic .atm-review {
+  padding: 16px;
+  border-radius: 10px;
+  background: var(--w-active);
+}
+.atomistic .atm-leaders {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-height: 230px;
+  overflow: auto;
+}
+.ws.atomistic textarea {
+  font:
+    12px / 1.5 ui-monospace,
+    monospace;
+}
+.atomistic .ws-row b {
+  font-variant-numeric: tabular-nums;
+}
+.atomistic .ws-box {
+  gap: 14px;
+}

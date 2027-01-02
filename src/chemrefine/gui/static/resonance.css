@@ -1,0 +1,66 @@
+.resonance canvas {
+  width: 100%;
+  height: auto;
+  border-radius: 10px;
+}
+.resonance textarea {
+  font: 12px / 1.55 var(--mono);
+  resize: vertical;
+}
+.resonance input[type="number"] {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  margin-top: 6px;
+  background: var(--w-fill);
+  color: var(--w-ink);
+  border: 1px solid var(--w-edge);
+  padding: 8px;
+  border-radius: 8px;
+}
+.resonance small {
+  overflow-wrap: anywhere;
+}
+.rx-pair {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.rx-sites {
+  overflow: auto;
+  max-height: 260px;
+}
+.rx-site {
+  font-size: 13px;
+  padding: 7px 0;
+  display: grid;
+  align-items: center;
+  grid-template-columns: 18% 1fr 25%;
+  gap: 12px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.rx-site strong {
+  text-align: left;
+}
+.rx-bar {
+  height: 10px;
+  position: relative;
+  background: var(--night-layer, #eef4f8);
+  border-radius: 4px;
+}
+.rx-bar i {
+  position: absolute;
+  height: 100%;
+  border-radius: 4px;
+}
+.rx-bar .positive {
+  background: var(--w-teal);
+  left: 50%;
+}
+.rx-bar .negative {
+  background: #c36531;
+  right: 50%;
+}

@@ -265,7 +265,7 @@ function guidedTutorials() {
       const term = this.lessonStep().control;
       const targets = [
         ...document.querySelectorAll(
-          "header button.theme-switch, #workspace button, #workspace [aria-label], #workspace summary, #workspace label, #workspace h2, #workspace h3, #workspace strong, main button, main summary, main label, main h2, main h3",
+          "header button.theme-switch, .nv-toolbar button, .nv-dock [aria-label], .nv-dock button, .nv-dock label, #workspace button, #workspace [aria-label], #workspace summary, #workspace label, #workspace h2, #workspace h3, #workspace strong, main button, main summary, main label, main h2, main h3",
         ),
       ];
       // All targets are labels, never typed form values. A match only scrolls
@@ -2307,6 +2307,812 @@ function lessonChapters() {
         ],
       ],
       "Which terms came from vibrations and which were supplied separately? A transition-state estimate alone cannot establish tunneling.",
+    ],
+    [
+      "102",
+      "protocols",
+      "Review a composite water calculation",
+      "Local",
+      [
+        [
+          "Water",
+          "In a practice draft open Prepare workflow. Select Water with charge 0 and multiplicity 1. Keep the native engine.",
+        ],
+        [
+          "Protocol",
+          "Choose Optimize → frequencies → single point. Use PBE for geometry and modes and PBE0 for the final energy. Leave both bases on auto.",
+        ],
+        [
+          "Review inputs",
+          "Review the three stages. Compare the resolved orbital bases and the core model for each element. Check CPU cores and memory per rank.",
+        ],
+        [
+          "File to inspect",
+          "Read the templates and a rendered example. Find the geometry reference and compare the method at each stage. Stop before saving.",
+        ],
+      ],
+      "Which stage supplies the final energy? Which output would you inspect to check the character of the optimized structure?",
+    ],
+    [
+      "103",
+      "protocols",
+      "Check solvation, auxiliary bases and correlated refinement",
+      "Local",
+      [
+        [
+          "Water",
+          "Use the neutral singlet water example with the native composite protocol. Choose an automatic basis for the final energy.",
+        ],
+        [
+          "C-PCM solvent",
+          "Choose water as the continuum. Set Waters to add to 2. Review inputs and find the solvent assembly before the optimization.",
+        ],
+        [
+          "Single-point method",
+          "Select RI-B2PLYP. Review again and identify the auxiliary correlation basis in the final stage.",
+        ],
+        [
+          "Single-point method",
+          "Switch to DLPNO-CCSD(T), review and locate TightPNO. Check resource notes and the singlet restriction. Leave the plan unsaved.",
+        ],
+      ],
+      "How many atoms are added as explicit solvent? Explain why a continuum setting, a cluster geometry and an energy refinement answer different questions.",
+    ],
+    [
+      "104",
+      "protocols",
+      "Inspect a GPU single point before choosing a target",
+      "Local",
+      [
+        [
+          "Engine",
+          "Select the GPU option for neutral singlet water. Check which protocol and solvent options remain available.",
+        ],
+        [
+          "Single-point method",
+          "Select PBE0 with def2-SVP. Review the inputs and find the density-fitting and CUDA settings.",
+        ],
+        [
+          "Generated files",
+          "Inspect the generated script and workflow. Identify the GPU requirement and the CPU core budget. Stop before saving.",
+        ],
+      ],
+      "What separate evidence would confirm that a compatible device and runtime are available? Generating a script does not reserve hardware.",
+    ],
+    [
+      "105",
+      "protocols",
+      "Check SCF termination and review a recovery plan",
+      "Evidence",
+      [
+        [
+          "Analyze output",
+          "Choose one completed or failed native job. Open its output or paste its log. Keep unrelated jobs separate.",
+        ],
+        [
+          "Analyze log",
+          "Compare termination, SCF and optimization verdicts. Distinguish electronic energy, zero-point correction and free energy. Check any imaginary modes.",
+        ],
+        [
+          "Convergence history",
+          "If present, compare the last SCF trace and the geometry gradient. Check the displayed history against the end of the original file.",
+        ],
+        [
+          "Review SCF recovery",
+          "For a reported SCF failure only, match the current native plan to the source job before reviewing recovery. Inspect the changed iteration settings and stop before saving.",
+        ],
+      ],
+      "Which evidence would you need before trusting an energy from this log? Preserve the failed job separately from any proposed rerun.",
+    ],
+    [
+      "106",
+      "metal-lab",
+      "Balance oxidation states and couple two iron spins",
+      "Local",
+      [
+        [
+          "Oxidation & spin",
+          "Enter Fe, ligand charges 0 0 0 0 -1 -1 and total charge 0. Choose Enumerate. Verify Fe(II), six d electrons and multiplicities 1, 3 and 5.",
+        ],
+        [
+          "Two Fe sites",
+          "Load the two-site example. Select a row with local 2S equal to 4 at both sites. Check the coupled multiplicities.",
+        ],
+        [
+          "Metal sites",
+          "Enter Fe:2/3 Fe:2/3 and change the total charge to 1. Enumerate again. Find both possible orders of oxidation states +2 and +3.",
+        ],
+        [
+          "Use local spins for broken symmetry",
+          "With a matching reviewed sketch, inspect the proposed magnetic sites before using the broken-symmetry solver. Without a matching sketch, stay on the table.",
+        ],
+      ],
+      "Why can a two-site formal assignment give several total spins? The local spin values are hypotheses to test.",
+    ],
+    [
+      "107",
+      "metal-lab",
+      "Distinguish coordination isomers and mirror partners",
+      "Local",
+      [
+        [
+          "Coordination isomers",
+          "Choose an octahedron and enter NH3 NH3 NH3 NH3 Cl Cl. Enumerate and select each row. Locate the two chloride sites.",
+        ],
+        [
+          "Facial / meridional",
+          "Change to the three-and-three example. Compare the trans pairs and decide which arrangement puts all three identical ligands on one face.",
+        ],
+        [
+          "Mirror pair",
+          "Study the tetrahedral A B C D pair. Compare numbered sites and the dashed receding bonds. Follow the mirror numbers in both directions.",
+        ],
+      ],
+      "Can a rigid rotation superimpose the two tetrahedral drawings? Explain why the table keeps both hands.",
+    ],
+    [
+      "108",
+      "metal-lab",
+      "Read a spin-crossover diagram and test an MECP seed",
+      "Engine",
+      [
+        [
+          "Spin crossover",
+          "Use an isolated molecule with two allowed multiplicities. Choose a fixed anchor and list every moving atom, putting the distance partner first.",
+        ],
+        [
+          "Review local calculation",
+          "Choose increasing start and end distances. Check the state order and two energy evaluations per point. Dismiss to stop here, or inspect a completed scan.",
+        ],
+        [
+          "Use selected point as MECP seed",
+          "On a completed scan inspect the signed B minus A gap. Select a nearby sampled geometry if a crossing is bracketed. Transfer it as a seed without launching.",
+        ],
+        [
+          "MECP search",
+          "For an existing search compare the final energy gap, gradient difference and tangent residual. Check whether the optimizer reported a stationary candidate.",
+        ],
+      ],
+      "What evidence distinguishes an interpolated crossing, a stationary point on the seam and a verified minimum on that seam?",
+    ],
+    [
+      "109",
+      "metal-lab",
+      "Select a CASSCF active space with AVAS",
+      "Engine",
+      [
+        [
+          "Active space",
+          "In a fresh practice draft inspect the methylene coordinates. Use HF, STO-3G, charge 0 and multiplicity 1.",
+        ],
+        [
+          "Atomic targets",
+          "Enter C 2p and set the projector threshold to 0.20. Leave CASSCF optimization off. Review the local calculation and dismiss.",
+        ],
+        [
+          "Provenance and evidence",
+          "On a completed selection inspect the retained occupied and virtual blocks. Compare the number of selected orbitals with the active electron count.",
+        ],
+        [
+          "Also optimize with CASSCF",
+          "Check the determinant count and optimization limits. If you have an optimized result, verify that its natural occupations sum to the active electron count.",
+        ],
+      ],
+      "Which orbitals would you add to investigate ligand participation? A converged solution can still depend strongly on the target shells.",
+    ],
+    [
+      "110",
+      "metal-lab",
+      "Audit a ligand dissociation energy",
+      "Engine",
+      [
+        [
+          "Ligand binding",
+          "Start from a complex with explicit H. List the atom rows of one entire ligand, including its hydrogens. Number the first XYZ row 1.",
+        ],
+        [
+          "Ligand charge",
+          "Set the departing charge and the two fragment multiplicities. Verify the remainder charge and whether the fragment spins can couple to the parent.",
+        ],
+        [
+          "Review local calculation",
+          "Check that the two fragments account for every parent atom once. Inspect all three charges, multiplicities and the common method. Dismiss without starting.",
+        ],
+        [
+          "Provenance and evidence",
+          "For a completed result, subtract the parent energy from the two fragment energies combined. Compare its sign with the reported binding energy.",
+        ],
+      ],
+      "Which relaxation, basis-set and environmental corrections would you need before comparing this vertical difference with a measured dissociation energy?",
+    ],
+    [
+      "111",
+      "metal-lab",
+      "Interpret singlet–triplet spin-orbit coupling",
+      "Evidence",
+      [
+        [
+          "SOC input",
+          "Use a known closed-shell singlet. Choose a root count and prepare the standalone input. Identify the directive requesting spin-orbit coupling.",
+        ],
+        [
+          "SOC analysis",
+          "Identify a completed external job by source, version and method. Paste only the SOCME table, including its title, units and Cartesian header.",
+        ],
+        [
+          "Analyze coupling",
+          "Check the Z, X, Y order. For one pair, square and sum all six real and imaginary components, then take the square root. Compare with Norm.",
+        ],
+        [
+          "Add note",
+          "Verify the selected triplet and singlet roots against the full output. Check that the RMS coupling is the norm divided by the square root of three.",
+        ],
+      ],
+      "What assumption about the triplet sublevels enters the RMS value? Which parts of a transition rate are absent from this table?",
+    ],
+    [
+      "112",
+      "flow",
+      "Trace a conditional conformer workflow",
+      "Local",
+      [
+        [
+          "Butane example",
+          "In a practice graph load butane and fit the board. Trace the arrows from Structure through Conformers, Relax and Select.",
+        ],
+        [
+          "Decision",
+          "Select the Decision card on the board. Find the structure-count threshold. Predict which report receives one structure and which receives three.",
+        ],
+        [
+          "Review to here",
+          "Select the Relax card and review to that node. Check the proposed execution order, then dismiss.",
+        ],
+        [
+          "Review graph",
+          "Review the entire graph. Compare its time limit and electronic nodes with the partial review. Dismiss without launching.",
+        ],
+      ],
+      "Does a decision partition individual conformers? Explain how the threshold routes the complete incoming set.",
+    ],
+    [
+      "113",
+      "flow",
+      "Edit connections and check a reusable template",
+      "Local",
+      [
+        [
+          "Butane example",
+          "Use a practice copy of the example. Drag the Ensemble card and confirm that its incoming connection still points to the same report.",
+        ],
+        [
+          "Disconnect",
+          "Select Ensemble and disconnect its incoming edge. Find the yes port on Decision. Choose it, then select Ensemble as the destination.",
+        ],
+        [
+          "Undo",
+          "Undo the new link and redo it. Review the graph to check the restored connection, then dismiss.",
+        ],
+        [
+          "Template name",
+          "Name the practice template and inspect the run limit. JSON includes the source coordinates. Leave Export template untouched until you want a local copy.",
+        ],
+      ],
+      "Which parts of the graph describe execution and which only describe the layout? Explain why reopening a template needs a fresh review.",
+    ],
+    [
+      "114",
+      "flow",
+      "Inspect Builder dependencies and recorded progress",
+      "Evidence",
+      [
+        [
+          "Import Builder",
+          "Start from an existing Builder workflow with at least two stages. Finish any raw text edit, then import it into the canvas.",
+        ],
+        [
+          "Connections",
+          "Select a stage and inspect its scientific roles. Follow both execution order and explicit data links. Check any issues above the board.",
+        ],
+        [
+          "Watch receipts",
+          "For an unchanged saved workflow, compare the receipt status with an existing run. Pause updates after inspecting. No launch is needed.",
+        ],
+        [
+          "Review this step in Builder",
+          "Identify where to return to the saved step to edit the method. Moving the visual card leaves execution order intact.",
+        ],
+      ],
+      "Which statuses describe a plan and which are backed by run receipts?",
+    ],
+    [
+      "115",
+      "landscape",
+      "Plan a two-dimensional torsion surface",
+      "Local",
+      [
+        [
+          "Pentane",
+          "In a practice workspace load pentane and turn on Atom numbers. Trace the two four-atom sequences on the carbon chain.",
+        ],
+        [
+          "Scan setup",
+          "Verify rows 1 2 3 4 for X and 2 3 4 5 for Y. Use 13 points per axis from -170 to 170 degrees.",
+        ],
+        [
+          "Adaptive Gaussian process",
+          "Choose adaptive sampling and set the evaluation budget to 33. Check whether the remaining coordinates can relax.",
+        ],
+        [
+          "Review local scan",
+          "Review the force field and count. Distinguish the 169 grid sites from the budget of 33 evaluations. Stop at review.",
+        ],
+      ],
+      "If every planned evaluation succeeds, how many grid sites still depend on the model? Which coordinates remain constrained?",
+    ],
+    [
+      "116",
+      "landscape",
+      "Check a minimum-barrier grid route",
+      "Evidence",
+      [
+        [
+          "Contours",
+          "Start with a completed adaptive surface. Switch to Contours and inspect a measured site and an estimated site. Check the energy reference.",
+        ],
+        [
+          "Uncertainty",
+          "Inspect the model uncertainty near a ridge. Return to the energy view and compare the same coordinates.",
+        ],
+        [
+          "Set start",
+          "Choose a low-energy site as the start and a second site as the end. Read the relative rise and count estimated cells on the route.",
+        ],
+        [
+          "Inspect highest point",
+          "Check whether the highest point has measured coordinates. Evaluate route would request further calculations. Leave that action for a separate decision.",
+        ],
+      ],
+      "Can the set of grid neighbors or the estimated energies change this route? A sampled maximum alone cannot establish a transition state.",
+    ],
+    [
+      "117",
+      "landscape",
+      "Plot an external potential energy grid",
+      "Evidence",
+      [
+        [
+          "Import an external grid",
+          "Prepare one evenly spaced rectangular table with at least three values on each axis. Keep one method and energy reference throughout.",
+        ],
+        [
+          "Energy grid CSV",
+          "Use the header x,y,energy_kj_mol. Include each coordinate pair exactly once. Record both coordinate units separately.",
+        ],
+        [
+          "Plot grid",
+          "Plot the table and inspect the reference minimum. Compare a relative height with the difference between the two original energy entries.",
+        ],
+        [
+          "Selected grid site",
+          "Select another site. Check whether the source supplies geometry. A scalar grid alone cannot recover atom positions.",
+        ],
+      ],
+      "What belongs in a caption so a reader can reproduce your two axes and energy reference?",
+    ],
+    [
+      "118",
+      "atomistic",
+      "Check an atomistic dynamics time scale",
+      "Local",
+      [
+        [
+          "Water · MMFF94",
+          "Use the water example and show Atom IDs. Verify that rows 1 and 2 define an O–H distance.",
+        ],
+        [
+          "Time step",
+          "Inspect the 0.25 fs integration step, 400 steps and Save every 2. Calculate the elapsed simulation time and spacing between saved frames.",
+        ],
+        [
+          "Friction",
+          "Compare the ensemble shown with positive friction and with zero friction for unbiased dynamics. Restore the example settings.",
+        ],
+        [
+          "Review settings",
+          "Review inferred connectivity, saved frame count and force evaluations. Leave the run unconfirmed.",
+        ],
+      ],
+      "Why is the elapsed time 100 fs while the first and last frames together give 201 saved configurations? Playback speed only changes the display.",
+    ],
+    [
+      "119",
+      "atomistic",
+      "Compare ab initio and learned force models",
+      "Engine",
+      [
+        [
+          "Potential or input",
+          "For neutral singlet water choose the ab initio Hartree–Fock option. Check the basis and the element limits.",
+        ],
+        [
+          "Steps / window",
+          "For an unbiased review set 100 steps, Save every 2 and Discard steps 20. Inspect the number of required gradient evaluations without starting the run.",
+        ],
+        [
+          "Potential or input",
+          "Change to the local machine-learning checkpoint. Check the system charge, spin and element coverage. A missing checkpoint blocks this route.",
+        ],
+        [
+          "Review settings",
+          "If a trusted checkpoint is available, review its recorded identity and training domain. Leave the run unconfirmed.",
+        ],
+      ],
+      "Which evidence would show that the learned forces transfer to your molecule? Compare gradients on matched configurations before relying on a long trajectory.",
+    ],
+    [
+      "120",
+      "atomistic",
+      "Compare metadynamics and umbrella windows",
+      "Engine",
+      [
+        [
+          "Argon",
+          "Load the four-atom argon example. Verify the chosen pair and keep positive friction. Inspect the Lennard-Jones length and energy scales.",
+        ],
+        [
+          "Protocol",
+          "Choose Standard metadynamics. Note the Gaussian height, width and pace. Compare the pace in steps with the time between depositions.",
+        ],
+        [
+          "Window centers",
+          "Change to Umbrella windows. Inspect the ascending distances, spring constant and number of independent windows. Review settings without launching.",
+        ],
+        [
+          "Distance landscape",
+          "On a completed run inspect adjacent overlap and unsampled regions. Compare the effect of changing the equilibration discard in a separate analysis.",
+        ],
+      ],
+      "What prevents you from treating biased occupancy or a short negative-bias trace as a converged free-energy profile?",
+    ],
+    [
+      "121",
+      "atomistic",
+      "Follow a recorded trajectory through clusters",
+      "Evidence",
+      [
+        [
+          "Potential or input",
+          "Choose Analyze recorded XYZ frames and load a small trajectory with fixed atom order and equal spacing. Check the labels in every frame.",
+        ],
+        [
+          "Frame interval",
+          "Enter the saved-frame interval in femtoseconds. Choose the two atom rows, discard count and RMSD clustering cutoff. Review before confirming analysis.",
+        ],
+        [
+          "Time series",
+          "For an analyzed trajectory compare distance with structural drift. Seek a point on the trace and identify the corresponding frame.",
+        ],
+        [
+          "Conformational clusters",
+          "Select a cluster leader and inspect per-atom RMS fluctuations. Check which frames contributed to the counts.",
+        ],
+      ],
+      "What can coordinates alone tell you? Identify the missing energy, ensemble and sampling information before interpreting cluster populations.",
+    ],
+    [
+      "122",
+      "spectroscopy",
+      "Simulate a spin-half EPR spectrum",
+      "Local",
+      [
+        [
+          "EPR",
+          "In a practice draft open EPR and load the illustrative example. Verify the three principal g values and microwave frequency of 9.5 GHz.",
+        ],
+        [
+          "Hyperfine",
+          "Identify the single nucleus with spin 1 and isotropic A of 40 MHz. Compare the projection count with the three possible nuclear spin projections.",
+        ],
+        [
+          "Powder average",
+          "Turn off powder averaging and analyze the spectrum. Repeat with powder averaging enabled. Keep the linewidth and first-derivative setting fixed.",
+        ],
+        [
+          "Atomic spin populations",
+          "Compare the signed site sum with the input populations. Keep that information separate from the g tensor and fitted line shape.",
+        ],
+      ],
+      "Which feature changes with orientation averaging? The simulation uses isotropic hyperfine couplings even when three values are supplied.",
+    ],
+    [
+      "123",
+      "spectroscopy",
+      "Broaden XAS transitions and compare an absorption edge",
+      "Local",
+      [
+        [
+          "X-ray absorption",
+          "Open X-ray absorption and load the example. Verify that the table contains transition energies in eV and oscillator strengths.",
+        ],
+        [
+          "Gaussian FWHM",
+          "Compare the illustrative spectrum at widths of 1.8 and 0.9 eV. Analyze after each change and check the summed strength before alignment.",
+        ],
+        [
+          "External engine data",
+          "For an already sampled spectrum, choose sampled absorption and use ascending energies. Verify the absorbing atom and edge in the source calculation.",
+        ],
+        [
+          "Compare with experiment",
+          "When measurements are available, match units and record any explicit shift. Review shared points, exclusions and amplitude scale before interpreting the residual.",
+        ],
+      ],
+      "Can a chosen axis shift hide an absolute energy error? Report the unshifted peak alongside any comparison.",
+    ],
+    [
+      "124",
+      "spectroscopy",
+      "Inspect infrared and Raman normal modes",
+      "Local",
+      [
+        [
+          "Infrared",
+          "Choose Infrared and load the illustrative Molden example. Find its frequency, intensity and displacement data.",
+        ],
+        [
+          "Analyze spectrum",
+          "Analyze the example and select the line in Peak assignments. Locate the highlighted displacement and check its units.",
+        ],
+        [
+          "Animate mode",
+          "Animate the vibration and adjust Display amplitude. Pause before comparing the two atom positions. The displayed excursion is arbitrary.",
+        ],
+        [
+          "Raman",
+          "Switch to Raman and inspect a compatible example or your own Raman bands. Apply a frequency scale of 0.98, analyze and compare with scale 1.",
+        ],
+      ],
+      "Which setting changes the band position and which only changes the animation? Explain why IR intensities and Raman activities should remain separate.",
+    ],
+    [
+      "125",
+      "spectroscopy",
+      "Compare UV-visible absorption with a measured trace",
+      "Local",
+      [
+        [
+          "UV–Vis",
+          "Choose UV–Vis and load the example. Check whether the imported transitions use energy or wavelength.",
+        ],
+        [
+          "Input axis",
+          "Select eV for a practice table. Enter two lines, 2.5 0.6 and 3.0 0.3, then analyze. Keep the axis shift at zero.",
+        ],
+        [
+          "Peak assignments",
+          "Check that the lower energy appears near 496 nm and the higher one near 413 nm. Change the Gaussian width and compare the two bands.",
+        ],
+        [
+          "Import measured values",
+          "For a compatible measurement use wavelength in nm and a positive signal. Inspect overlap and any shared peak assignments before quoting agreement.",
+        ],
+      ],
+      "Why does a larger energy correspond to a shorter wavelength? Distinguish an assigned transition from the maximum of a broadened band.",
+    ],
+    [
+      "126",
+      "spectroscopy",
+      "Resolve first-order NMR splitting and reference shifts",
+      "Local",
+      [
+        [
+          "NMR",
+          "Choose NMR with Shift as the site value. Enter one practice site as 1.20 3 7:2 and set the spectrometer frequency to 400 MHz.",
+        ],
+        [
+          "Analyze spectrum",
+          "Use a narrow linewidth of 1 Hz. Check the three component strengths and their sum of 3. The coupling is 7 Hz to two equivalent spin-half partners.",
+        ],
+        [
+          "Frequency · MHz",
+          "Change to 800 MHz. Repeat the analysis and compare the component spacing in ppm while keeping J fixed in Hz.",
+        ],
+        [
+          "Site values",
+          "Inspect Shielding and the reference value. Use shielding data only with the matching reference in ppm.",
+        ],
+      ],
+      "What happens to the spacing in ppm when the frequency doubles? Identify the independent-partner assumption in the splitting model.",
+    ],
+    [
+      "127",
+      "spectroscopy",
+      "Check a mass spectrum and fragment hypotheses",
+      "Local",
+      [
+        [
+          "Mass spectrometry",
+          "Load the ethanol example. Inspect the C2H6O composition and signed charge +1. Account for all adduct atoms explicitly for other ions.",
+        ],
+        [
+          "Neutral SMILES",
+          "Compare CCO with the ion formula. Verify the composition before asking for single-bond cleavage candidates.",
+        ],
+        [
+          "Analyze spectrum",
+          "Compare the most-abundant-isotope m/z with the nominal isotope envelope. Check what the centroid of each bin represents.",
+        ],
+        [
+          "Possible fragments",
+          "Choose a proposed product from the list and balance its formula plus the neutral loss against the parent. Inspect the associated cut and any mass error in ppm.",
+        ],
+      ],
+      "Could two structures give the same mass match? A proposed composition and yield are separate questions.",
+    ],
+    [
+      "128",
+      "home",
+      "Find a workspace with the command palette",
+      "Tour",
+      [
+        [
+          "Search",
+          "Open Search with Cmd+K on Mac or Ctrl+K elsewhere using the default shortcuts. Enter energy surfaces. Use the arrow keys to inspect the highlighted result.",
+        ],
+        [
+          "Search",
+          "Press Esc to close the palette without choosing anything. Search again using a molecule name or study title. Distinguish a workspace from a workflow or a saved record.",
+        ],
+        [
+          "Search",
+          "Search for Preferences and shortcuts and open that command. Read the assignments for Compare molecules and Presentation mode. Close with Esc to keep the existing bindings.",
+        ],
+      ],
+      "Which group identifies a workspace destination? Check the highlighted group before pressing Enter, especially when a command can save a session.",
+    ],
+    [
+      "129",
+      "sketch",
+      "Keep two molecular drafts and a study in document tabs",
+      "Tour",
+      [
+        [
+          "Butane",
+          "In a practice session load Butane in the 3D builder. Check the structure before pinning.",
+        ],
+        [
+          "Pin molecule tab",
+          "Pin the molecule, then pin a second copy. Keep the first tab unchanged. In the active copy make one small edit with Move.",
+        ],
+        [
+          "Pin molecule tab",
+          "Switch between the molecule tabs. Verify the two sets of coordinates and return to the original copy.",
+        ],
+        [
+          "Active study",
+          "If you have a practice study, select it in Study desk to open its study tab. Return to the molecule tab and check the selected structure.",
+          "hub",
+        ],
+      ],
+      "Which draft receives your next edit? Keep a session copy of any work you need before closing an inactive molecule tab.",
+    ],
+    [
+      "130",
+      "sketch",
+      "Compare molecules in a linked split view",
+      "Tour",
+      [
+        [
+          "Compare molecules",
+          "Prepare two molecule tabs, then open Compare molecules from the toolbar or use Cmd+J or Ctrl+J with the default bindings.",
+        ],
+        [
+          "View A",
+          "Choose one tab for View A and the other for View B. Use Fit both and enable Atom numbers.",
+        ],
+        [
+          "Link rotation",
+          "Enable Link rotation. Drag one molecule and watch the other turn. Disable linking to inspect one view independently.",
+        ],
+        [
+          "Resize comparison panel",
+          "Drag the panel edge to resize the comparison dock. Try Dock left or Dock right, then restore the original position and width.",
+        ],
+      ],
+      "Can a shared camera establish atom correspondence? Use a mapped overlay for quantitative RMSD comparisons.",
+    ],
+    [
+      "131",
+      "publication",
+      "Undo draft edits and use presentation mode",
+      "Tour",
+      [
+        [
+          "Title",
+          "With a practice report, edit the title and move focus outside the text field. Check which workspace appears in the toolbar history.",
+        ],
+        [
+          "Undo",
+          "Use Cmd+Z or Ctrl+Z to restore the prior title. Add Shift to redo the edit. Inside a text field the editor handles its own history.",
+        ],
+        [
+          "Presentation mode",
+          "Check the draft for private details. Enter Presentation mode from the toolbar or use Cmd+E or Ctrl+E with the default bindings.",
+        ],
+        [
+          "Print proof",
+          "Inspect the panels and captions at presentation size. Use Esc or Exit presentation to return. Some windows cannot enter full screen.",
+        ],
+      ],
+      "Which changes can local history restore? Running jobs, exports and files already saved on disk need separate handling.",
+    ],
+    [
+      "132",
+      "molecules",
+      "From pentane to a surface, study and figure",
+      "Local",
+      [
+        [
+          "SMILES",
+          "Start a practice draft. Choose SMILES in Molecules, enter CCCCC and select Generate 3D. Verify five carbons and twelve hydrogens.",
+        ],
+        [
+          "Edit in 3D",
+          "Choose Edit in 3D to copy the coordinates to the builder. Check the carbon row numbers. The frame arrives without an accepted bond graph.",
+        ],
+        [
+          "Suggest bonds",
+          "Choose Suggest bonds. Check the four C–C and twelve C–H bonds, their orders and the neutral charge. Correct any mismatch before proceeding.",
+          "sketch",
+        ],
+        [
+          "Confirm bonds & charges",
+          "After checking every connection, confirm the bonds and charges. Verify 17 atoms, 16 bonds and no missing hydrogens.",
+          "sketch",
+        ],
+        [
+          "Add panel",
+          "Add the starting molecule to a practice report. Record the carbon row numbers for the two adjacent torsions.",
+          "sketch",
+        ],
+        [
+          "From 3D builder",
+          "Copy the draft into Energy surfaces. Enter four consecutive carbon rows per axis, usually 1 2 3 4 and 2 3 4 5. Set both ranges from -150 to 150 degrees.",
+          "landscape",
+        ],
+        [
+          "Review local scan",
+          "Set five points per axis and turn off adaptive sampling. Review the 25 sites and force field. Stop here for a preview, or choose Calculate surface for the local exercise.",
+          "landscape",
+        ],
+        [
+          "Add panel",
+          "With the completed surface open Contours. Check failed sites, measured coordinates and the relative energy reference before adding the figure.",
+          "landscape",
+        ],
+        [
+          "Add from 3D builder",
+          "Select a practice study. Verify the original pentane is still in the builder. Add it once or select its existing entry in the study.",
+          "hub",
+        ],
+        [
+          "Workspace or note",
+          "Choose Energy surfaces. Check the target molecule and only then use Add record to attach the result. Verify the study revision.",
+          "hub",
+        ],
+        [
+          "Caption",
+          "In Publication, select Selected panels as Evidence. Caption both figures with the input, atom order, degree ranges, method and energy reference.",
+          "publication",
+        ],
+        [
+          "Generate preview",
+          "Review the proof. Identify one low-energy region and explain the limits of the grid. Stop before saving.",
+          "publication",
+        ],
+      ],
+      "Can another reader reconstruct both torsions and locate the observation in your study? Describe a grid maximum as a lead for further testing.",
     ],
   ];
 }

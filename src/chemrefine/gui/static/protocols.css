@@ -1,0 +1,61 @@
+.protocol-page .protocol-path,
+.protocol-page .protocol-notes {
+  display: grid;
+  gap: 8px;
+}
+.protocol-page .protocol-stage {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 14px;
+  padding: 12px 14px;
+  background: var(--night-layer, #f6f9fb);
+  border: 1px solid var(--night-edge, #dbe4ec);
+  box-shadow: none;
+  border-radius: 9px;
+  color: var(--night-ink, #183b58);
+}
+.protocol-page .protocol-stage:hover,
+.protocol-page .protocol-stage[aria-pressed="true"] {
+  background: var(--night-aqua-fill, #e7f6f6);
+  border-color: var(--night-teal, #007a82);
+}
+.protocol-page .protocol-stage > span {
+  background: var(--night-teal, #007a82);
+  color: var(--panel);
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.protocol-page .protocol-notes {
+  border-left: 3px solid var(--night-gold, #c48322);
+  padding-left: 12px;
+}
+.protocol-page pre {
+  margin: 0;
+  padding: 14px;
+  background: var(--night-layer, #f6f9fb);
+  color: var(--night-ink, #183b58);
+  border-radius: 9px;
+  font: 12px / 1.6 var(--mono);
+  overflow: auto;
+  max-height: 300px;
+  user-select: text;
+}
+.protocol-page summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--night-teal, #007a82);
+  padding: 6px 0;
+}
+.protocol-page .st-stats strong {
+  font-size: 15px;
+}
+.protocol-page canvas {
+  border-radius: 9px;
+  width: 100%;
+  height: auto;
+}

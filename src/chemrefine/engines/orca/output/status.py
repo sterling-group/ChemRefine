@@ -78,12 +78,17 @@ def parse_converged(text: str) -> bool:
     matching :func:`chemrefine.lifecycle.succeeded`, which treats only an explicit ``False``
     as a failure.
     """
-    return not any(_last_failed(pattern, text) for pattern in _VERDICT_RES)
+    return False not in convergence_verdicts(text)
 
 
-def _last_failed(pattern: re.Pattern[str], text: str) -> bool:
-    """Whether the last verdict ``pattern`` finds in ``text`` is a failure."""
+def convergence_verdicts(text: str) -> tuple[bool | None, bool | None]:
+    """Keep absent SCF and optimization verdicts distinct for desktop output review."""
+    return _verdict(_VERDICT_RES[0], text), _verdict(_VERDICT_RES[1], text)
+
+
+def _verdict(pattern: re.Pattern[str], text: str) -> bool | None:
+    """Read the last explicit verdict of one kind, or leave it unknown."""
     last = None
     for match in pattern.finditer(text):
         last = match
-    return last is not None and last.lastgroup == "neg"
+    return None if last is None else last.lastgroup == "pos"

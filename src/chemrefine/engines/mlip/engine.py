@@ -28,6 +28,7 @@ class MlipEngine(MlipBackend, ScriptEngine[MlipOptions]):
     """Direct MLIP engine — runs the user's ``step{N}.py`` per structure."""
 
     name: ClassVar[str] = "mlip"
+    atomistic_module: ClassVar[str] = __package__ + ".atomistic"
     starter_operation: ClassVar[str] = "opt_sp"
     script_roles: ClassVar[tuple[str, ...]] = ("opt_sp", "sp")
     """A custom prediction script can score a fixed geometry without optimizing it."""

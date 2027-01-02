@@ -1,0 +1,38 @@
+.pes-split {
+  grid-template-columns: minmax(280px, 0.63fr) minmax(440px, 1.35fr);
+}
+.pes-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pes-mesh {
+  width: 100%;
+  aspect-ratio: 94 / 62;
+  touch-action: none;
+  cursor: crosshair;
+}
+.pes-cols {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 9px;
+}
+.pes input[type="number"] {
+  width: 100%;
+  padding: 7px;
+  border-radius: 8px;
+  margin-top: 6px;
+  border: 1px solid var(--w-edge);
+  color: var(--w-ink);
+  background: var(--w-fill);
+}
+.pes .ws-scene {
+  height: 220px;
+}
+@media (max-width: 1070px) {
+  .pes-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

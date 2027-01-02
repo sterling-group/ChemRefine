@@ -1,0 +1,151 @@
+.fl-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(275px, 310px);
+  gap: 16px;
+  align-items: start;
+}
+.fl-row,
+.ws .fl-palette {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.fl .fl-upload {
+  position: relative;
+  border: 1px solid var(--w-edge);
+  border-radius: 8px;
+  padding: 7px 10px;
+  cursor: pointer;
+  overflow: hidden;
+}
+.fl-upload input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+}
+.fl-upload:focus-within {
+  outline: 2px solid var(--w-teal);
+}
+.fl-palette button {
+  cursor: grab;
+  background: var(--w-tint);
+  border-color: transparent;
+}
+.fl-window {
+  height: clamp(370px, 55vh, 780px);
+  overflow: auto;
+  border: 1px solid var(--w-edge);
+  border-radius: 13px;
+  background-color: var(--night-bg, #f7fafc);
+  background-image: radial-gradient(var(--night-rim, #ccdbe7) 1px, transparent 1px);
+  background-size: 17px 17px;
+}
+.fl-board {
+  position: relative;
+  transform-origin: 0 0;
+}
+.fl-board canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.fl-node {
+  position: absolute;
+  background: var(--w-fill);
+  width: 174px;
+  min-height: 95px;
+  border: 1px solid var(--w-edge);
+  border-radius: 12px;
+  box-shadow: 0 5px 14px #13294213;
+  border-left: 4px solid var(--night-rim, #85a6bc);
+}
+.fl-node[data-state="complete"],
+.fl-node[data-state="reused"] {
+  border-left-color: #119886;
+}
+.fl-node[data-state="failed"],
+.fl-node[data-state="blocked"] {
+  border-left-color: #cf5e30;
+}
+.fl-node[data-state="running"] {
+  border-left-color: var(--night-blue, #1068b0);
+}
+.fl-focus {
+  outline: 2px solid var(--night-blue, #216db3);
+  outline-offset: 2px;
+}
+.fl .fl-cap {
+  display: grid;
+  gap: 4px;
+  text-align: left;
+  border: none;
+  background: transparent;
+  min-height: 95px;
+  width: 100%;
+  cursor: move;
+  touch-action: none;
+  user-select: none;
+  padding-right: 23px;
+}
+.fl-cap b,
+.fl-cap small,
+.fl-cap span {
+  display: block;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+  max-width: 126px;
+}
+.fl-cap small {
+  font-size: 12px;
+  color: var(--w-note);
+}
+.fl-cap b {
+  font-size: 15px;
+  color: var(--w-ink);
+}
+.fl-cap span {
+  color: var(--w-teal);
+}
+.fl .fl-choice .fl-cap span {
+  color: var(--night-gold, #995019);
+}
+.fl-out {
+  position: absolute;
+  display: grid;
+  gap: 3px;
+  right: -12px;
+  bottom: 13px;
+}
+.fl .fl-out button {
+  min-height: 23px;
+  padding: 2px 5px;
+  border-radius: 999px;
+  font-size: 12px;
+  min-width: 24px;
+}
+.fl-pair {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr) minmax(125px, 34%);
+}
+.fl input[type="number"] {
+  width: 100%;
+  padding: 9px;
+  border: 1px solid var(--w-edge);
+  border-radius: 8px;
+  margin-top: 6px;
+  background: var(--w-fill);
+  color: var(--w-ink);
+}
+.fl .ws-scene {
+  height: 188px;
+}
+@media (max-width: 1200px) {
+  .fl-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

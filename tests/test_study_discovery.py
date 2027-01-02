@@ -31,7 +31,7 @@ def measured():
     table = discovery.design(design())["csv"]
     matrix = list(csv.reader(io.StringIO(table)))
     for i, values in enumerate([(77, 80), (78, 80), (78, 81), (80, 79)]):
-        matrix[i + 1][-3:] = [*values, "Measured"]
+        matrix[i + 1][-3:] = [*map(str, values), "Measured"]
     output = io.StringIO()
     csv.writer(output).writerows(matrix)
     return output.getvalue()

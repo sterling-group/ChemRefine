@@ -158,11 +158,17 @@ async function main() {
     await ui((b) => b.showPage("pathways"));
     await ui((b) => b.pathTab("transfer"));
     assert(Math.abs((await ui((b) => b.way.data.barrier)) - 71.6546) < 0.0001);
+    await ui((b) => b.pathPaint(true));
     await ui((b) => b.pathPanel());
     await ui((b) => b.pubCanvas(b.$refs.wayPlot, "Energy profile", "H3 doublet"));
+    assert.equal(await ui((b) => b.pub.spec.panels.length), 2);
+    stage = "H3 proof";
     await ui((b) => b.pubFromTransfer());
+    assert.equal(await ui((b) => b.pub.error), "");
     await wait((b) => !!b.pub.preview);
+    stage = "H3 export";
     await ui((b) => b.pubBuild(true));
+    assert.equal(await ui((b) => b.pub.error), "");
     await wait((b) => !!b.pub.result);
     assert((await ui((b) => b.pub.result.files)).includes("report.pdf"));
     stage = "large molecule";

@@ -329,6 +329,7 @@ def _inspect(req: _Request) -> Row:
     return {
         **report,
         "running": active,
+        "changed": changed,
         "run_id": run.get("run_id"),
         "state": run.get("status", "untracked" if active or options else "not-started"),
         "steps": steps,

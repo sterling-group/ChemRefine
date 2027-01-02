@@ -189,6 +189,14 @@ nav:
       - Command line: running/cli.md
       - Prepare a desktop study: running/studies.md
       - Study desk and discovery: running/study-desk.md
+      - Desktop controls and shortcuts: running/navigation.md
+      - Chemistry protocols: running/protocols.md
+      - Transition-metal calculations: running/metal-lab.md
+      - Workflow canvas: running/workflow-canvas.md
+      - Energy surfaces: running/landscape.md
+      - Spectroscopy: running/spectroscopy.md
+      - EPR and XAS: running/resonance.md
+      - Molecular dynamics: running/atomistic.md
       - Modeling and crystal structures: running/modeling.md
       - Reaction mechanism discovery: running/mechanisms.md
       - Catalytic dynamics: running/dynamics.md

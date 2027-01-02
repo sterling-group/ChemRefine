@@ -78,10 +78,13 @@ class PyscfEngine(PyscfBackend, ScriptEngine[PyscfOptions]):
     """Direct PySCF engine — runs the user's ``step{N}.py`` per structure."""
 
     name: ClassVar[str] = "pyscf"
+    atomistic_module: ClassVar[str] = __package__ + ".atomistic"
+    protocol_module: ClassVar[str] = __package__ + ".protocols"
     monitor_format: ClassVar[str] = "script"
     qualification_module: ClassVar[str] = __package__ + ".qualification"
     orbital_module: ClassVar[str] = __package__ + ".orbital"
     mechanism_module: ClassVar[str] = __package__ + ".mechanism"
+    crossing_module: ClassVar[str] = __package__ + ".crossing"
     states_module: ClassVar[str] = __package__ + ".states"
     starter_operation: ClassVar[str] = "sp"
     label: ClassVar[str] = "PySCF"

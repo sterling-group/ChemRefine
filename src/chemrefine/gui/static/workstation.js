@@ -111,6 +111,14 @@ function workspaceStudio() {
         orbitals: this.orbitalLabDraft(),
         paper: fields(this.pub.spec, paper),
         lesson: this.lessonDraft?.(),
+        protocol: this.protocolDraft?.(),
+        metalLab: this.metalLabDraft?.(),
+        flow: this.flowDraft?.(),
+        landscape: this.landscapeDraft?.(),
+        spectroscopy: this.spectroscopyDraft?.(),
+        atomistic: this.atomisticDraft?.(),
+        navigation: this.navigationDraft?.(),
+
         modeling: this.modelingDraft?.(),
         bonding: this.bondingDraft?.(),
         mechanism: this.mechanismDraft?.(),
@@ -162,6 +170,20 @@ function workspaceStudio() {
     },
     async deskLoad(row, previous = false) {
       const s = this.desk;
+      if (
+        this.mech.job?.phase === "running" ||
+        this.mech.busy ||
+        this.pes.busy ||
+        this.flowBusy() ||
+        this.metalLabLocked() ||
+        this.atomisticBusy() ||
+        this.protocol.busy ||
+        this.md.busy
+      ) {
+        s.error =
+          "Finish the active calculation or editor operation before restoring this session.";
+        return;
+      }
       if (
         s.restoring ||
         s.saving ||
@@ -230,6 +252,14 @@ function workspaceStudio() {
         this.screeningRestore(d.screening);
         this.orbitalLabRestore(d.orbitals);
         this.lessonRestore?.(d.lesson);
+        this.protocolRestore?.(d.protocol);
+        this.metalLabRestore?.(d.metalLab);
+        this.flowRestore?.(d.flow);
+        this.landscapeRestore?.(d.landscape);
+        this.spectroscopyRestore?.(d.spectroscopy);
+        this.atomisticRestore?.(d.atomistic);
+        this.navigationRestore?.(d.navigation);
+
         this.modelingRestore?.(d.modeling);
         if (d.bonding) this.bondingRestore?.(d.bonding);
         if (d.mechanism) this.mechanismRestore?.(d.mechanism);

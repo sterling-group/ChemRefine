@@ -34,6 +34,7 @@ def _base(kind: str) -> Path:
         "investigation",
         "calculation",
         "campaign",
+        "interface",
     }:
         raise ConfigError("Unknown recovery collection.")
     return paths.state_home() / "desktop-records-v1" / kind

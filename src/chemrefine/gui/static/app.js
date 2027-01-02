@@ -2446,6 +2446,13 @@ function desktopStart() {
     destinations: {
       home: "Home",
       pathways: "Reaction paths",
+      protocols: "Protocols",
+      "metal-lab": "Metal lab",
+      flow: "Workflow canvas",
+      landscape: "Energy surfaces",
+      spectroscopy: "Spectroscopy",
+      atomistic: "Molecular dynamics",
+
       hub: "Study desk",
       modeling: "Modeling",
       bonding: "Bond analysis",
@@ -2876,12 +2883,19 @@ function moleculeScenes() {
       );
     } else if (selected.length > 1) {
       ctx.beginPath();
-      ctx.strokeStyle = "#087374";
+      ctx.strokeStyle = dark ? "#66dfd3" : "#087374";
       ctx.setLineDash([5, 4]);
       ctx.lineWidth = 1.8;
-      for (const id of selected) {
-        const p = atoms.find((v) => v.i === id);
-        if (p) ctx.lineTo(p.x, p.y);
+      for (let i = 1; i < selected.length; i++) {
+        const a = atoms[selected[i - 1]],
+          b = atoms[selected[i]];
+        if (!a || !b) continue;
+        const dx = b.x - a.x,
+          dy = b.y - a.y,
+          span = Math.hypot(dx, dy);
+        if (span <= a.size + b.size + 8) continue;
+        ctx.moveTo(a.x + ((a.size + 4) * dx) / span, a.y + ((a.size + 4) * dy) / span);
+        ctx.lineTo(b.x - ((b.size + 4) * dx) / span, b.y - ((b.size + 4) * dy) / span);
       }
       ctx.stroke();
       ctx.setLineDash([]);
@@ -3111,6 +3125,13 @@ function moleculeScenes() {
       }
       scenes.set(id, entry);
       render(entry, this.chemistry, this.theme === "dark");
+    },
+    linkCamera(source, target) {
+      const a = scenes.get(source),
+        b = scenes.get(target);
+      if (!a || !b || !b.canvas.offsetWidth) return;
+      Object.assign(b.cam, { yaw: a.cam.yaw, pitch: a.cam.pitch, zoom: a.cam.zoom });
+      render(b, this.chemistry, this.theme === "dark");
     },
     fitMolecule(id, zoom = 0) {
       const entry = scenes.get(id);
@@ -4062,6 +4083,14 @@ function builder() {
     ...guidedTutorials(),
     ...workspaceStudio(),
     ...researchHub(),
+    ...(typeof protocolStudio === "function" ? protocolStudio() : {}),
+    ...(typeof metalLabStudio === "function" ? metalLabStudio() : {}),
+    ...(typeof flowStudio === "function" ? flowStudio() : {}),
+    ...(typeof landscapeStudio === "function" ? landscapeStudio() : {}),
+    ...(typeof spectroscopyStudio === "function" ? spectroscopyStudio() : {}),
+    ...(typeof atomisticStudio === "function" ? atomisticStudio() : {}),
+    ...(typeof navigationStudio === "function" ? navigationStudio() : {}),
+
     ...barrierStudio(),
     ...(typeof modelingStudio === "function" ? modelingStudio() : {}),
     ...(typeof bondingStudio === "function" ? bondingStudio() : {}),
@@ -6661,6 +6690,12 @@ function builder() {
       this.stopMolecule();
       this.pathStop();
       this.mechanismStop?.();
+      this.landscapeStop?.();
+      this.atomisticStop?.();
+      this.spectroscopyStop?.();
+      this.metalLabStop?.();
+      this.flowStop?.();
+      this.navigationLeave?.(page);
       this.hubStop();
       if (this.page !== "sessions") this.desk.prior = this.page;
       this.molecule.revision++;
@@ -6677,6 +6712,13 @@ function builder() {
       if (page === "geometry") this.geoPaint();
       if (page === "pathways") await this.pathOpen();
       if (page === "hub") await this.hubOpen?.();
+      if (page === "protocols") await this.protocolOpen?.();
+      if (page === "metal-lab") await this.metalLabOpen?.();
+      if (page === "flow") await this.flowOpen?.();
+      if (page === "landscape") await this.landscapeOpen?.();
+      if (page === "spectroscopy") await this.spectroscopyOpen?.();
+      if (page === "atomistic") await this.atomisticOpen?.();
+
       if (page === "modeling") await this.modelingOpen?.();
       if (page === "bonding") await this.bondingOpen?.();
       if (page === "mechanisms") await this.mechanismOpen?.();
@@ -7401,7 +7443,11 @@ function builder() {
         }
       }
       this.ready = true;
-      if (this.desktopMode && !this.staticMode) this.$nextTick?.(() => this.sessionsInit());
+      if (this.desktopMode && !this.staticMode)
+        this.$nextTick?.(() => {
+          this.sessionsInit();
+          this.navigationInit?.();
+        });
       if (this.savedPath) {
         // A launched config is on disk and the form now mirrors it, so record that —
         // otherwise savedText stays "" and dirty() answers true from the first paint,
@@ -9053,6 +9099,7 @@ function builder() {
       });
       if (!loaded) this.pendingReload = offer;
       else if (offer.recovery) await this.monitorAfterReload(offer);
+      else if (offer.canvas && this.savedPath === offer.path) await this.flowImportBuilder();
     },
     dismissPendingReload() {
       this.pendingReload = null;

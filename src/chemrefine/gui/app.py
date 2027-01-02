@@ -30,6 +30,7 @@ import inspect
 import secrets
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -52,6 +53,7 @@ from werkzeug.exceptions import HTTPException
 from chemrefine import agent_tools, introspect, io, platforms, workflows
 from chemrefine.errors import ChemRefineError, ConfigError
 from chemrefine.gui import STATIC_DIR, appearance
+from chemrefine.gui.atomistic import routes as atomistic_routes
 from chemrefine.gui.barriers import routes as barriers_routes
 from chemrefine.gui.bonding import routes as bonding_routes
 from chemrefine.gui.catalog import routes as catalog_routes
@@ -61,22 +63,29 @@ from chemrefine.gui.compute import routes as compute_routes
 from chemrefine.gui.dynamics import routes as dynamics_routes
 from chemrefine.gui.electronic import routes as electronic_routes
 from chemrefine.gui.fleet import routes as fleet_routes
+from chemrefine.gui.flow import routes as flow_routes
 from chemrefine.gui.fragments import routes as fragments_routes
 from chemrefine.gui.frontier import routes as frontier_routes
 from chemrefine.gui.geometry import routes as geometry_routes
+from chemrefine.gui.landscape import routes as landscape_routes
 from chemrefine.gui.mechanism import routes as mechanism_routes
+from chemrefine.gui.metal_lab import routes as metal_lab_routes
 from chemrefine.gui.modeling import routes as modeling_routes
 from chemrefine.gui.monitor import routes as monitor_routes
+from chemrefine.gui.navigation import routes as navigation_routes
 from chemrefine.gui.network import routes as network_routes
 from chemrefine.gui.orbital_lab import routes as orbital_lab_routes
 from chemrefine.gui.orbital_run import routes as orbital_run_routes
+from chemrefine.gui.protocols import routes as protocols_routes
 from chemrefine.gui.reference import routes as reference_routes
 from chemrefine.gui.research_hub import routes as research_hub_routes
+from chemrefine.gui.resonance import routes as resonance_routes
 from chemrefine.gui.roles import routes as role_routes
 from chemrefine.gui.scan_quantum import routes as scan_quantum_routes
 from chemrefine.gui.scene import routes as scene_routes
 from chemrefine.gui.screening import routes as screening_routes
 from chemrefine.gui.sketch import routes as sketch_routes
+from chemrefine.gui.spectroscopy import routes as spectroscopy_routes
 from chemrefine.gui.studies import routes as study_routes
 from chemrefine.gui.team import routes as team_routes
 from chemrefine.gui.telemetry import routes as telemetry_routes
@@ -453,11 +462,14 @@ def create_app(
     app.extensions["team_review_key"] = secrets.token_bytes(32)
     if desktop:
         from chemrefine.gui import (
+            atomistic,
             campaigns,
             diagnostics,
             electronic_jobs,
+            flow,
             maintenance,
             mechanism,
+            metal_lab,
             transfer_study,
             trust,
             vendor_setup,
@@ -467,6 +479,10 @@ def create_app(
 
         tools = maintenance.Session()
         app.extensions["campaign_jobs"] = campaigns.Session(app)
+        app.extensions["flow_jobs"] = flow.Session(app)
+        app.extensions["atomistic_jobs"] = atomistic.Session()
+        app.extensions["metal_lab_jobs"] = metal_lab.Session()
+        app.extensions["surface_cache"] = OrderedDict()
         app.extensions["mechanism_jobs"] = mechanism.Session()
         app.extensions["transfer_study"] = transfer_study.Session()
         app.extensions["desktop_tools"] = tools
@@ -486,7 +502,10 @@ def create_app(
                     "vendor_setup",
                     "transfer_study",
                     "campaign_jobs",
+                    "flow_jobs",
                     "mechanism_jobs",
+                    "atomistic_jobs",
+                    "metal_lab_jobs",
                 )
             ),
         )
@@ -497,6 +516,14 @@ def create_app(
     app.register_blueprint(mechanism_routes)
     app.register_blueprint(dynamics_routes)
     app.register_blueprint(barriers_routes)
+    app.register_blueprint(protocols_routes)
+    app.register_blueprint(metal_lab_routes)
+    app.register_blueprint(atomistic_routes)
+    app.register_blueprint(landscape_routes)
+    app.register_blueprint(flow_routes)
+    app.register_blueprint(spectroscopy_routes)
+    app.register_blueprint(resonance_routes)
+    app.register_blueprint(navigation_routes)
     app.register_blueprint(network_routes)
     app.register_blueprint(orbital_lab_routes)
     app.register_blueprint(screening_routes)

@@ -43,6 +43,16 @@
 <script src="static/pathways.js"></script>
 <script src="static/publication.js"></script>
 <script src="static/tutorials.js"></script>
+<!-- added-scripts -->
+<script src="static/resonance.js"></script>
+<script src="static/protocols.js"></script>
+<script src="static/metal_lab.js"></script>
+<script src="static/flow.js"></script>
+<script src="static/landscape.js"></script>
+<script src="static/spectroscopy.js"></script>
+<script src="static/atomistic.js"></script>
+<script src="static/navigation.js"></script>
+<!-- end added-scripts -->
 <!-- suite-assets -->
 <script src="static/research_hub.js"></script>
 <link rel="stylesheet" href="static/research_hub.css">
@@ -66,6 +76,16 @@
 <link rel="stylesheet" href="static/screening.css">
 <link rel="stylesheet" href="static/workstation.css">
 <link rel="stylesheet" href="static/tutorials.css">
+<!-- added-styles -->
+<link rel="stylesheet" href="static/resonance.css">
+<link rel="stylesheet" href="static/protocols.css">
+<link rel="stylesheet" href="static/metal_lab.css">
+<link rel="stylesheet" href="static/flow.css">
+<link rel="stylesheet" href="static/landscape.css">
+<link rel="stylesheet" href="static/spectroscopy.css">
+<link rel="stylesheet" href="static/atomistic.css">
+<link rel="stylesheet" href="static/navigation.css">
+<!-- end added-styles -->
 
 <script src="static/vendor/alpine.min.js" defer></script>
 </head>
@@ -85,10 +105,10 @@
   <div class="workspace-nav" x-show="ready && !staticMode" style="display:none">
     <span class="cr-group" x-show="desktopMode">Workspace</span>
     <button type="button" x-show="desktopMode" @click="showPage('home')" :aria-pressed="page==='home'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 10 12 3 21 10v11h-6v-7H9v7H3Z"></path></svg>Home</button>
-    <button type="button" x-show="desktopMode" @click="showPage('hub')" :aria-pressed="page==='hub'">Study desk</button>
+    <button type="button" x-show="desktopMode" @click="showPage('hub')" :aria-pressed="page==='hub'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 4h8v7H3zM14 4h7v16h-7zM3 14h8v6H3z"></path></svg>Study desk</button>
     <button type="button" x-show="desktopMode" @click="showPage('molecules')" :aria-pressed="page==='molecules'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M6 8l5 8 7-10M3 6a3 3 0 1 0 6 0a3 3 0 1 0-6 0M8 18a3 3 0 1 0 6 0a3 3 0 1 0-6 0M15 5a3 3 0 1 0 6 0a3 3 0 1 0-6 0"></path></svg>Molecules</button>
     <button type="button" x-show="desktopMode" @click="showPage('sketch')" :aria-pressed="page==='sketch'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M12 3 3 8v9l9 5 9-5V8ZM3 8l9 5 9-5m-9 5v9M7.5 5.5l9 5"></path></svg>3D builder</button>
-    <button type="button" x-show="desktopMode" @click="showPage('modeling')" :aria-pressed="page==='modeling'">Modeling</button>
+    <button type="button" x-show="desktopMode" @click="showPage('modeling')" :aria-pressed="page==='modeling'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M4 8l8-5 8 5v8l-8 5-8-5zM4 8l8 5 8-5m-8 5v8"></path></svg>Modeling</button>
     <button type="button" @click="showPage('library')" :aria-pressed="page === 'library'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 4h4v16H3zM10 4h3v16h-3zM16 5l3-1 3 15-3 1z"></path></svg>Workflow library</button>
     <button type="button" @click="showPage('builder'); showTab('left','builder')" :aria-pressed="page === 'builder' && tabs.left !== 'quantum'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 3h7v6H3zM14 15h7v6h-7zM6 9v9h8M14 5h7M17.5 2v6"></path></svg>Builder</button>
     <button type="button" x-show="desktopMode" @click="showPage('geometry')" :aria-pressed="page==='geometry'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M6 16 12 6l6 10M10 15a4 4 0 0 1 4 0"></path><circle cx="12" cy="5" r="2"></circle><circle cx="5" cy="18" r="2"></circle><circle cx="19" cy="18" r="2"></circle></svg>Geometry</button>
@@ -101,24 +121,39 @@
     <span class="cr-group" x-show="desktopMode">Research</span>
     <button type="button" x-show="desktopMode" @click="showPage('studies')" :aria-pressed="page==='studies'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 4h18v16H3zM3 9h18M3 14h18M9 4v16M15 4v16"></path></svg>Studies</button>
     <button type="button" x-show="desktopMode" @click="showPage('visuals')" :aria-pressed="page==='visuals'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="10" ry="4" transform="rotate(40 12 12)"></ellipse><ellipse cx="12" cy="12" rx="10" ry="4" transform="rotate(-40 12 12)"></ellipse></svg>Visuals</button>
-    <button type="button" x-show="desktopMode" @click="showPage('pathways')" :aria-pressed="page==='pathways'">Reaction paths</button>
-    <button type="button" x-show="desktopMode" @click="showPage('network')" :aria-pressed="page==='network'">Reaction network</button>
-    <button type="button" x-show="desktopMode" @click="showPage('screening')" :aria-pressed="page==='screening'">Catalyst lab</button>
-    <button type="button" x-show="desktopMode" @click="showPage('orbital-lab')" :aria-pressed="page==='orbital-lab'">Orbital lab</button>
-    <button type="button" x-show="desktopMode" @click="showPage('publication')" :aria-pressed="page==='publication'">Publication</button>
-    <button type="button" x-show="desktopMode" @click="showPage('mechanisms')" :aria-pressed="page==='mechanisms'">Mechanisms</button>
-    <button type="button" x-show="desktopMode" @click="showPage('dynamics')" :aria-pressed="page==='dynamics'">Dynamics</button>
-    <button type="button" x-show="desktopMode" @click="showPage('bonding')" :aria-pressed="page==='bonding'">Bond analysis</button>
+    <button type="button" x-show="desktopMode" @click="showPage('pathways')" :aria-pressed="page==='pathways'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 18h3c4 0 3-12 7-12s2 12 8 12M10 4h6"></path></svg>Reaction paths</button>
+    <button type="button" x-show="desktopMode" @click="showPage('network')" :aria-pressed="page==='network'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M2 10h5v5H2zM16 3h5v5h-5zM16 16h5v5h-5zM7 12h4V5h5m-5 7v7h5"></path></svg>Reaction network</button>
+    <button type="button" x-show="desktopMode" @click="showPage('screening')" :aria-pressed="page==='screening'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M12 2v7m0 6v7M2 12h7m6 0h7M5 5l5 5m4 4 5 5M19 5l-5 5m-4 4-5 5M9 12a3 3 0 1 0 6 0 3 3 0 0 0-6 0"></path></svg>Catalyst lab</button>
+    <button type="button" x-show="desktopMode" @click="showPage('orbital-lab')" :aria-pressed="page==='orbital-lab'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M5 3h5m5 2h5M5 10h5m5 2h5M5 19h5m5 2h5M7 8v5m10 2v-5"></path></svg>Orbital lab</button>
+    <button type="button" x-show="desktopMode" @click="showPage('publication')" :aria-pressed="page==='publication'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M5 3h14v18H5zM8 7h8M8 11h3v6H8zm6 0h2m-2 3h2m-2 3h2"></path></svg>Publication</button>
+    <button type="button" x-show="desktopMode" @click="showPage('mechanisms')" :aria-pressed="page==='mechanisms'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M2 12h6m8 0h6M6 8l4 4-4 4m12-8-4 4 4 4M12 2v4m0 12v4"></path></svg>Mechanisms</button>
+    <button type="button" x-show="desktopMode" @click="showPage('dynamics')" :aria-pressed="page==='dynamics'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M2 18h3l4-12 4 15 3-10 2 7h4M3 4h18"></path></svg>Dynamics</button>
+    <button type="button" x-show="desktopMode" @click="showPage('bonding')" :aria-pressed="page==='bonding'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 12a6 6 0 1 0 12 0 6 6 0 1 0-12 0M9 12a6 6 0 1 0 12 0 6 6 0 1 0-12 0"></path></svg>Bond analysis</button>
+    <span class="cr-group" x-show="desktopMode">Laboratory</span>
+    <button type="button" x-show="desktopMode" @click="showPage('protocols')" :aria-pressed="page==='protocols'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M4 3h16v18H4zM7 8l2 2 3-4m2 2h3M7 15l2 2 3-4m2 2h3"></path></svg>Protocols</button>
+    <button type="button" x-show="desktopMode" @click="showPage('metal-lab')" :aria-pressed="page==='metal-lab'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M12 3 3 12l9 9 9-9zM3 12h18M12 3v18M9 9h6v6H9z"></path></svg>Metal lab</button>
+    <button type="button" x-show="desktopMode" @click="showPage('flow')" :aria-pressed="page==='flow'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 4h7v5H3zm11 11h7v5h-7zM3 15h6v5H3zM7 9v6m3-8h8v8"></path></svg>Workflow canvas</button>
+    <button type="button" x-show="desktopMode" @click="showPage('landscape')" :aria-pressed="page==='landscape'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 12l9-8 9 8-9 6zM3 16l9 6 9-6M7 13l5-4 5 4"></path></svg>Energy surfaces</button>
+    <button type="button" x-show="desktopMode" @click="showPage('spectroscopy')" :aria-pressed="page==='spectroscopy'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M2 19h3l2-7 2 7 3-15 3 15 2-9 2 9h3"></path></svg>Spectroscopy</button>
+    <button type="button" x-show="desktopMode" @click="showPage('atomistic')" :aria-pressed="page==='atomistic'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M2 6h10M5 12h5m-8 6h10M13 12a4 4 0 1 0 8 0 4 4 0 1 0-8 0"></path></svg>Molecular dynamics</button>
     <!-- engine-nav -->
     <button type="button" x-show="desktopMode" @click="showPage('orbitals')" :aria-pressed="page==='orbitals'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 8h7m4 0h7M3 16h7m4 0h7M12 3v18m-2-2 2 2 2-2M10 5l2-2 2 2"></path></svg>Orbitals</button>
     <button type="button" @click="showPage('results')" :aria-pressed="page === 'results'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 3v18h18M7 15l5-6 4 3 5-6"></path></svg>Results</button>
     <button type="button" @click="showPage('projects')" :aria-pressed="page === 'projects'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M3 5h7l2 3h9v12H3zM3 10h18"></path></svg>Projects</button>
     <button type="button" x-show="desktopMode" @click="showPage('tools')" :aria-pressed="page==='tools'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M4 7h7m5 0h4M4 17h2m6 0h8M11 7a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M6 17a3 3 0 1 0 6 0a3 3 0 1 0-6 0"></path></svg>Tools<span x-show="tools.releases.some(item=>item.action==='upgrade')" class="tool-update"> · Update</span></button>
-    <button type="button" x-show="desktopMode" @click="showPage('sessions')" :aria-pressed="page==='sessions'">Sessions</button>
+    <button type="button" x-show="desktopMode" @click="showPage('sessions')" :aria-pressed="page==='sessions'"><svg aria-hidden="true" class="cr-icon" viewBox="0 0 24 24"><path d="M4 3h13l3 3v15H4zM8 3v6h8V3M8 21v-8h8v8"></path></svg>Sessions</button>
     <span class="cr-build" x-show="desktopMode" x-text="desktopBuild"></span>
   </div>
   <div class="cr-location" x-show="desktopMode"><span>Workspace</span><span aria-hidden="true">/</span><b x-text="destinations[page]"></b></div>
   <div class="appearance-tools">
+    <div class="nv-toolbar" x-show="desktopMode && ready && !staticMode">
+      <button class="nv nv-search" type="button" @click="navShow()" aria-label="Search"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.7"></circle><path d="m15 15 6 6"></path></svg><span>Search</span><kbd x-text="(capabilities?.system==='Darwin'||capabilities?.system==='macOS'?'⌘ ':'Ctrl ')+nav.shortcuts.search"></kbd></button>
+      <button class="nv nv-action" type="button" aria-label="Undo" :title="'Undo '+nav.undo" :disabled="!nav.undo||nav.working" @click="navHistory()"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 5 3 11l6 6M3 11h12a6 6 0 0 1 6 6v2"></path></svg></button>
+      <button class="nv nv-action" type="button" aria-label="Redo" :title="'Redo '+nav.redo" :disabled="!nav.redo||nav.working" @click="navHistory(true)"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 5 6 6-6 6m6-6H9a6 6 0 0 0-6 6v2"></path></svg></button>
+      <button class="nv" type="button" title="Compare molecules" aria-label="Compare molecules" @click="navCompare()" :aria-pressed="nav.dock"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M12 4v16"></path></svg></button>
+      <button class="nv" type="button" title="Presentation mode" aria-label="Presentation mode" @click="navPresent()"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m8 0h4v-4"></path></svg></button>
+      <button class="nv" type="button" title="Preferences and shortcuts" aria-label="Preferences and shortcuts" @click="navShow('prefs')"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h4m4 0h8M4 17h9m4 0h3"></path><circle cx="10" cy="7" r="2.5"></circle><circle cx="15" cy="17" r="2.5"></circle></svg></button>
+    </div>
     <button type="button" class="host-toggle" style="display:none" x-show="ready && !staticMode && capabilities"
             :aria-expanded="hostDetails" aria-controls="host-details" @click="hostDetails = !hostDetails"
             x-text="(capabilities?.system || '') + ' · Host details'"></button>
@@ -159,6 +194,18 @@
       Scaffold templates</button>
   </nav>
 </header>
+<div class="nv-tabs" x-show="desktopMode && !staticMode && nav.docs.length && !nav.present" style="display:none">
+ <template x-for="doc in nav.docs" :key="doc.id">
+  <div class="nv-tab" :class="{'nv-active':nav.current===doc.id}">
+    <button type="button" @click="navOpenTab(doc)" :title="doc.name" :aria-pressed="nav.current===doc.id">
+     <svg aria-hidden="true" viewBox="0 0 24 24"><path :d="doc.type==='study'?'M3 6h7l2 3h9v10H3Z':'M4 5a3 3 0 1 0 6 0a3 3 0 1 0-6 0m10 13a3 3 0 1 0 6 0a3 3 0 1 0-6 0M9 7l6 9'"></path></svg>
+     <span x-text="doc.name"></span>
+    </button>
+    <button type="button" :aria-label="'Close '+doc.name" @click="navClose(doc.id)">×</button>
+  </div>
+ </template>
+ <button class="nv" type="button" @click="navPin()" title="Pin molecule tab" :disabled="!ms.g.symbols.length">＋ Molecule</button>
+</div>
 <template x-if="ready && desktopMode && !fatal && upgradeOffer() && !tools.queued_update && tools.dismissed!==upgradeOffer().revision && page!=='tools'">
   <aside class="quac-update" aria-label="Desktop update">
     <div role="status">
@@ -201,6 +248,1018 @@
   <button type="button" class="secondary" @click="alertDesk.banner=null" aria-label="Dismiss notification">×</button>
 </div>
 <div id="workspace" class="workspace" x-show="ready && !fatal && !staticMode && page !== 'builder'" style="display:none">
+<!-- added-tools -->
+  <section x-show="desktopMode && page==='protocols'" class="st-page protocol-page" aria-label="Chemistry protocols">
+    <div class="workspace-title">
+      <div>
+        <h2>Quantum chemistry protocols</h2>
+        <p>Review the inputs, then open a new workflow in Builder to choose where to run it.</p>
+      </div>
+    </div>
+    <fieldset :disabled="protocol.busy" :aria-busy="protocol.busy">
+      <nav class="st-tabs" aria-label="Protocol tools">
+        <button type="button" :aria-pressed="protocol.tab==='plan'" @click="protocol.tab='plan'">Prepare workflow</button>
+        <button type="button" :aria-pressed="protocol.tab==='output'" @click="protocol.tab='output'">Analyze output</button>
+      </nav>
+      <p class="st-status" role="status" x-show="protocol.busy || protocol.message" x-text="protocol.busy?'Checking local inputs…':protocol.message"></p>
+      <p class="st-error" role="alert" x-show="protocol.error" x-text="protocol.error"></p>
+      <button type="button" x-show="!protocol.targets && !protocol.busy" @click="protocolOpen()">Load protocol options</button>
+      <template x-if="protocolTarget()">
+        <div x-show="protocol.tab==='plan'" class="st-layout">
+          <div class="st-flow">
+            <div class="sheet st-box">
+              <h3>Starting geometry</h3>
+              <div class="st-line">
+                <button type="button" class="secondary" @click="protocolSeed('example')">Water</button>
+                <button type="button" class="secondary" @click="protocolSeed('builder')" :disabled="!ms.g?.symbols?.length">3D builder</button>
+                <button type="button" class="secondary" @click="protocolSeed('frame')" :disabled="!molecule.frames.length">Molecules</button>
+                <label class="st-upload">Open XYZ<input type="file" accept=".xyz,.extxyz" @change="protocolRead($event,false)"></label>
+              </div>
+              <label>One XYZ frame · Å
+                <textarea rows="5" class="st-xyz" x-model="protocol.spec.xyz" @input="protocolEdit()" maxlength="1048576"></textarea>
+              </label>
+              <div class="st-pair">
+                <label>Charge<input type="number" min="-100" max="100" x-model.number="protocol.spec.charge" @input="protocolEdit()"></label>
+                <label>Multiplicity<input type="number" min="1" max="101" x-model.number="protocol.spec.multiplicity" @input="protocolEdit()"></label>
+              </div>
+            </div>
+            <div class="sheet st-box" @input="protocolEdit()">
+              <h3>Calculation settings</h3>
+              <label>Engine
+                <select :value="protocol.spec.target" @change="protocolChangeTarget($event.target.value)">
+                  <template x-for="target in Object.values(protocol.targets)" :key="target.id">
+                    <option :value="target.id" :selected="target.id===protocol.spec.target" x-text="target.title"></option>
+                  </template>
+                </select>
+              </label>
+              <label>Protocol
+                <select x-model="protocol.spec.mode">
+                  <template x-for="mode in protocolTarget().modes" :key="mode">
+                    <option :selected="protocol.spec.mode===mode" :value="mode" x-text="protocolModes[mode]"></option>
+                  </template>
+                </select>
+              </label>
+              <div x-show="protocol.spec.mode!=='sp'" class="st-pair">
+                <label>Geometry / modes
+                  <select x-model="protocol.spec.method">
+                    <template x-for="method in protocolTarget().geometry" :key="method">
+                      <option :selected="protocol.spec.method===method" :value="method" x-text="method"></option>
+                    </template>
+                  </select>
+                </label>
+                <label>Orbital basis
+                  <select x-model="protocol.spec.basis">
+                    <template x-for="basis in protocolTarget().bases" :key="basis">
+                      <option :selected="protocol.spec.basis===basis" :value="basis" x-text="basis"></option>
+                    </template>
+                  </select>
+                </label>
+              </div>
+              <div x-show="['sp','composite'].includes(protocol.spec.mode)" class="st-flow">
+                <label>Single-point method
+                  <select x-model="protocol.spec.refinement">
+                    <template x-for="(family,method) in protocolTarget().methods" :key="method">
+                      <option :selected="protocol.spec.refinement===method" :value="method" x-text="method+' · '+family"></option>
+                    </template>
+                  </select>
+                </label>
+                <label>Single-point basis
+                  <select x-model="protocol.spec.high_basis">
+                    <template x-for="basis in protocolTarget().bases" :key="basis">
+                      <option :selected="protocol.spec.high_basis===basis" :value="basis" x-text="basis"></option>
+                    </template>
+                  </select>
+                </label>
+              </div>
+              <div x-show="protocol.spec.target==='native'" class="st-pair">
+                <label>C-PCM solvent
+                  <select x-model="protocol.spec.solvent">
+                    <template x-for="solvent in protocolTarget().solvents" :key="solvent">
+                      <option :selected="protocol.spec.solvent===solvent" :value="solvent" x-text="solvent"></option>
+                    </template>
+                  </select>
+                </label>
+                <label>Waters to add<input type="number" min="0" max="64" x-model.number="protocol.spec.waters"></label>
+              </div>
+              <p class="st-help" x-show="protocol.spec.waters">Explicit water placement runs before optimization. Use a water continuum or none.</p>
+              <div class="st-pair">
+                <label>CPU cores<input type="number" min="1" max="256" x-model.number="protocol.spec.cores"></label>
+                <label x-show="protocol.spec.target==='native'">MaxCore · MB per rank<input type="number" min="128" max="1048576" x-model.number="protocol.spec.maxcore"></label>
+                <p class="st-help" x-show="protocol.spec.target==='gpu'">One CUDA GPU required. Gas-phase singlet DFT through Kr.</p>
+              </div>
+              <div class="st-line" x-show="protocol.recover">
+                <strong>SlowConv · 500 cycles</strong>
+                <button type="button" class="secondary" @click="protocol.recover=false; protocolEdit()">Remove recovery</button>
+              </div>
+              <label>Parent folder<input type="text" x-model="protocol.folder" placeholder="~"></label>
+              <button type="button" @click="protocolReview()">Review inputs</button>
+            </div>
+          </div>
+          <div class="st-flow">
+            <div class="st-empty" x-show="!protocol.review">
+              <h3>Review the calculation sequence</h3>
+              <p>Check each template, the selected basis and effective core potentials before saving. This review does not start a job.</p>
+              <button type="button" @click="protocolReview()">Review inputs</button>
+            </div>
+            <template x-if="protocol.review">
+              <div class="st-flow">
+                <div class="sheet st-box">
+                  <div class="st-line"><h3 x-text="protocol.review.summary.title"></h3><span class="st-tag" x-text="protocol.review.summary.atoms+' seed atoms'"></span></div>
+                  <div class="protocol-path">
+                    <template x-for="stage in protocol.review.summary.steps" :key="stage.step">
+                      <button type="button" class="protocol-stage" :aria-pressed="stage.file===protocol.file" @click="protocol.file=stage.file">
+                        <span x-text="stage.step"></span>
+                        <div><strong x-text="stage.title"></strong><small x-text="stage.method+' '+stage.basis+' '+stage.auxiliary"></small></div>
+                      </button>
+                    </template>
+                  </div>
+                  <p class="st-help" x-text="'Continuum · '+protocol.review.summary.solvation.continuum+'   /   Additional waters · '+protocol.review.summary.solvation.waters"></p>
+                  <p class="st-help" x-show="protocol.review.summary.allocation_mb" x-text="'Memory to request · '+protocol.review.summary.allocation_mb+' MB including headroom. Actual usage can differ.'"></p>
+                  <div class="st-table">
+                    <table>
+                      <thead><tr><th>Element</th><th>Atoms</th><th>Core model</th><th>e⁻ replaced / atom</th></tr></thead>
+                      <tbody>
+                        <template x-for="el in protocol.review.summary.basis" :key="el.element">
+                          <tr><td x-text="el.element"></td><td x-text="el.count"></td><td x-text="el.ecp"></td><td x-text="el.core"></td></tr>
+                        </template>
+                      </tbody>
+                    </table>
+                  </div>
+                  <div class="protocol-notes">
+                    <template x-for="note in protocol.review.summary.warnings" :key="note"><p class="st-help" x-text="note"></p></template>
+                  </div>
+                  <div class="st-line" x-show="!protocol.saved">
+                    <button type="button" @click="protocolReview(true)" :disabled="!protocol.review.approval">Save reviewed workflow</button>
+                    <small x-text="'New folder inside '+protocol.review.folder"></small>
+                  </div>
+                  <template x-if="protocol.saved">
+                    <div>
+                      <div class="st-line">
+                        <button type="button" @click="protocolBuilder()">Open in Builder</button>
+                        <button type="button" class="secondary" @click="protocolBuilder(true)">Open visual workflow</button>
+                      </div>
+                      <template x-for="note in protocol.saved.warnings" :key="note"><p class="st-help" x-text="note"></p></template>
+                    </div>
+                  </template>
+                </div>
+                <div class="sheet st-box">
+                  <h3>Generated files</h3>
+                  <label>File to inspect
+                    <select x-model="protocol.file">
+                      <template x-for="name in Object.keys(protocol.review.files)" :key="name">
+                        <option :selected="protocol.file===name" :value="name" x-text="name"></option>
+                      </template>
+                    </select>
+                  </label>
+                  <pre x-text="protocol.review.files[protocol.file]"></pre>
+                  <template x-for="stage in protocol.review.summary.steps" :key="stage.file">
+                    <details x-show="stage.example && stage.file===protocol.file">
+                      <summary>Rendered example with job-relative geometry</summary>
+                      <pre x-text="stage.example"></pre>
+                    </details>
+                  </template>
+                </div>
+              </div>
+            </template>
+          </div>
+        </div>
+      </template>
+      <div x-show="protocol.tab==='output'" class="st-layout">
+        <div class="sheet st-box">
+          <h3 x-text="(protocol.targets?.native?.title || 'Native')+' output'"></h3>
+          <label class="st-upload">Open one .out file<input type="file" accept=".out,.log,.txt" @change="protocolRead($event,true)"></label>
+          <label>Or paste the log
+            <textarea rows="12" class="st-xyz" x-model="protocol.raw" @input="protocolClearOutput()" maxlength="25165824"></textarea>
+          </label>
+          <p class="st-help">Up to 24 MiB. This local review does not add results to the workflow cache.</p>
+          <button type="button" @click="protocolAnalyze()" :disabled="!protocol.raw">Analyze log</button>
+        </div>
+        <div class="st-empty" x-show="!protocol.report">
+          <h3>Inspect a single job</h3>
+          <p>Check the last SCF and optimization verdicts, energy, thermal corrections and vibrational modes. Failed SCF jobs can inform a fresh protocol.</p>
+        </div>
+        <template x-if="protocol.report">
+          <div class="st-flow">
+            <div class="sheet st-box">
+              <div class="st-line">
+                <h3 x-text="protocol.report.complete?'Parsed output':'Provisional observations'"></h3>
+                <button type="button" class="secondary" @click="protocolNote()">Add to Publication</button>
+              </div>
+              <pre x-show="protocol.report.keywords" x-text="protocol.report.keywords"></pre>
+              <div class="st-stats">
+                <div><small>Termination</small><strong x-text="protocol.report.terminated?'Normal':'Unclear'"></strong></div>
+                <div><small>SCF</small><strong x-text="protocol.report.scf==null?'Unknown':protocol.report.scf?'Passed':'Failed'"></strong></div>
+                <div><small>Optimization</small><strong x-text="protocol.report.optimized==null?'Unknown':protocol.report.optimized?'Passed':'Open'"></strong></div>
+              </div>
+              <div class="protocol-notes">
+                <template x-for="note in protocol.report.notes" :key="note"><p class="st-help" x-text="note"></p></template>
+              </div>
+              <button type="button" x-show="protocol.failure && protocol.spec.target==='native'" @click="protocolRecover()">Review SCF recovery in current plan</button>
+              <div class="st-table">
+                <table>
+                  <thead><tr><th>Quantity</th><th>Energy · Ha</th></tr></thead>
+                  <tbody>
+                    <tr><td>Electronic</td><td x-text="protocol.report.energy_hartree??'Unavailable'"></td></tr>
+                    <tr><td>Electronic + ZPE</td><td x-text="protocol.report.energy_zpe_hartree??'Unavailable'"></td></tr>
+                    <tr><td>Enthalpy</td><td x-text="protocol.report.enthalpy_hartree??'Unavailable'"></td></tr>
+                    <tr><td>Gibbs free energy</td><td x-text="protocol.report.gibbs_hartree??'Unavailable'"></td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <p class="st-help" x-text="'Imaginary modes · '+(protocol.report.imaginary_modes?.length??'unknown')"></p>
+              <details x-show="protocol.report.frequencies_cm.length">
+                <summary>Vibrational frequencies · cm⁻¹</summary>
+                <div class="st-table">
+                  <table>
+                    <thead><tr><th>Mode</th><th>cm⁻¹</th></tr></thead>
+                    <tbody>
+                      <template x-for="mode in protocol.report.frequencies_cm" :key="mode.mode">
+                        <tr><td x-text="mode.mode"></td><td x-text="mode.value"></td></tr>
+                      </template>
+                    </tbody>
+                  </table>
+                </div>
+              </details>
+              <small x-text="'SHA-256 · '+protocol.report.sha256"></small>
+            </div>
+            <div class="sheet st-box" x-show="protocol.series">
+              <label>Convergence history
+                <select x-model="protocol.series" @change="$nextTick(()=>protocolPlot())">
+                  <template x-for="(label,key) in protocolCurves" :key="key">
+                    <option :selected="protocol.series===key" :value="key" :disabled="!protocol.report.series[key]?.length" x-text="label"></option>
+                  </template>
+                </select>
+              </label>
+              <canvas width="1000" height="380" x-ref="protocolPlot" aria-label="Convergence trace"></canvas>
+              <p class="st-help">Each series uses its own last 200 recorded samples. The SCF view shows the last visible iteration table.</p>
+              <button type="button" class="secondary" @click="pubCanvas($refs.protocolPlot,protocolCurves[protocol.series],(protocol.report.complete?'Parsed':'Provisional')+' · SHA-256 '+protocol.report.sha256)">Add trace to Publication</button>
+            </div>
+          </div>
+        </template>
+      </div>
+    </fieldset>
+  </section>
+
+<section class="ws metal-lab" x-show="desktopMode && page==='metal-lab'" aria-label="Transition-metal chemistry">
+ <div class="workspace-title">
+  <div><h2>Transition-metal chemistry</h2><p>Explore coordination, compare spin surfaces and check electronic states.</p></div>
+  <div class="ml-actions">
+   <button type="button" @click="showPage('sketch')">Open sketcher</button>
+   <button type="button" @click="elOpen('exchange')">Broken-symmetry solver</button>
+  </div>
+ </div>
+ <div class="ws-tabs">
+  <template x-for="(label,key) in mlab.modes" :key="key"><button type="button" @click="metalLabMode(key)" :disabled="metalLabLocked()" :aria-pressed="mlab.p.mode===key" x-text="label"></button></template>
+ </div>
+ <p x-show="mlab.error" class="ws-error" x-text="mlab.error" role="alert"></p>
+ <div class="ws-split ws-paper">
+  <div class="ws-stack">
+   <article class="ws-box">
+    <h3 x-text="mlab.modes[mlab.p.mode]"></h3>
+    <p x-text="mlab.help[mlab.p.mode]"></p>
+    <fieldset :disabled="metalLabLocked()" @input="metalLabEdit()" @change="metalLabEdit()">
+     <div class="ws-stack" x-show="mlab.p.mode==='states'">
+      <label>Metal sites in sketch order<input type="text" x-model="mlab.p.metals" placeholder="Fe:2/3 Co:2/3"></label>
+      <label>Formal charge of each ligand<input type="text" x-model="mlab.p.ligands" placeholder="0 0 -1 -1"></label>
+      <p>Separate sites and charges with spaces. Restrict a metal with Fe:2/3 or allow ligand alternatives with 0/-1. Leave ligands blank for a bare ion.</p>
+      <div class="ml-actions"><button type="button" @click="metalLabFrom('sketch')">From ionic sketch</button><button type="button" @click="metalLabEdit(); mlab.p.metals='Fe:2 Fe:2'; mlab.p.charge=0; mlab.p.ligands='-2 -1 -1'; metalLabRun()">Two Fe sites</button></div>
+     </div>
+     <div class="ws-stack" x-show="mlab.p.mode==='isomers'">
+      <label>Coordination geometry<select x-model="mlab.p.geometry">
+       <option value="square-planar">Square planar · 4</option><option value="tetrahedral">Tetrahedral · 4</option><option value="trigonal-bipyramidal">Trigonal bipyramidal · 5</option><option value="square-pyramidal">Square pyramidal · 5</option><option value="trigonal-prismatic">Trigonal prismatic · 6</option><option value="octahedral">Octahedral · 6</option>
+      </select></label>
+      <label>One ligand label per site<input type="text" x-model="mlab.p.labels" placeholder="NH3 NH3 NH3 Cl Cl Cl"></label>
+      <div class="ml-actions">
+       <button type="button" @click="metalLabEdit();mlab.p.geometry='octahedral';mlab.p.labels='NH3 NH3 NH3 Cl Cl Cl';metalLabRun()">Facial / meridional</button>
+       <button type="button" @click="metalLabEdit();mlab.p.geometry='tetrahedral';mlab.p.labels='A B C D';metalLabRun()">Mirror pair</button>
+      </div>
+     </div>
+     <div class="ws-stack" x-show="mlab.local.includes(mlab.p.mode)||mlab.p.mode==='soc-input'">
+      <label>XYZ · Å · explicit H<textarea rows="6" x-model="mlab.p.xyz" spellcheck="false"></textarea></label>
+      <div class="ml-actions"><button type="button" @click="metalLabFrom('sketch')">From sketch</button><button type="button" @click="metalLabFrom('modeling')">From 3D</button></div>
+      <p>Use H to Kr, up to 48 atoms and 220 basis functions. Verify atom numbers after replacing coordinates.</p>
+     </div>
+     <div class="ml-fields" x-show="!['soc','isomers'].includes(mlab.p.mode)">
+      <label>Total charge<input type="number" x-model.number="mlab.p.charge" min="-24" max="24"></label>
+      <label x-show="mlab.p.mode!=='states'">Multiplicity<input type="number" x-model.number="mlab.p.multiplicity" min="1" max="15" :disabled="mlab.p.mode==='soc-input'"></label>
+      <label x-show="['mecp','scan'].includes(mlab.p.mode)">Second M<input type="number" x-model.number="mlab.p.other" min="1" max="15"></label>
+      <label x-show="mlab.p.mode==='soc-input'">Roots<input type="number" x-model.number="mlab.p.roots" min="1" max="30"></label>
+     </div>
+     <div class="ml-fields" x-show="mlab.local.includes(mlab.p.mode)">
+      <label>Reference<select x-model="mlab.p.method" :disabled="mlab.p.mode==='active'"><option>HF</option><option>PBE</option><option>PBE0</option></select></label>
+      <label>Basis<select x-model="mlab.p.basis"><option>STO-3G</option><option>def2-SVP</option></select></label>
+     </div>
+     <div class="ws-stack" x-show="mlab.p.mode==='scan'">
+      <div class="ml-fields">
+       <label>Anchor row<input type="number" x-model.number="mlab.p.anchor" min="1" max="48"></label>
+       <label>Moving rows<input type="text" x-model="mlab.p.moving"></label>
+      </div>
+      <p>The first moving atom sets the distance from the anchor. Enter all moving rows starting at 1.</p>
+      <div class="ml-fields"><label>Start · Å<input type="number" step="0.05" min="0.31" max="20" x-model.number="mlab.p.start"></label><label>End · Å<input type="number" step="0.05" min="0.31" max="20" x-model.number="mlab.p.end"></label><label>Points<input type="number" min="3" max="21" x-model.number="mlab.p.count"></label></div>
+     </div>
+     <div class="ws-stack" x-show="mlab.p.mode==='binding'">
+      <label>All ligand rows · starting at 1<input type="text" x-model="mlab.p.ligand" placeholder="2 3 4"></label>
+      <div class="ml-fields">
+       <label>Ligand charge<input type="number" min="-12" max="12" x-model.number="mlab.p.ligand_charge"></label>
+       <label>Ligand M<input type="number" min="1" max="15" x-model.number="mlab.p.ligand_spin"></label>
+       <label>Remainder M<input type="number" min="1" max="15" x-model.number="mlab.p.residue_spin"></label>
+      </div>
+      <p x-text="'Remainder charge · '+(mlab.p.charge-mlab.p.ligand_charge)"></p>
+     </div>
+     <div class="ws-stack" x-show="mlab.p.mode==='active'">
+      <label>Atomic targets · comma separated<input type="text" x-model="mlab.p.targets" placeholder="Fe 3d, O 2p"></label>
+      <label>Projector threshold<input type="number" min="0.01" step="0.01" max="0.99" x-model.number="mlab.p.threshold"></label>
+      <label class="ws-check"><input type="checkbox" x-model="mlab.p.optimize">Also optimize with CASSCF</label>
+      <p>Optimization allows up to 8 active orbitals, 5,000 determinants and 100 basis functions. Larger selections remain available without optimization.</p>
+     </div>
+     <div class="ws-stack" x-show="mlab.p.mode==='soc'">
+      <label>Source · job, version and method<input type="text" x-model="mlab.p.source" maxlength="160"></label>
+      <label>Cartesian SOCME block · cm⁻¹<textarea rows="9" x-model="mlab.p.block" spellcheck="false" placeholder="CALCULATED SOCME BETWEEN TRIPLETS AND SINGLETS"></textarea></label>
+     </div>
+     <button type="button" class="ws-primary" x-show="!mlab.review" @click="metalLabRun()" x-text="mlab.busy?'Checking…':mlab.local.includes(mlab.p.mode)?'Review local calculation':mlab.p.mode==='soc-input'?'Prepare input':mlab.p.mode==='soc'?'Analyze coupling':'Enumerate'"></button>
+    </fieldset>
+    <template x-if="mlab.review">
+     <div class="ws-proof">
+      <strong x-text="mlab.review.engine+' '+mlab.review.engine_version+' · '+mlab.review.method+' / '+mlab.review.basis"></strong>
+      <p x-text="mlab.review.ao+' basis functions · up to '+mlab.review.limit+' SCF solves · 2 CPU threads · 30 min limit'"></p>
+      <template x-for="(state,i) in mlab.review.states" :key="i"><p x-text="(mlab.p.mode==='binding'?['Complex','Remainder','Ligand'][i]:'State '+(i+1))+' · '+state.symbols.join(' ')+' · q '+state.charge+' · M '+state.multiplicity"></p></template>
+      <p x-show="mlab.p.mode==='active'" x-text="mlab.p.optimize?'Includes CASSCF optimization.':'AVAS selection only.'"></p>
+      <p x-text="'Input SHA-256 '+mlab.review.digest"></p>
+      <div class="ml-actions"><button type="button" class="ws-primary" @click="metalLabRun(true)" :disabled="metalLabLocked()">Confirm and run locally</button><button type="button" @click="mlab.review=null">Dismiss</button></div>
+     </div>
+    </template>
+    <div class="ws-proof" x-show="mlab.job?.phase==='running'" role="status">
+     <strong x-text="(mlab.job?.progress.phase||'Starting')+' · '+(mlab.job?.elapsed_s||0)+' s'"></strong>
+     <div class="ml-actions"><button type="button" @click="metalLabPoll()">Refresh</button><button type="button" @click="metalLabPoll(true)" :disabled="mlab.job?.cancelling">Cancel</button></div>
+    </div>
+   </article>
+   <article class="ws-box" x-show="mlab.recent.length">
+    <h3>Recent local calculations</h3>
+    <div class="ml-actions"><template x-for="job in mlab.recent" :key="job.id"><button type="button" :disabled="metalLabLocked()||job.phase!=='complete'" @click="metalLabLoad(job.id)" x-text="mlab.modes[job.mode]+' · '+job.id.slice(0,6)+' · '+job.phase"></button></template></div>
+    <p>Capture results in your project before closing this window.</p>
+   </article>
+  </div>
+  <article class="ws-box">
+   <div class="ws-row">
+    <h3 x-text="mlab.result?.summary||'Results'"></h3>
+    <div class="ml-actions" x-show="mlab.result">
+     <button type="button" @click="metalLabPanel(false)">Add note</button>
+     <button type="button" x-show="mlab.result?.profile||mlab.result?.vectors" @click="metalLabPanel(true)">Add diagram</button>
+    </div>
+   </div>
+   <p x-show="!mlab.result" x-text="mlab.job?.phase==='running'?'Running on the local CPU. Results appear after all states finish.':mlab.local.includes(mlab.p.mode)?'Review the inputs and confirm the calculation to collect evidence.':'Run this analysis to see the results.'"></p>
+   <p class="ml-finding" x-show="mlab.result" x-text="metalLabDetail()"></p>
+   <canvas class="ws-plot" x-ref="metalLabPlot" x-show="mlab.result?.profile||mlab.result?.vectors" @resize.window.debounce.180ms="metalLabPaint()" aria-label="Selected coordination arrangement or energy of two spin states"></canvas>
+   <p x-show="mlab.result?.profile">Relative to the lowest sampled energy. A and B follow the order of the two multiplicities.</p>
+   <label x-show="mlab.result?.input">Standalone calculation input<textarea readonly rows="12" :value="mlab.result?.input||''" @focus="$el.select()"></textarea></label>
+   <div class="ws-table" x-show="mlab.result&&!mlab.result.input">
+    <table>
+     <thead><tr><th scope="col">Row</th><template x-for="name in mlab.modeLabels[mlab.result?.mode]||[]" :key="name"><th scope="col" x-text="name"></th></template></tr></thead>
+     <tbody><template x-for="(values,i) in metalLabTable()" :key="i">
+      <tr :class="{'ml-current':i===mlab.selected}">
+       <td><button type="button" @click="mlab.selected=i;metalLabSchedule()" :aria-pressed="mlab.selected===i" x-text="i+1"></button></td>
+       <template x-for="(cell,k) in values" :key="k"><td x-text="cell"></td></template>
+      </tr>
+     </template></tbody>
+    </table>
+   </div>
+   <div class="ws-stack" x-show="mlab.result?.mode==='states'">
+    <p>M = 2S + 1. Select a row to transfer the oxidation pattern or its local spins. Verify ligand identities and the corresponding metal order in the sketch before starting.</p>
+    <div class="ml-actions">
+     <button type="button" @click="metalLabTransfer(false)">Compare multiplicities in sketch</button>
+     <button type="button" @click="metalLabTransfer(true)">Use local spins for broken symmetry</button>
+    </div>
+   </div>
+   <details x-show="mlab.result?.profile"><summary>Selected geometry · Å</summary><textarea rows="5" readonly aria-label="Selected coordinates" :value="metalLabFrame()" @focus="$el.select()"></textarea></details>
+   <button type="button" x-show="mlab.result?.mode==='scan'" @click="metalLabSeed()">Use selected point as MECP seed</button>
+   <p class="ws-notice" x-show="mlab.result" x-text="mlab.result?.warning"></p>
+   <details x-show="mlab.result"><summary>Provenance and evidence</summary>
+    <p x-text="metalLabCaption()"></p>
+    <textarea readonly rows="8" aria-label="Result JSON" :value="mlab.result?JSON.stringify(mlab.result,null,2):''" @focus="$el.select()"></textarea>
+   </details>
+  </article>
+ </div>
+</section>
+
+<section class="ws fl" aria-label="Workflow canvas" x-show="desktopMode && page==='flow'">
+ <div class="workspace-title"><div><h2>Workflow canvas</h2><p>Build a decision graph, trace intermediate geometries or inspect a saved workflow.</p></div>
+ <div class="fl-row"><button type="button" @click="flow.mode='local';flowStop();flowOpen()" :aria-pressed="flow.mode==='local'">Molecular graph</button><button type="button" :aria-pressed="flow.mode==='builder'" :disabled="flowBusy()" @click="flowImportBuilder()">Import Builder</button>
+ <button type="button" @click="showPage('protocols')">Protocols →</button></div></div>
+ <p role="alert" class="ws-error" x-show="flow.error" x-text="flow.error"></p>
+ <p role="status" class="ws-notice" x-show="flow.message" x-text="flow.message"></p>
+ <div class="fl-layout">
+  <div class="ws-stack">
+   <article class="ws-box">
+    <div class="ws-row" x-show="flow.mode==='local'">
+     <b x-text="flow.doc?.name"></b>
+     <div class="fl-row">
+     <button type="button" @click="flowExample()" :disabled="flowBusy()">Butane example</button>
+     <button type="button" @click="flowFromBuilder()" :disabled="flowBusy()||!ms.g.symbols.length||!flow.doc">Use 3D draft</button>
+     <button type="button" @click="flowTemplate()" :disabled="flowBusy()||!flow.doc">Export template</button>
+     <label class="fl-upload">Open JSON<input type="file" accept=".json" @change="flowTemplate($event)" :disabled="flowBusy()"></label></div>
+    </div>
+    <div x-show="flow.mode==='builder'" class="ws-stack">
+     <b x-text="flow.builder?.name"></b>
+     <p>Builder steps retain their saved order and scientific contracts. Move cards to inspect their links. Edit methods or launch from Builder.</p>
+     <template x-for="(problem,i) in flow.builder?.issues||[]" :key="i"><small x-text="problem"></small></template>
+     <div class="fl-row"><button type="button" @click="flowWatch()" :disabled="!flow.filePath" x-text="flow.live?'Pause updates':'Watch receipts'"></button>
+      <button type="button" @click="watchWorkflow(flow.filePath)" :disabled="!flow.filePath">Monitor</button>
+      <button type="button" @click="showPage('builder')">Edit in Builder</button></div>
+    </div>
+    <fieldset class="fl-palette" x-show="flow.mode==='local'" :disabled="flowBusy()">
+      <template x-for="(text,kind) in flow.types" :key="kind">
+       <button type="button" draggable="true" @dragstart="$event.dataTransfer.setData('text/plain',kind)" @click="flowAdd(kind)" x-show="kind!=='input'" x-text="'+ '+text"></button>
+      </template>
+    </fieldset>
+    <div class="ws-row">
+     <div class="fl-row"><button type="button" @click="flow.zoom=Math.max(.4,flow.zoom-.1)">−</button><button type="button" @click="flowFit()" x-text="'Fit · '+Math.round(flow.zoom*100)+'%'"></button><button type="button" @click="flow.zoom=Math.min(1.6,flow.zoom+.1)">+</button></div>
+     <div class="fl-row" x-show="flow.mode==='local'">
+      <button type="button" :disabled="!flow.canUndo||flowBusy()" @click="flowUndo()">Undo</button><button type="button" :disabled="!flow.canRedo||flowBusy()" @click="flowUndo(true)">Redo</button>
+      <button type="button" x-show="flow.wire" @click="flow.wire=null;flow.message=''">Cancel link</button>
+      <button type="button" class="ws-primary" x-show="flow.status?.state!=='running'" :disabled="flowBusy()||!flow.doc" @click="flowReview()">Review graph</button>
+      <button type="button" x-show="flow.status?.state==='running'" @click="flowStatus(true)">Stop</button>
+     </div>
+    </div>
+    <p x-show="flow.mode==='local'">Drag operations onto the board. Choose an output port, then click its destination. A decision sends all inputs to one branch.</p>
+    <div class="fl-window" x-ref="flowWindow" @dragover.prevent @drop.prevent="flowDrop($event)">
+     <div :style="{width:flowSize().w*flow.zoom+'px',height:flowSize().h*flow.zoom+'px'}">
+      <div class="fl-board" x-ref="flowBoard" :style="{transform:'scale('+flow.zoom+')',width:flowSize().w+'px',height:flowSize().h+'px'}">
+       <canvas x-ref="flowEdges" aria-hidden="true"></canvas>
+       <template x-for="n in flowGraph()?.nodes||[]" :key="n.id">
+        <div class="fl-node" :data-key="n.id" :class="{'fl-focus':n.id===flow.selected,'fl-choice':n.kind==='branch'}" :style="{left:n.x+'px',top:n.y+'px'}" :data-state="flowNode(n)?.state||'draft'">
+         <button type="button" class="fl-cap" @pointerdown="flowDrag(n,$event)" @pointermove="flowDragMove($event)" @pointerup="flowDragEnd()" @pointercancel="flowDragEnd()" @click="flowInspect(n.id)" :title="n.title">
+          <small x-text="flow.types[n.kind]||n.kind"></small><b x-text="n.title"></b>
+          <span x-text="(flowNode(n)?.state||'draft')+(flowNode(n)?.count?' · '+flowNode(n).count:'')"></span>
+         </button>
+         <div class="fl-out" x-show="flow.mode==='local'">
+          <template x-for="port in n.kind==='branch'?['yes','no']:['out']" :key="port">
+            <button type="button" :disabled="flowBusy()" @click="flowPort(n,port)" :aria-pressed="flow.wire?.source===n.id&&flow.wire?.port===port" :title="'Connect '+n.title+' · '+port" x-text="port==='out'?'→':port"></button>
+          </template>
+         </div>
+        </div>
+       </template>
+      </div>
+     </div>
+    </div>
+   </article>
+   <template x-if="flow.mode==='local'&&flow.doc">
+    <article class="ws-box">
+     <div class="fl-pair"><label>Template name<input type="text" maxlength="100" x-model="flow.doc.name" @change="flowEdit()" :disabled="flowBusy()"></label>
+     <label>Run limit · seconds<input type="number" min="15" max="3600" x-model.number="flow.doc.seconds" @change="flowEdit()" :disabled="flowBusy()"></label></div>
+     <p x-show="flow.status" x-text="'Run · '+flow.status?.state+' · '+flow.status?.id"></p>
+     <p>Save the editable graph in Sessions. JSON templates include coordinates and settings. Imported templates cannot launch automatically.</p>
+    </article>
+   </template>
+  </div>
+  <div class="ws-stack">
+   <template x-if="flow.review"><article class="ws-box">
+    <span class="ws-eyebrow">Confirm local run</span>
+    <b x-text="flow.review.steps.map(id=>flowName(id)).join(' → ')"></b>
+    <p x-text="flow.review.atoms+' atoms · '+flow.review.seconds+' s budget · '+flow.review.quantum+' electronic nodes, up to eight structures per node. No remote tasks.'"></p>
+    <small x-text="'Input '+flow.review.signature"></small>
+    <div class="fl-row"><button type="button" class="ws-primary" @click="flowStart()" :disabled="flowBusy()">Run locally</button><button type="button" @click="flow.review=null">Dismiss</button></div>
+   </article></template>
+   <template x-if="flowSelected()"><article class="ws-box">
+    <span class="ws-eyebrow" x-text="'Selected · '+flowSelected().id"></span>
+    <template x-if="flow.mode==='builder'"><div class="ws-stack">
+     <h3 x-text="flowSelected().title"></h3>
+     <p x-text="flowSelected().roles?.join(' · ')||flowSelected().kind"></p>
+     <p x-text="flowSelected().state"></p>
+     <button type="button" @click="flowStep()" :disabled="!flow.filePath">Review this step in Builder</button>
+    </div></template>
+    <template x-if="flow.mode==='local'"><fieldset :disabled="flowBusy()" @change="flowEdit()">
+     <label>Node label<input type="text" maxlength="70" x-model="flowSelected().title"></label>
+     <label x-show="['embed','filter'].includes(flowSelected().kind)">Maximum structures<input type="number" min="1" max="12" x-model.number="flowSelected().count"></label>
+     <label x-show="flowSelected().kind==='filter'">Energy window · kJ/mol<input type="number" min="0" step="any" x-model.number="flowSelected().window"></label>
+     <div class="ws-stack" x-show="flowSelected().kind==='branch'">
+      <label>Quantity<select x-model="flowSelected().metric"><option value="count">Structure count</option><option value="atoms">Atom count</option><option value="span">Energy spread · kJ/mol</option></select></label>
+      <label>Yes when at least<input type="number" step="any" min="0" x-model.number="flowSelected().threshold"></label>
+     </div>
+     <div class="ws-stack" x-show="flowSelected().kind==='states'">
+      <label>Method<select x-model="flowSelected().method"><option>HF</option><option>PBE</option><option>PBE0</option><option>B3LYP</option></select></label>
+      <label>Basis<select x-model="flowSelected().basis"><option>STO-3G</option><option>def2-SVP</option><option>def2-TZVP</option></select></label>
+      <label>Multiplicity<input type="number" min="1" max="21" x-model.number="flowSelected().spin"></label>
+     </div>
+     <div class="fl-row"><button type="button" @click="flowReview(flow.selected)">Review to here</button>
+     <button type="button" @click="flowRemove()" :disabled="flowSelected().kind==='input'">Remove</button></div>
+    </fieldset></template>
+    <b>Connections</b>
+    <template x-for="(edge,i) in (flowGraph()?.edges||[]).filter(link=>link.source===flow.selected||link.target===flow.selected)" :key="i">
+     <div class="ws-row"><small x-text="flowName(edge.source)+' · '+edge.port+' → '+flowName(edge.target)"></small><button type="button" x-show="flow.mode==='local'" @click="flowUnlink(edge)" :disabled="flowBusy()">Disconnect</button></div>
+    </template>
+    <p x-show="flowNode(flowSelected())?.error" x-text="flowNode(flowSelected())?.error" class="ws-error"></p>
+   </article></template>
+   <article class="ws-box" x-show="flow.detail">
+    <h3>Output structures</h3>
+    <canvas x-ref="flowScene" class="ws-scene" aria-label="Selected node output" @pointerdown="rotateStart('flowScene',$event)" @pointermove="rotateView('flowScene',$event)" @pointerup="rotateEnd('flowScene',$event)" @pointercancel="rotateEnd('flowScene',$event)"></canvas>
+    <div class="ws-table"><table><thead><tr><th>Frame</th><th>kJ/mol</th></tr></thead><tbody>
+     <template x-for="(structure,i) in flow.detail?.rows||[]" :key="i"><tr>
+      <td><button type="button" @click="flowPosition(i)" :aria-pressed="flow.position===i" x-text="structure.label"></button></td><td x-text="hubFormat(structure.energy,4)"></td>
+     </tr></template>
+    </tbody></table></div>
+    <small x-text="flow.detail?.rows[flow.position]?.model"></small>
+    <div class="fl-row"><button type="button" @click="flowUse()">Open in 3D</button><button type="button" @click="flowNote()">Add table to report</button></div>
+   </article>
+  </div>
+ </div>
+</section>
+
+<section class="ws pes" x-show="desktopMode && page==='landscape'" aria-label="Energy surfaces">
+ <div class="workspace-title">
+  <div><h2>Energy surfaces</h2><p>Explore a pair of internal coordinates and trace the lowest pass across the grid.</p></div>
+  <div class="pes-line"><button type="button" @click="pesExample()" :disabled="pes.busy">Pentane</button><button type="button" @click="pesFromBuilder()" :disabled="!ms.g.symbols.length||pes.busy">From 3D builder</button></div>
+ </div>
+ <p x-show="pes.error" x-text="pes.error" role="alert" class="ws-error"></p>
+ <p x-show="pes.notice" x-text="pes.notice" role="status" class="ws-notice"></p>
+ <div class="ws-split pes-split">
+  <div class="ws-stack">
+   <article class="ws-box">
+    <div class="ws-row"><h3 x-text="pes.name||'Structure'"></h3><label class="ws-check"><input type="checkbox" x-model="pes.labels" @change="$nextTick(()=>pesPaint())">Atom numbers</label></div>
+    <canvas class="ws-scene" x-ref="pesMolecule" x-show="pesGeometry()" aria-label="Selected geometry, drag to rotate" @pointerdown="rotateStart('pesMolecule',$event)" @pointermove="rotateView('pesMolecule',$event)" @pointerup="rotateEnd('pesMolecule',$event)" @pointercancel="rotateEnd('pesMolecule',$event)" @wheel.prevent="fitMolecule('pesMolecule',$event.deltaY>0?.93:1.08)"></canvas>
+    <p class="ws-notice" x-show="!pesGeometry()" x-text="pesCell()?.error||'No coordinates at this site. Select an evaluated point to inspect the geometry.'"></p>
+    <div class="ws-row" x-show="pesGeometry()"><button type="button" @click="fitMolecule('pesMolecule')">Fit</button>
+     <button type="button" @click="pesUse()" :disabled="!pes.result">Open geometry in 3D</button></div>
+    <template x-if="pesCell()"><div class="ws-stack"><span class="ws-eyebrow" x-text="pesCell().status+' · cell '+pes.index"></span>
+     <b x-text="'X '+hubFormat(pesCell().x,3)+' · Y '+hubFormat(pesCell().y,3)"></b>
+     <p x-show="pesCell().observed" x-text="'Measured coordinates · '+pesCell().observed?.map(v=>v.toFixed(3)).join(' / ')"></p>
+     <div class="ws-metric" x-show="pesCell().relative!=null"><b x-text="hubFormat(pesCell().relative,2)"></b> kJ/mol</div>
+     <p x-show="pesCell().status==='estimated'" x-text="'Model SD '+hubFormat(pesCell().uncertainty,2)+' kJ/mol. Estimates can fall below the sampled minimum.'"></p>
+     <div class="pes-line"><button type="button" @click="pes.start=pes.index;pesRequest('path')" :disabled="pes.busy||pes.index===pes.end||pesCell().error">Set start</button>
+      <button type="button" @click="pes.end=pes.index;pesRequest('path')" :disabled="pes.busy||pes.index===pes.start||pesCell().error">Set end</button></div>
+    </div></template>
+   </article>
+   <article class="ws-box">
+    <h3>Scan setup</h3>
+    <fieldset :disabled="pes.busy||!pes.graph" @input="pesEdit()">
+    <template x-for="dir in ['x','y']" :key="dir">
+     <div><label><span x-text="dir.toUpperCase()+' · atom rows'"></span><input type="text" x-model="pes.settings[dir].ids" placeholder="1 2 3 4"></label>
+      <div class="pes-cols"><label>From<input type="number" step="any" x-model.number="pes.settings[dir].start"></label><label>To<input type="number" step="any" x-model.number="pes.settings[dir].end"></label><label>Points<input type="number" min="3" max="33" x-model.number="pes.settings[dir].n"></label></div>
+     </div>
+    </template>
+    <p>Enter 2 rows for a distance in Å, 3 for an angle or 4 for a dihedral in degrees. Two pinned builder measurements can seed both axes.</p>
+    <label class="ws-check"><input type="checkbox" x-model="pes.settings.relaxed">Relax unconstrained coordinates</label>
+    <label class="ws-check"><input type="checkbox" x-model="pes.settings.adaptive">Adaptive Gaussian process</label>
+    <label x-show="pes.settings.adaptive">Evaluation budget<input type="number" min="9" max="81" x-model.number="pes.settings.budget"></label>
+    </fieldset>
+    <button type="button" @click="pesRequest('review')" :disabled="pes.busy||!pes.graph" x-show="!pes.review">Review local scan</button>
+    <div x-show="pes.review" class="ws-notice">
+     <p x-text="pes.review?.method+' · '+pes.review?.points+' local evaluations for '+pes.review?.size+' grid sites.'"></p>
+     <button class="ws-primary" type="button" :disabled="pes.busy" @click="pesRequest('run')">Calculate surface</button>
+    </div>
+    <details><summary>Import an external grid</summary><p>Paste a complete regular grid with the header x,y,energy_kj_mol. Use one energy convention and method throughout.</p>
+     <textarea rows="5" x-model="pes.text" maxlength="512000" aria-label="Energy grid CSV"></textarea>
+     <button type="button" @click="pesRequest('import')" :disabled="!pes.text.trim()||pes.busy">Plot grid</button></details>
+   </article>
+  </div>
+  <div class="ws-stack">
+   <article class="ws-box" x-show="!pes.result"><h3>Map the pentane landscape</h3>
+    <p>Review the two adjacent dihedrals and run the example. A coarse scan starts at nine sites and allocates additional points according to uncertainty, curvature and low energies.</p>
+    <p>Use unstrained, connected nonmetal molecules with explicit hydrogen atoms. Values are local force-field potential energies. Use an external grid to compare higher-level results.</p>
+    <div class="ws-row"><button class="ws-primary" type="button" :disabled="pes.busy||!pes.graph" @click="pesRequest(pes.review?'run':'review')" x-text="pes.busy?'Calculating…':pes.review?'Calculate '+pes.review.points+' sites · '+pes.review.method:'Review scan'"></button></div>
+   </article>
+   <article class="ws-box" x-show="pes.result">
+    <div class="ws-row"><h3 x-text="(pes.result?.method||'')+' · '+(pes.result?.source||'')"></h3>
+    <div class="pes-line">
+     <button type="button" :aria-pressed="pes.dimension==='3d'" @click="pes.dimension='3d';pesPaint()">3D</button>
+     <button type="button" :aria-pressed="pes.dimension==='2d'" @click="pes.dimension='2d';pesPaint()">Contours</button>
+     <button type="button" x-show="pes.result?.modelled" :aria-pressed="pes.field==='uncertainty'" @click="pes.field=pes.field==='relative'?'uncertainty':'relative';pesPaint()">Uncertainty</button>
+    </div></div>
+    <canvas x-ref="pesMesh" class="pes-mesh" aria-label="Surface. Drag to rotate, select a cell to see its coordinates." @pointerdown="pesDown($event)" @pointermove="pesPointer($event)" @pointerup="pesPointer($event)" @pointercancel="pesPointer($event)" @resize.window.debounce.150ms="pesPaint()"></canvas>
+    <p x-text="pes.dimension==='3d'?'Drag to orbit. Click a site to inspect it.':'Move over a cell to inspect its energy.'"></p>
+    <input type="range" class="ws-range" aria-label="Selected grid site" min="0" :max="(pes.result?.grid.length||1)-1" :value="pes.index" @input="pesChoose(Number($event.target.value))">
+    <small x-text="pes.result?.evaluations+' observations · '+pes.result?.modelled+' interpolated · '+pes.result?.failed+' failed'"></small>
+    <div class="ws-row"><h3>Minimum-barrier grid route</h3><button type="button" @click="pesPlay()" :disabled="!pes.result?.route.path.length" x-text="pes.play?'Pause':'▶ Play route'"></button></div>
+    <p x-text="pes.result?.route.path.length?'Cell '+pes.result.route.start+' → '+pes.result.route.end+' · rise '+hubFormat(pes.result.route.rise,2)+' kJ/mol · '+pes.result.route.predicted+' estimated cells':'No contiguous path between the selected sites.'"></p>
+    <p>Relative to the lowest observed energy. A grid maximum is a candidate for further investigation. Confirm the path with a saddle search and frequencies.</p>
+    <div class="pes-line">
+     <button type="button" @click="pesRequest('refine')" x-show="pes.result?.route.predicted" :disabled="pes.busy">Evaluate route</button>
+     <button type="button" @click="pesChoose(pes.result.route.peak)">Inspect highest point</button>
+     <button type="button" @click="showPage('mechanisms')">Mechanisms →</button>
+    </div>
+    <details><summary x-text="(pes.result?.route.minima.length||0)+' sampled or predicted minima'"></summary>
+     <div class="pes-line"><template x-for="cell in pes.result?.route.minima||[]" :key="cell"><button type="button" @click="pesChoose(cell)" x-text="'#'+cell+' · '+hubFormat(pes.result?.grid[cell]?.relative,1)"></button></template></div>
+    </details>
+    <label>Export folder<input type="text" x-model="pes.folder"></label>
+    <div class="pes-line"><button type="button" @click="pubCanvas($refs.pesMesh,'Potential energy surface',pes.result.source+' · '+pes.result.key)">Add panel</button>
+    <button type="button" @click="pesRequest('export')" :disabled="pes.busy||!pes.folder.trim()">Save maps, grid and structures</button></div>
+   </article>
+  </div>
+ </div>
+</section>
+
+<section class="ws spectra" x-show="desktopMode && page==='spectroscopy'" aria-label="Spectroscopy and assignments">
+ <div class="workspace-title">
+  <div><h2>Spectroscopy</h2><p>Inspect transitions, assign peaks and compare a prediction with a measured signal.</p></div>
+  <button type="button" @click="showPage('visuals')">Visuals</button>
+ </div>
+ <div class="ws-tabs">
+  <template x-for="(label,key) in spectra.tabs" :key="key">
+   <button type="button" :aria-pressed="spectra.tab===key" @click="spectroscopyTab(key)" x-text="label"></button>
+  </template>
+ </div>
+ <div class="ws-stack resonance" x-show="spectra.tab==='epr'||spectra.tab==='xas'">
+  <div class="ws-split ws-paper">
+    <fieldset :disabled="resonanceCurrent().busy" :aria-busy="resonanceCurrent().busy">
+      <article class="ws-box">
+        <div class="ws-row">
+          <h3 x-text="spectra.tab==='epr'?'EPR · spin ½':'X-ray absorption'"></h3>
+          <button type="button" @click="resonanceReset()">Load example</button>
+        </div>
+        <small x-text="resonanceCurrent().source"></small>
+        <label>Import native chemistry output · 24 MiB
+          <input type="file" accept=".out,.log,.txt" @change="resonanceRead($event,'native')">
+        </label>
+        <div class="ws-stack" x-show="spectra.tab==='epr'">
+          <label>Principal g values or 3 × 3 matrix
+            <textarea x-model="rx.epr.spec.g" rows="3" @input="resonanceEdit(true)"></textarea>
+          </label>
+          <label>Hyperfine · site, nuclear spin I, A in MHz
+            <textarea rows="3" x-model="rx.epr.spec.hyperfine" placeholder="N1 1 40" @input="resonanceEdit(true)"></textarea>
+          </label>
+          <p>One nucleus per line. Enter isotropic A or three principal values. This model uses their mean.</p>
+          <label>Spin populations · site, signed population
+            <textarea x-model="rx.epr.spec.populations" rows="3" @input="resonanceEdit(true)"></textarea>
+          </label>
+          <label>Open signed spin density in Visuals
+            <input type="file" accept=".cube,.cub" @change="resonanceCube($event)" :disabled="visuals.busy||visuals.saving">
+          </label>
+          <div class="rx-pair">
+            <label>Microwave · GHz<input type="number" step="any" x-model.number="rx.epr.spec.ghz" @input="resonanceEdit()"></label>
+            <label>FWHM · mT<input type="number" step="any" x-model.number="rx.epr.spec.width" @input="resonanceEdit()"></label>
+          </div>
+          <div class="ws-row">
+            <label class="ws-check"><input type="checkbox" x-model="rx.epr.spec.powder" @change="resonanceEdit()">Powder average</label>
+            <label class="ws-check"><input type="checkbox" x-model="rx.epr.spec.derivative" @change="resonanceEdit()">First derivative</label>
+          </div>
+        </div>
+        <div class="ws-stack" x-show="spectra.tab==='xas'">
+          <label>External engine data
+            <select x-model="rx.xas.spec.source" @change="resonanceEdit(true)">
+              <option value="sticks">Energy · eV, oscillator strength</option>
+              <option value="spectrum">Energy · eV, sampled absorption</option>
+            </select>
+          </label>
+          <label>Open two-column table<input type="file" accept=".csv,.dat,.txt" @change="resonanceRead($event,'table')"></label>
+          <label>Energy and signal
+            <textarea rows="8" x-model="rx.xas.spec.table" @input="resonanceEdit(true)"></textarea>
+          </label>
+          <p>Use ascending energies for sampled spectra. Confirm the absorbing atom and edge in the source calculation.</p>
+          <label x-show="rx.xas.spec.source==='sticks'">Gaussian FWHM · eV
+            <input type="number" step="any" x-model.number="rx.xas.spec.width" @input="resonanceEdit()">
+          </label>
+        </div>
+        <label>Compare with experiment · optional
+          <input type="file" accept=".csv,.txt,.dat" @change="resonanceRead($event,'experiment')">
+          <textarea rows="3" :value="resonanceCurrent().spec.experiment" @input="resonanceCurrent().spec.experiment=$event.target.value;resonanceEdit()" :placeholder="spectra.tab==='epr'?'Field (mT), signal':'Energy (eV), signal'"></textarea>
+        </label>
+        <p>Use whitespace or commas. Mark comments with #. Match units and signal type. Only amplitude is fitted.</p>
+        <label><span x-text="spectra.tab==='epr'?'Prediction shift · mT':'Prediction shift · eV'"></span>
+          <input type="number" step="any" :value="resonanceCurrent().spec.shift" @input="resonanceCurrent().spec.shift=$event.target.valueAsNumber;resonanceEdit()">
+        </label>
+        <button type="button" class="ws-primary" @click="resonanceAnalyze()" x-text="resonanceCurrent().busy?'Reading…':'Analyze spectrum'"></button>
+      </article>
+    </fieldset>
+    <div class="ws-stack">
+      <p role="alert" class="ws-error" x-show="resonanceCurrent().error" x-text="resonanceCurrent().error"></p>
+      <article class="ws-box" x-show="!resonanceCurrent().result">
+        <h3>Review the inputs</h3>
+        <p>Analyze to preview the spectrum, inspect model assumptions and check agreement with any measured data.</p>
+        <button type="button" @click="resonanceAnalyze()" :disabled="resonanceCurrent().busy">Analyze spectrum</button>
+      </article>
+      <template x-if="resonanceCurrent().result">
+        <article class="ws-box">
+          <h3 x-text="resonanceTitle()"></h3>
+          <canvas x-ref="resonancePlot" width="1200" height="565" aria-label="Predicted spectrum and experimental overlay"></canvas>
+          <div class="ws-row">
+            <button type="button" @click="pubCanvas($refs.resonancePlot,resonanceTitle(),resonanceCaption())">Add plot to report</button>
+            <button type="button" @click="pubNote(resonanceTitle(),resonanceCaption())">Add findings</button>
+          </div>
+          <template x-if="resonanceCurrent().result?.comparison">
+            <div class="ws-record">
+              <h3>Experimental overlap</h3>
+              <p x-text="'RMSE '+resonanceNumber(resonanceCurrent().result?.comparison?.rmse)+' · correlation '+resonanceNumber(resonanceCurrent().result?.comparison?.correlation)+' · scale '+resonanceNumber(resonanceCurrent().result?.comparison?.scale)"></p>
+              <small x-text="resonanceCurrent().result?.comparison?.count+' shared points · '+resonanceCurrent().result?.comparison?.excluded+' outside the prediction'"></small>
+            </div>
+          </template>
+          <template x-if="spectra.tab==='epr' && rx.epr.result">
+            <div class="ws-record">
+              <h3>g tensor and hyperfine coupling</h3>
+              <p x-text="'Principal magnitudes · '+rx.epr.result?.g.map(resonanceNumber).join(' / ')"></p>
+              <p x-text="'Mean g '+resonanceNumber(rx.epr.result?.mean_g)+' · isotropic center '+resonanceNumber(rx.epr.result?.field_mt)+' mT before shift'"></p>
+              <small x-text="rx.epr.result?.projections+' nuclear projections · '+rx.epr.result?.directions+' orientations'"></small>
+              <template x-for="site in rx.epr.result?.hyperfine||[]" :key="site.label">
+                <div class="ws-row"><strong x-text="site.label"></strong><span x-text="'I = '+site.spin+' · Aiso = '+resonanceNumber(site.iso)+' MHz'"></span></div>
+              </template>
+              <h3 x-show="rx.epr.result?.sites.length">Atomic spin populations</h3>
+              <p x-show="rx.epr.result?.sites.length" x-text="'Signed sum · '+resonanceNumber(rx.epr.result?.spin_sum)"></p>
+              <div class="rx-sites">
+                <template x-for="site in rx.epr.result?.sites||[]" :key="site.label">
+                  <div class="rx-site">
+                    <strong x-text="site.label"></strong>
+                    <span class="rx-bar"><i :class="site.population<0?'negative':'positive'" :style="{width:Math.min(50,50*Math.abs(site.population))+'%'}"></i></span>
+                    <span x-text="resonanceNumber(site.population)"></span>
+                  </div>
+                </template>
+              </div>
+              <small x-show="rx.epr.result?.sites.length">Bars span −1 to +1. Values outside that range are shown numerically.</small>
+            </div>
+          </template>
+          <template x-if="spectra.tab==='xas' && rx.xas.result">
+            <div class="ws-record">
+              <h3>Before alignment</h3>
+              <p x-text="'Peak · '+resonanceNumber(rx.xas.result?.peak_ev)+' eV'"></p>
+              <p x-text="rx.xas.spec.source==='sticks'?'Summed strength · '+resonanceNumber(rx.xas.result?.strength_sum):'Steepest rise · '+(rx.xas.result?.rise_ev==null?'unresolved':resonanceNumber(rx.xas.result?.rise_ev)+' eV')"></p>
+            </div>
+          </template>
+          <template x-for="note in resonanceCurrent().result?.notes||[]" :key="note"><p x-text="note"></p></template>
+        </article>
+      </template>
+    </div>
+  </div>
+</div>
+
+ <div class="ws-split ws-paper sp-body" x-show="!['epr','xas'].includes(spectra.tab)">
+  <div class="ws-stack">
+   <article class="ws-box">
+    <div class="ws-row">
+     <h3 x-text="spectra.tabs[spectra.tab]"></h3>
+     <button type="button" @click="spectroscopyReset()" :disabled="spectra.busy">Load example</button>
+    </div>
+    <small x-text="spectroscopyCurrent().source"></small>
+    <fieldset :disabled="spectra.busy" @input="spectroscopyEdit()">
+     <div class="ws-stack" x-show="spectra.tab!=='ms'">
+      <p x-text="spectroscopyHint()"></p>
+      <label>Transitions or sites
+       <textarea rows="7" x-model="spectroscopyCurrent().plan.text" spellcheck="false"></textarea>
+      </label>
+      <label>Import calculation table or Molden file
+       <input type="file" accept=".txt,.csv,.dat,.molden,.mol,.mld" @change="spectroscopyFile($event,'text')">
+      </label>
+     </div>
+     <div class="ws-stack" x-show="spectra.tab==='ms'">
+      <label>Ion formula, including adduct atoms<input type="text" x-model.trim="spectroscopyCurrent().plan.formula" spellcheck="false"></label>
+      <label>Signed ion charge<input type="number" min="-8" max="8" x-model.number="spectroscopyCurrent().plan.charge"></label>
+      <label>Candidate product formulas · optional<textarea rows="2" x-model="spectroscopyCurrent().plan.fragments" spellcheck="false"></textarea></label>
+      <label>Neutral SMILES for single-bond cleavage · optional<input type="text" x-model.trim="spectroscopyCurrent().plan.smiles" spellcheck="false"></label>
+      <p>Separate formulas with spaces. For automatic cleavage use a graph with the same atom counts as the ion. Products retain the full charge. These are mass hypotheses without predicted yields.</p>
+     </div>
+     <div class="ws-stack" x-show="spectra.tab==='nmr'">
+      <div class="sp-fields">
+       <label>Site values<select x-model="spectroscopyCurrent().plan.nmr"><option value="shift">Shift δ · ppm</option><option value="shielding">Shielding σ · ppm</option></select></label>
+       <label x-show="spectroscopyCurrent().plan.nmr==='shielding'">Reference σ · ppm<input type="number" step="any" x-model.number="spectroscopyCurrent().plan.reference"></label>
+       <label>Frequency · MHz<input type="number" step="any" x-model.number="spectroscopyCurrent().plan.mhz"></label>
+      </div>
+      <p>One observed nucleus type. First-order splitting assumes independent groups of equivalent spin-½ partners. Close or strongly coupled resonances need a full spin treatment.</p>
+     </div>
+     <div class="sp-fields">
+      <label x-show="spectra.tab==='uv'">Input axis<select x-model="spectroscopyCurrent().plan.unit"><option value="eV">Energy · eV</option><option value="nm">Wavelength · nm</option></select></label>
+      <label x-show="['ir','raman'].includes(spectra.tab)">Frequency scale<input type="number" step="any" x-model.number="spectroscopyCurrent().plan.scale"></label>
+      <label x-show="spectra.tab!=='ms'"><span x-text="'FWHM · '+(spectra.tab==='nmr'?'Hz':spectroscopyUnit())"></span><input type="number" step="any" x-model.number="spectroscopyCurrent().plan.width"></label>
+      <label x-show="spectra.tab!=='ms'"><span x-text="'Axis shift · '+spectroscopyUnit()"></span><input type="number" step="any" x-model.number="spectroscopyCurrent().plan.shift"></label>
+      <label><span x-text="'Match ± · '+(spectra.tab==='ms'?'ppm':spectroscopyUnit())"></span><input type="number" min="0" step="any" x-model.number="spectroscopyCurrent().plan.tolerance"></label>
+     </div>
+     <h3>Experiment · optional</h3>
+     <label><span x-text="spectra.tab==='ms'?'Centroids · m/z, intensity':spectroscopyUnit()+', signal · positive peaks'"></span>
+      <textarea rows="4" x-model="spectroscopyCurrent().plan.experiment" spellcheck="false" placeholder="Two columns, commas or spaces. Start comments with #."></textarea>
+     </label>
+     <label>Import measured values<input type="file" accept=".txt,.csv,.dat" @change="spectroscopyFile($event,'experiment')"></label>
+     <button type="button" class="ws-primary" @click="spectroscopyAnalyze()" x-text="spectra.busy?'Working…':'Analyze spectrum'"></button>
+    </fieldset>
+    <p class="ws-error" role="alert" x-show="spectra.error" x-text="spectra.error"></p>
+   </article>
+   <article class="ws-box" x-show="spectroscopyCurrent().result">
+    <h3>Export spectrum</h3>
+    <p>Save the source, settings, calculated values and assignment CSV. A fitted trace includes a residual table.</p>
+    <label>Existing parent folder<input type="text" x-model="spectra.folder"></label>
+    <button type="button" @click="spectroscopySave()" :disabled="spectra.busy||!spectra.folder.trim()">Save analysis</button>
+    <p x-text="spectra.saved" x-show="spectra.saved" role="status"></p>
+   </article>
+  </div>
+  <div class="ws-stack">
+   <article class="ws-box">
+    <div class="ws-row">
+     <h3 x-text="spectroscopyCurrent().result?.line_shape||'Prediction and measurement'"></h3>
+     <button type="button" x-show="spectroscopyCurrent().result" @click="spectroscopyPanel()">Add plot to report</button>
+    </div>
+    <p x-show="!spectroscopyCurrent().result">Analyze to inspect peaks. Input changes clear the previous assignments.</p>
+    <canvas x-show="spectroscopyCurrent().result" width="1200" height="568" class="sp-plot" x-ref="spectroscopyPlot" aria-label="Calculated and observed spectrum. Select a peak to inspect it." @click="spectroscopyPick($event)"></canvas>
+    <template x-if="spectroscopyCurrent().result?.fit">
+     <div class="ws-stack">
+      <div class="sp-fields"><template x-for="(label,key) in spectra.scores" :key="key"><div><small x-text="label"></small><b class="sp-stat" x-text="spectroscopyNumber(spectroscopyCurrent().result?.fit?.[key])"></b></div></template></div>
+      <p>Nonnegative amplitude fit over the overlapping range. Correlation uses the unscaled shape. Axis alignment is manual.</p>
+     </div>
+    </template>
+    <p x-show="spectra.tab==='ms'&&spectroscopyCurrent().result" x-text="'Most-abundant-isotope m/z '+spectroscopyNumber(spectroscopyCurrent().result?.mono)+' · nominal isotope bins, each placed at its exact-mass centroid.'"></p>
+    <p x-show="spectra.tab==='raman'">Stick strengths are displayed as supplied. Raw Raman activities may need experimental corrections before quantitative comparison.</p>
+    <p x-show="spectra.tab==='uv'">The plot uses nm. Oscillator strengths are broadened as relative stick heights in wavelength space.</p>
+   </article>
+   <article class="ws-box" x-show="spectroscopyCurrent().result?.geometry">
+    <div class="ws-row">
+     <h3 x-text="spectroscopySelected()?.label"></h3>
+     <button type="button" @click="spectroscopyAnimate()" x-text="spectra.playing?'Pause':'▶ Animate mode'"></button>
+    </div>
+    <canvas class="ws-scene" x-ref="spectroscopyMode" aria-label="Normal mode displacement, drag to rotate" @pointerdown="rotateStart('spectroscopyMode',$event)" @pointermove="rotateView('spectroscopyMode',$event)" @pointerup="rotateEnd('spectroscopyMode',$event)" @pointercancel="rotateEnd('spectroscopyMode',$event)" @wheel.prevent="fitMolecule('spectroscopyMode',$event.deltaY>0?0.92:1.09)" @resize.window.debounce.160ms="spectroscopyPaint()"></canvas>
+    <label>Display amplitude · <span x-text="spectra.amplitude+' Å'"></span><input type="range" class="ws-range" min="0" max="0.5" step="0.01" x-model.number="spectra.amplitude" @input="$nextTick(()=>spectroscopyMode())"></label>
+    <p x-text="spectroscopySelected()?.details"></p>
+    <p>Sinusoidal display of the imported displacement. Direction and scale are arbitrary. Lines are proximity guides. Bond projections describe motion along those guides.</p>
+    <p x-show="spectroscopyCurrent().result?.geometry?.excluded.length" x-text="'Omitted nonpositive frequencies · '+spectroscopyCurrent().result?.geometry?.excluded.join(', ')"></p>
+   </article>
+   <article class="ws-box" x-show="spectroscopyCurrent().result">
+    <div class="ws-row"><h3>Peak assignments</h3><small x-text="spectroscopyCurrent().result?.entries.length+' lines'"></small></div>
+    <p>Choose a row or click the plot. Each line uses the closest measured maximum within tolerance. A shared match is marked *. Verify overlapping peaks manually.</p>
+    <p x-text="spectroscopySelected()?.details"></p>
+    <div class="sp-table">
+     <div class="sp-row sp-heading"><span>Label</span><span x-text="spectroscopyUnit()"></span><span>Strength</span><span>Observed</span><span x-text="spectra.tab==='ms'?'Δ ppm':'Δ'"></span></div>
+     <template x-for="(line,i) in spectroscopyLines()" :key="i">
+      <button type="button" class="sp-row" :aria-pressed="spectroscopyCurrent().index===spectra.offset+i" @click="spectroscopyChoose(spectra.offset+i)">
+       <span x-text="line.label"></span><span x-text="spectroscopyNumber(line.aligned)"></span><span x-text="spectroscopyNumber(line.strength)"></span><span x-text="spectroscopyNumber(line.observed)+(line.shared?'*':'')"></span><span x-text="spectroscopyNumber(line.delta)"></span>
+      </button>
+     </template>
+    </div>
+    <div class="ws-row" x-show="spectroscopyCurrent().result?.entries.length>36">
+     <button type="button" @click="spectra.offset-=36" :disabled="spectra.offset===0">Previous</button>
+     <button type="button" @click="spectra.offset+=36" :disabled="spectra.offset+36>=spectroscopyCurrent().result?.entries.length">Next</button>
+    </div>
+   </article>
+   <article class="ws-box" x-show="spectroscopyCurrent().result?.fragments?.length">
+    <h3>Possible fragments</h3>
+    <p>Neutral losses assume unchanged charge. A matching centroid alone cannot establish a mechanism.</p>
+    <div class="sp-table">
+     <div class="sp-row sp-heading"><span>Ion</span><span>m/z</span><span>Loss</span><span>Cut</span><span>Δ ppm</span></div>
+     <template x-for="item in spectroscopyCurrent().result?.fragments||[]" :key="item.fragment">
+      <div class="sp-row"><span x-text="item.fragment"></span><span x-text="spectroscopyNumber(item.x)"></span><span x-text="item.loss"></span><span x-text="item.bonds.join(', ')||'Table'"></span><span x-text="spectroscopyNumber(item.ppm)"></span></div>
+     </template>
+    </div>
+   </article>
+  </div>
+ </div>
+</section>
+
+<section class="ws atomistic" x-show="desktopMode && page==='atomistic'" aria-label="Atomistic molecular dynamics">
+ <div class="workspace-title">
+  <div><h2>Molecular dynamics</h2><p>Follow individual atoms, bias a distance or inspect a recorded trajectory.</p></div>
+  <div class="ws-row"><button type="button" @click="atomisticExample(false)" :disabled="atomisticBusy()">Water · MMFF94</button><button type="button" @click="atomisticExample(true)" :disabled="atomisticBusy()">Argon · 12–6</button></div>
+ </div>
+ <p role="alert" class="ws-error" x-show="atm.error" x-text="atm.error"></p>
+ <div class="ws-split">
+  <div class="ws-stack">
+   <article class="ws-box">
+    <div class="ws-row">
+     <h3 x-text="atm.result?.data.engine || atm.review?.engine || 'Starting geometry'"></h3>
+     <div><button type="button" @click="atm.labels=!atm.labels;atomisticPaint()" :aria-pressed="atm.labels">Atom IDs</button> <button type="button" @click="fitMolecule('atomisticScene')">Fit view</button></div>
+    </div>
+    <canvas class="ws-scene" x-ref="atomisticScene" aria-label="Trajectory, drag to rotate and scroll to zoom" @pointerdown="rotateStart('atomisticScene',$event)" @pointermove="rotateView('atomisticScene',$event)" @pointerup="rotateEnd('atomisticScene',$event)" @pointercancel="rotateEnd('atomisticScene',$event)" @wheel.prevent="fitMolecule('atomisticScene',$event.deltaY>0?0.92:1.09)" @resize.window.debounce.160ms="atomisticPaint()"></canvas>
+    <p x-show="!atm.result">First-frame preview. Highlights identify the selected distance. Lines are proximity guides.</p>
+    <div class="ws-stack" x-show="atm.result">
+     <div class="ws-row">
+      <button type="button" @click="atomisticPlay()" x-text="atm.playing?'Pause':'▶ Play'"></button>
+      <b x-text="atomisticPosition()"></b>
+      <label>Frames/s <input class="atm-rate" type="number" min="1" max="30" x-model.number="atm.fps"></label>
+     </div>
+     <input type="range" class="ws-range" aria-label="Frame within selected window" min="0" step="1" :max="(atm.result?.per_window||1)-1" x-effect="$el.value=atm.frame" @input="atomisticSeek($event.target.value)">
+     <div class="atm-fields">
+      <label x-show="atm.result?.data.windows.length>1">Umbrella window
+       <select :value="atm.window" @change="atomisticSeek(0,$event.target.value)">
+        <template x-for="(w,k) in atm.result?.data.windows||[]" :key="k"><option :value="k" x-text="(k+1)+' · '+w.center+' Å'" :selected="k===atm.window"></option></template>
+       </select>
+      </label>
+      <label>Time series
+       <select x-model="atm.metric" @change="$nextTick(()=>atomisticPaint())">
+        <template x-for="(label,key) in atomisticMetrics()" :key="key"><option :value="key" x-text="label" :selected="key===atm.metric"></option></template>
+       </select>
+      </label>
+     </div>
+     <div class="ws-row"><b x-text="atomisticValue()"></b><small x-text="'Cluster '+((atomisticCurrent()?.cluster??0)+1)"></small></div>
+     <canvas class="ws-plot" x-ref="atomisticTrace" aria-label="Metric by time. Click to seek." @click="atomisticPick($event)"></canvas>
+     <p>Time follows the saved steps within a window. Playback speed is for display.</p>
+     <div class="ws-row">
+      <button type="button" @click="atomisticFrameInput()" :disabled="atomisticBusy()">Use frame as new input</button>
+      <button type="button" @click="pubCanvas($refs.atomisticTrace,atomisticMetrics()[atm.metric],'Molecular dynamics · window '+(atm.window+1))">Add trace to report</button>
+     </div>
+    </div>
+   </article>
+   <article class="ws-box" x-show="atm.result">
+    <div class="ws-row"><h3>Distance landscape</h3><small x-text="atm.result?.profile.method"></small></div>
+    <p x-show="atm.result?.profile.issue" x-text="atm.result?.profile.issue"></p>
+    <canvas class="ws-plot" x-ref="atomisticProfile" aria-label="Distance occupancy bars and estimated relative free energy where available"></canvas>
+    <p>Bars count samples after equilibration. The orange curve shows the relative estimate in kJ/mol where available. Gaps are unsampled.</p>
+    <p x-show="atm.result?.profile.overlap.length" x-text="'Adjacent histogram overlaps · '+(atm.result?.profile.overlap||[]).map(v=>v.toFixed(3)).join(' / ')"></p>
+    <p x-show="atm.result?.profile.kj.length">Exploratory estimate along the distance, including radial entropy. Check equilibration, overlap and independent repeats before interpretation.</p>
+    <p x-show="atm.result?.source.spec.mode==='meta'">Constant-height metadynamics. The negative bias is a diagnostic of filling, sensitive to hill parameters and run length.</p>
+    <div x-show="atm.result?.landscape" class="ws-stack">
+     <h3>Distance and radius of gyration</h3>
+     <canvas class="ws-plot" x-ref="atomisticGrid" aria-label="Relative free energy in kJ per mole by distance and radius of gyration"></canvas>
+     <p>Joint histogram of saved production frames. Blank cells have no observations.</p>
+    </div>
+    <button type="button" @click="pubCanvas($refs.atomisticProfile,'Distance landscape',atm.result.profile.method||'Occupancy only')">Add landscape to report</button>
+   </article>
+   <article class="ws-box" x-show="atm.result">
+    <h3>Conformational clusters</h3>
+    <p x-text="(atm.result?.clusters.length||0)+' leaders · '+atm.result?.source.spec.cutoff+' Å all-atom RMSD cutoff · all saved frames including equilibration'"></p>
+    <div class="atm-leaders">
+     <template x-for="(item,i) in atm.result?.clusters||[]" :key="i">
+      <button type="button" @click="atomisticLeader(item.frame)" :aria-pressed="atomisticCurrent()?.cluster===i" x-text="'#'+(i+1)+' · '+item.size+' frames'"></button>
+     </template>
+    </div>
+    <p>Select a cluster to jump to its first member. Counts include biased windows and cannot be read as equilibrium populations.</p>
+    <details><summary>RMS fluctuation by atom · Å</summary><div class="atm-fields"><template x-for="(value,i) in atm.result?.rmsf||[]" :key="i"><small x-text="atm.result.source.spec.symbols[i]+(i+1)+' · '+value.toFixed(4)"></small></template></div></details>
+   </article>
+   <article class="ws-box" x-show="atm.result">
+    <h3>Export movie and measurements</h3>
+    <p>Fixed-view GIF of the selected window, up to 100 frames. Includes a separate XYZ per window, full trace CSV and a JSON record with settings and samples.</p>
+    <label>Existing parent folder<input type="text" x-model="atm.folder"></label>
+    <button type="button" @click="atomisticSave()" :disabled="atomisticBusy()||!atm.folder.trim()">Save movie and data</button>
+    <p x-show="atm.saved" x-text="atm.saved" role="status"></p>
+   </article>
+  </div>
+  <div class="ws-stack">
+   <article class="ws-box">
+    <fieldset :disabled="atomisticBusy()" @input="atomisticEdit()" @change="atomisticEdit()">
+     <h3>System and forces</h3>
+     <label>Potential or input
+      <select x-model="atm.plan.method" @change="atomisticMethod($event.target.value)">
+       <option value="mmff">Classical · MMFF94</option>
+       <option value="lj">Classical · Lennard-Jones 12–6</option>
+       <option value="ab_initio">Ab initio · Hartree–Fock</option>
+       <option value="neural">Machine learning · local checkpoint</option>
+       <option value="trajectory">Analyze recorded XYZ frames</option>
+      </select>
+     </label>
+     <p x-show="atm.plan.method==='neural'">Neutral, closed-shell molecules only. Requires a trusted checkpoint pinned in the local installation. No model downloads.</p>
+     <p x-show="atm.plan.method==='ab_initio'">Born–Oppenheimer dynamics. Up to 16 atoms H–Ar and 200 steps in total. Each step needs a converged energy and gradient.</p>
+     <p x-show="atm.plan.method==='trajectory'">Use 2–801 frames with fixed atom order and equal time intervals. Imported coordinates have no inferred energies or thermodynamic ensemble.</p>
+     <label>Plain XYZ · Å · isolated, explicit H<textarea rows="6" spellcheck="false" x-model="atm.plan.xyz"></textarea></label>
+     <div class="ws-row">
+      <label>Load XYZ<input type="file" accept=".xyz,text/plain" @change.stop="atomisticFile($event)"></label>
+      <button type="button" @click="atomisticFrom(false)">From sketch</button><button type="button" @click="atomisticFrom(true)">From 3D builder</button>
+     </div>
+     <div class="atm-fields" x-show="!['trajectory','lj'].includes(atm.plan.method)">
+      <label>Charge<input type="number" min="-4" max="4" x-model.number="atm.plan.charge"></label>
+      <label>Multiplicity<input type="number" min="1" max="7" x-model.number="atm.plan.multiplicity"></label>
+      <label x-show="atm.plan.method==='ab_initio'">Basis<select x-model="atm.plan.basis"><option>STO-3G</option><option>def2-SVP</option></select></label>
+     </div>
+     <div x-show="atm.plan.method==='lj'" class="atm-fields">
+      <label>ε · eV<input type="number" step="any" x-model.number="atm.plan.epsilon"></label>
+      <label>σ · Å<input type="number" step="any" x-model.number="atm.plan.sigma"></label>
+     </div>
+     <h3>Sampling</h3>
+     <div class="ws-stack" x-show="atm.plan.method!=='trajectory'">
+      <label>Protocol<select x-model="atm.plan.mode"><option value="plain">Unbiased MD</option><option value="meta">Standard metadynamics</option><option value="umbrella">Umbrella windows</option></select></label>
+      <div class="atm-fields">
+       <label>Steps / window<input type="number" min="1" x-model.number="atm.plan.steps"></label>
+       <label>Save every<input type="number" min="1" x-model.number="atm.plan.stride"></label>
+       <label>Initial T · K<input type="number" step="any" x-model.number="atm.plan.temperature"></label>
+       <label>Friction · ps⁻¹<input type="number" step="any" x-model.number="atm.plan.friction"></label>
+       <label>Random seed<input type="number" min="0" x-model.number="atm.plan.seed"></label>
+      </div>
+      <p x-text="atm.plan.friction?'Langevin NVT · BAOAB, thermostat set to initial T':'Velocity Verlet · NVE, unbiased only'"></p>
+      <div class="atm-fields" x-show="atm.plan.mode==='meta'">
+       <label>Hill height · eV<input type="number" step="any" x-model.number="atm.plan.height"></label>
+       <label>Width σ · Å<input type="number" step="any" x-model.number="atm.plan.width"></label>
+       <label>Pace · steps<input type="number" x-model.number="atm.plan.pace"></label>
+      </div>
+      <div class="ws-stack" x-show="atm.plan.mode==='umbrella'">
+       <label>Window centers · Å, ascending<input type="text" x-model="atm.centers"></label>
+       <label>Spring · eV/Å²<input type="number" step="any" x-model.number="atm.plan.spring"></label>
+       <p>Independent runs begin at the same coordinates. Equilibrate each window and inspect overlap.</p>
+      </div>
+     </div>
+     <div class="atm-fields">
+      <label><span x-text="atm.plan.method==='trajectory'?'Frame interval · fs':'Time step · fs'"></span><input type="number" step="any" x-model.number="atm.plan.dt"></label>
+      <label>Discard steps<input type="number" min="0" x-model.number="atm.plan.discard"></label>
+     </div>
+     <h3>Distance coordinate</h3>
+     <div class="atm-fields">
+      <label>Atom row A<input type="number" min="1" x-model.number="atm.plan.first"></label>
+      <label>Atom row B<input type="number" min="1" x-model.number="atm.plan.second"></label>
+      <label>Histogram bins<input type="number" min="4" max="100" x-model.number="atm.plan.bins"></label>
+      <label>Cluster cutoff · Å<input type="number" step="any" x-model.number="atm.plan.cutoff"></label>
+     </div>
+    </fieldset>
+    <button type="button" class="ws-primary" :disabled="atomisticBusy()" @click="atomisticReview(false)" x-text="atm.busy||'Review settings'"></button>
+    <div class="atm-review ws-stack" x-show="atm.review">
+     <b x-text="atm.review?.engine+' · '+atm.review?.engine_version"></b>
+     <p x-text="atm.review?.frames+' frames · '+atm.review?.calls+' force evaluations · local CPU'"></p>
+     <p x-show="atm.review?.connectivity" x-text="'Verify inferred MMFF94 connectivity · '+atm.review?.connectivity"></p>
+     <p x-show="atm.review?.model_sha256" x-text="'Confirm model domain and SHA-256 · '+atm.review?.model_sha256"></p>
+     <p x-show="atm.plan.method==='trajectory'">Confirm that each row refers to the same atom throughout the trajectory.</p>
+     <button type="button" class="ws-primary" :disabled="atomisticBusy()" @click="atomisticReview(true)" x-text="atm.plan.method==='trajectory'?'Confirm order and analyze':'Confirm and run locally'"></button>
+    </div>
+    <div class="ws-stack" x-show="atm.job?.phase==='running'">
+     <p role="status" x-text="atomisticProgress()"></p>
+     <div class="ws-row"><button type="button" @click="atomisticPoll(false)">Refresh</button><button type="button" @click="atomisticPoll(true)" :disabled="atm.job?.cancelling">Cancel run</button></div>
+    </div>
+   </article>
+   <article class="ws-box">
+    <div class="ws-row"><h3>This session</h3><button type="button" @click="atomisticOpen()" :disabled="!!atm.busy">Refresh</button></div>
+    <p x-show="!atm.recent.length">The eight most recent launches remain here until this window closes.</p>
+    <template x-for="item in atm.recent" :key="item.id"><button type="button" :disabled="atomisticBusy()||item.phase!=='complete'" @click="atomisticLoad(item.id)" x-text="item.method+' · '+item.mode+' · '+item.phase+' · '+item.id.slice(0,6)"></button></template>
+   </article>
+  </div>
+ </div>
+</section>
+
+<!-- end added-tools -->
 <!-- suite -->
 <section class="ws rh" aria-label="Study desk" x-show="desktopMode && page==='hub'">
   <div class="workspace-title">
@@ -2435,6 +3494,18 @@
       </article>
     </div>
     <p x-show="library.error" x-text="library.error" class="desk-message" role="status"></p>
+    <article class="nv-recent" x-show="nav.recent.length" x-ref="navRecentList">
+     <div class="cr-head"><h3>Recent studies</h3><button type="button" class="text-action" @click="showPage('hub')">Study desk →</button></div>
+     <div class="nv-cards">
+      <template x-for="(entry,i) in nav.recent" :key="entry.id">
+       <button type="button" @click="navOpenTab({type:'study',id:entry.id})">
+        <canvas width="240" height="144" x-show="entry.thumbnail" :data-index="i" aria-hidden="true"></canvas>
+        <svg x-show="!entry.thumbnail" aria-hidden="true" viewBox="0 0 60 40"><path d="M12 5h30v30H12zM18 14h18M18 20h15M18 26h11"></path></svg>
+        <span><b x-text="entry.name"></b><small x-text="entry.entries+' records · '+new Date(entry.saved*1000).toLocaleDateString()"></small></span>
+       </button>
+      </template>
+     </div>
+    </article>
     <div class="cr-recent">
       <section class="sheet cr-work">
         <div class="cr-line cr-head"><h3>Recent jobs</h3><button type="button" class="text-action" @click="showPage('jobs')">All jobs →</button></div>
@@ -2456,7 +3527,7 @@
   </section>
   <section class="ms de-builder" :class="{'es-open':ms.tool==='electronic','de-wide':ds.wide,'ct-workspace':ms.tool==='catalyst'}" x-show="desktopMode && page==='sketch'" aria-label="3D builder">
     <div class="workspace-title cr-head">
-      <h2>3D builder</h2><button type="button" class="secondary" @click="showPage('modeling')">Modeling →</button>
+      <h2>3D builder</h2><button type="button" class="secondary" @click="navPin()" :disabled="!ms.g.symbols.length||ms.busy||ms.loading">Pin molecule tab</button><button type="button" class="secondary" @click="showPage('modeling')">Modeling →</button>
       <div class="ms-actions">
         <button type="button" class="secondary" @click="showPage('screening')" >Catalyst lab</button><button type="button" class="secondary" @click="pubCanvas($refs.studioSketch,ms.name)" >Add panel</button>
         <button type="button" @click="studioNew()" :disabled="ms.loading||ms.busy||ms.saving">＋ New</button>
@@ -7318,7 +8389,7 @@
     <div x-show="tabs.left === 'builder'">
 
     <div class="design-title">
-      <h2>Design a workflow</h2>
+      <h2>Design a workflow</h2><button class="secondary" type="button" x-show="desktopMode" @click="flowImportBuilder()" :disabled="!cfg?.steps?.length">Open canvas</button>
       <span x-text="rolesEnabled() ? roleCounts().nodes + ' · ' + roleCounts().steps : cfg.steps.length + (cfg.steps.length === 1 ? ' task' : ' tasks')"></span>
     </div>
     <section class="study-source" aria-label="Starting material">
@@ -7932,6 +9003,7 @@
   </section>
 
   <!-- ============ RIGHT: scientific plan, editable YAML or geometry ============ -->
+  <button x-show="desktopMode" class="nv-split" type="button" title="Drag to resize Builder" aria-label="Resize Builder panels" @pointerdown="navResize($event,'split')" @pointermove="navDrag($event)" @pointerup="navResizeEnd()" @pointercancel="navResizeEnd()" @keydown.left.prevent="nav.split=Math.max(31,nav.split-3);navLayout();navPreferences();navReflow()" @keydown.right.prevent="nav.split=Math.min(69,nav.split+3);navLayout();navPreferences();navReflow()" @dblclick="nav.split=54;navLayout();navPreferences()"></button>
   <section id="right">
 
     <div class="tabstrip">
@@ -8755,5 +9827,81 @@
 <!-- END guided tutorials -->
 
 <!-- End tutorial drawer -->
+<!-- navigator -->
+<div class="nv-overlay" x-show="desktopMode && !staticMode && ready" style="display:none">
+ <dialog x-ref="navDialog" aria-labelledby="nv-title" class="nv-dialog" @cancel.prevent="navDismiss()" @click.self="navDismiss()">
+  <div class="nv-inner">
+   <div class="nv-heading">
+    <b id="nv-title" x-text="nav.view==='search'?'Search and commands':'Preferences and shortcuts'"></b>
+    <div class="nv-actions">
+     <button type="button" @click="navShow(nav.view==='search'?'prefs':'search')" x-text="nav.view==='search'?'Shortcuts':'Search'"></button>
+     <button type="button" aria-label="Close" @click="navDismiss()">Esc</button>
+    </div>
+   </div>
+   <p role="alert" x-show="nav.error" x-text="nav.error"></p>
+   <div x-show="nav.view==='search'">
+    <input type="search" x-ref="navSearch" class="nv-query" x-model="nav.query" maxlength="120" aria-label="Search commands, studies and results" placeholder="Search workspaces, molecules, calculations, DOI…" @input="navQuery()">
+    <div class="nv-list" x-ref="navList">
+      <template x-for="(entry,i) in navResults()" :key="entry.group+':'+entry.id+':'+i">
+       <button class="nv-hit" type="button" :aria-current="i===nav.cursor" @click="navChoose(entry)">
+        <span class="nv-group" x-text="entry.group"></span>
+        <span class="nv-hit-title"><b x-text="entry.title"></b><small x-show="entry.detail" x-text="entry.detail"></small></span>
+       </button>
+      </template>
+      <p x-show="!navResults().length">No matches. Try a molecule name, formula, role, method or study title.</p>
+    </div>
+    <div class="nv-foot">↑ ↓ Navigate &nbsp; · &nbsp; Enter Open &nbsp; · &nbsp; Esc Close</div>
+   </div>
+   <div x-show="nav.view==='prefs'">
+    <p>Use ⌘ on Mac or Ctrl on other systems. Choose distinct letters. The operating system or browser may reserve some combinations.</p>
+    <template x-for="(name,key) in nav.labels" :key="key">
+     <label class="nv-line"><span x-text="name"></span><input type="text" maxlength="1" :value="nav.keys[key]" @input="nav.keys[key]=$event.target.value.toUpperCase()" :aria-label="name+' shortcut'"></label>
+    </template>
+    <p>Undo and redo use Z and Shift Z outside text fields. History is limited to editable local changes. Jobs, exports, reviews and saved files stay untouched.</p>
+    <div class="nv-actions"><button type="button" @click="navSave(true)">Reset shortcuts</button><button type="button" @click="navSave()">Save shortcuts</button></div>
+   </div>
+  </div>
+ </dialog>
+ <aside class="nv-dock" x-show="nav.dock&&!nav.present" aria-label="Compare molecules" @resize.window.debounce.150ms="navRedraw()">
+   <button class="nv-resize" type="button" aria-label="Resize comparison panel" @pointerdown="navResize($event,'dock')" @pointermove="navDrag($event)" @pointerup="navResizeEnd()" @pointercancel="navResizeEnd()" @keydown.left.prevent="nav.width=Math.max(300,nav.width-20);navShift(nav.side)" @keydown.right.prevent="nav.width=Math.min(580,nav.width+20);navShift(nav.side)"></button>
+   <div class="nv-heading"><b>Compare molecules</b><button type="button" @click="navCompare()" aria-label="Close comparison">×</button></div>
+   <div class="nv-actions">
+    <button type="button" :aria-pressed="nav.side==='left'" @click="navShift('left')">Dock left</button>
+    <button type="button" :aria-pressed="nav.side==='right'" @click="navShift('right')">Dock right</button>
+    <button type="button" @click="navRedraw(true)">Fit both</button>
+   </div>
+   <div class="nv-actions">
+    <label><input type="checkbox" x-model="nav.sync"> Link rotation</label>
+    <label><input type="checkbox" x-model="nav.showLabels" @change="$nextTick(()=>navRedraw())"> Atom numbers</label>
+   </div>
+   <div class="nv-frames">
+   <div class="nv-view">
+    <select aria-label="View A" :value="nav.reference||'draft'" @change="nav.reference=$event.target.value;$nextTick(()=>navRedraw(true))">
+     <option value="draft">3D builder</option><option value="model">Modeling</option><option value="current">Molecules frame</option><option value="result">Results structure</option>
+     <template x-for="doc in nav.docs.filter(t=>t.type==='structure')" :key="doc.id">
+      <option :value="doc.id" :selected="doc.id===nav.reference" x-text="doc.name"></option>
+     </template>
+    </select>
+    <canvas x-show="navReference(nav.reference||'draft')" x-ref="nvFirst" aria-label="Comparison molecule A" @pointerdown="rotateStart('nvFirst',$event)" @pointermove="rotateView('nvFirst',$event);navRoll('nvFirst')" @pointerup="rotateEnd('nvFirst',$event)" @pointercancel="rotateEnd('nvFirst',$event)" @wheel.prevent="fitMolecule('nvFirst',$event.deltaY>0?0.92:1.08);navRoll('nvFirst')"></canvas>
+    <p x-show="!navReference(nav.reference||'draft')">Choose a loaded structure. Use Pin molecule tab to keep a copy of the 3D builder draft.</p>
+   </div>
+   <div class="nv-view">
+    <select aria-label="View B" :value="nav.second||'model'" @change="nav.second=$event.target.value;$nextTick(()=>navRedraw(true))">
+     <option value="draft">3D builder</option><option value="model">Modeling</option><option value="current">Molecules frame</option><option value="result">Results structure</option>
+     <template x-for="doc in nav.docs.filter(t=>t.type==='structure')" :key="doc.id">
+      <option :value="doc.id" :selected="doc.id===nav.second" x-text="doc.name"></option>
+     </template>
+    </select>
+    <canvas x-show="navReference(nav.second||'model')" x-ref="nvOther" aria-label="Comparison molecule B" @pointerdown="rotateStart('nvOther',$event)" @pointermove="rotateView('nvOther',$event);navRoll('nvOther')" @pointerup="rotateEnd('nvOther',$event)" @pointercancel="rotateEnd('nvOther',$event)" @wheel.prevent="fitMolecule('nvOther',$event.deltaY>0?0.92:1.08);navRoll('nvOther')"></canvas>
+    <p x-show="!navReference(nav.second||'model')">Choose a loaded structure. Use Pin molecule tab to keep a copy of the 3D builder draft.</p>
+   </div>
+   </div>
+   <small>Drag to rotate. Each molecule is fitted independently. Use Results → Overlay for mapped alignment and RMSD.</small>
+ </aside>
+ <button class="nv exit-focus" type="button" x-show="nav.present" @click="navPresent(false)">Exit presentation</button>
+ <div class="nv-toast" role="status" x-show="nav.info" x-text="nav.info"></div>
+</div>
+
+<!-- end navigator -->
 </body>
 </html>

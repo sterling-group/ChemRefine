@@ -1,0 +1,44 @@
+.metal-lab .ml-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 100px), 1fr));
+  gap: 10px;
+}
+.metal-lab .ml-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.metal-lab input[type="number"] {
+  box-sizing: border-box;
+  width: 100%;
+  display: block;
+  padding: 9px 11px;
+  margin-top: 6px;
+  border: 1px solid var(--w-edge);
+  border-radius: 8px;
+  font: inherit;
+  font-weight: 400;
+  background: var(--w-fill);
+  color: var(--w-ink);
+}
+.metal-lab textarea {
+  font:
+    12px / 1.5 ui-monospace,
+    monospace;
+}
+.metal-lab .ml-current {
+  background: var(--w-active);
+}
+.metal-lab .ml-finding {
+  color: var(--w-teal);
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.metal-lab .ws-plot {
+  height: 276px;
+  cursor: default;
+}
+.metal-lab details[open] > summary {
+  margin-bottom: 10px;
+}

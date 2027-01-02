@@ -47,6 +47,13 @@ _KEYS = {
     "bonding",
     "mechanism",
     "dynamics",
+    "protocol",
+    "metalLab",
+    "flow",
+    "landscape",
+    "spectroscopy",
+    "atomistic",
+    "navigation",
 }
 _FORBIDDEN = {
     "__proto__",
@@ -91,6 +98,15 @@ def _draft(d: Row, *, resume: bool) -> Row:
     ):
         raise ConfigError("Name the workspace using 1-96 characters.")
     _check(d)
+    if d.get("navigation"):
+        from chemrefine.gui import navigation
+
+        d["navigation"] = navigation.tabs(d["navigation"], resume=resume)
+    if d.get("flow"):
+        from chemrefine.gui import flow
+
+        document = flow.Diagram.model_validate_json(canonical(d["flow"]))
+        d["flow"] = document.model_dump(mode="json", exclude={"graph": {"hints"}})
     if d.get("modeling"):
         from chemrefine.gui import modeling
 

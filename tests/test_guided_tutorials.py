@@ -31,9 +31,9 @@ def test_catalog_covers_every_workspace_and_searches_content():
         b.lessonBrowse("orbital-lab");
         send({missing,valid,ids:rows.map(r=>r.id),study,count,orbital:b.lessonResults().length});
     """)
-    assert result["ids"] == [f"{i:02d}" for i in range(1, 102)]
+    assert result["ids"] == [f"{i:02d}" for i in range(1, 133)]
     assert result["valid"] and not result["missing"]
-    assert "75" in result["study"] and result["orbital"] == 4 and result["count"] == 34
+    assert "75" in result["study"] and result["orbital"] == 4 and result["count"] == 65
 
 
 def test_guide_navigation_and_progress_do_not_invoke_product_actions():
@@ -130,14 +130,158 @@ def test_research_lessons_only_navigate_and_keep_three_digit_progress():
         const hits=b.lessonResults().map(x=>x.id);
         send({pages,counts,id:g.id,done:g.done,step:b.lessonNumber(),hits});
     """)
-    assert result["pages"] == ["hub", "modeling", "bonding", "mechanisms", "dynamics"]
+    assert result["pages"] == [
+        "hub",
+        "modeling",
+        "bonding",
+        "mechanisms",
+        "dynamics",
+        "protocols",
+        "metal-lab",
+        "flow",
+        "landscape",
+        "atomistic",
+        "spectroscopy",
+        "home",
+        "sketch",
+        "publication",
+        "molecules",
+    ]
     assert result["counts"] == {
         "hub": 6,
         "modeling": 5,
         "bonding": 4,
         "mechanisms": 3,
         "dynamics": 4,
+        "protocols": 4,
+        "metal-lab": 6,
+        "flow": 3,
+        "landscape": 3,
+        "atomistic": 4,
+        "spectroscopy": 6,
+        "home": 1,
+        "sketch": 2,
+        "publication": 1,
+        "molecules": 1,
     }
-    assert result["id"] == "101" and result["step"] == 3
-    assert result["done"] == [str(i) for i in range(80, 102)]
+    assert result["id"] == "132" and result["step"] == 11
+    assert result["done"] == [str(i) for i in range(80, 133)]
     assert "85" in result["hits"]
+
+
+def test_practice_lesson_only_routes_between_molecule_surface_study_and_publication():
+    result = run("""
+        const pages=[],steps=[];
+        const blocked=()=>{throw Error("unexpected product action");};
+        b.studioPost=b.pesRequest=b.hubCapture=b.pubBuild=b.navShow=b.navSave=blocked;
+        b.showPage=async page=>{pages.push(page);b.page=page;};
+        b.lessonShow();b.lessonSelect("132");
+        for(const step of b.lessonItem().steps){
+          await b.lessonGo();
+          if(!b.lessonHere())throw Error("Lost target "+step.control);
+          steps.push(b.lessonStep().control);
+          b.lessonStepBy(1);
+        }
+        const progress=b.lessonDraft();
+        b.lessonMark();
+        b.lessonRestore(progress);
+        send({pages,steps,unmarked:!g.done.includes("132"),target:b.lessonTarget()});
+    """)
+    assert result["pages"] == ["molecules", "sketch", "landscape", "hub", "publication"]
+    assert result["steps"] == [
+        "SMILES",
+        "Edit in 3D",
+        "Suggest bonds",
+        "Confirm bonds & charges",
+        "Add panel",
+        "From 3D builder",
+        "Review local scan",
+        "Add panel",
+        "Add from 3D builder",
+        "Workspace or note",
+        "Caption",
+        "Generate preview",
+    ]
+    assert result["unmarked"] and result["target"] == "publication"
+
+
+def test_tutorial_search_and_dock_highlight_do_not_invoke_any_controls():
+    result = run("""
+        const hits={};
+        for(const [id,query] of Object.entries({
+          "106":"oxidation iron", "108":"MECP gap", "109":"CASSCF AVAS",
+          "112":"conditional conformer", "115":"torsion pentane", "120":"metadynamics umbrella",
+          "122":"spin EPR", "123":"XAS", "124":"Raman", "125":"UV-visible", "126":"NMR",
+          "127":"fragment hypotheses","128":"palette","129":"document tabs",
+          "130":"split view","131":"presentation mode"
+        })){
+          g.query=query;
+          if(!b.lessonResults().some(row=>row.id===id))hits[id]=query;
+        }
+        b.page="sketch"; b.lessonSelect("130");b.lessonStepBy(1);
+        let scroll=0;const marked=new Set();
+        const view={getAttribute:k=>k==="aria-label"?"View A":"",
+          getClientRects:()=>[{}],scrollIntoView:()=>scroll++,
+          classList:{add:x=>marked.add(x),remove:x=>marked.delete(x)},
+          getBoundingClientRect:()=>({left:0,right:1,top:0,bottom:1}),
+          click:()=>{throw Error("unexpected control operation");}};
+        global.document={querySelectorAll:q=>q.includes(".nv-dock [aria-label]")?[view]:[]};
+        window.getComputedStyle=()=>({visibility:"visible"});
+        b.$refs={lessonBox:view};
+        b.lessonLocate();
+        const visible=marked.has("lesson-focus");
+        b.lessonStepBy(1);
+        send({hits,visible,scroll,cleared:marked.size===0});
+    """)
+    assert result == {"hits": {}, "visible": True, "scroll": 1, "cleared": True}
+
+
+def test_pentane_lesson_reaches_review_with_explicit_bonds_and_no_scan(monkeypatch):
+    from chemrefine.gui import landscape, molecules
+    from chemrefine.gui.app import create_app
+
+    def unexpected_calculation(*args, **kwargs):
+        raise AssertionError("A tutorial preview started a calculation")
+
+    monkeypatch.setattr(landscape, "calculate", unexpected_calculation)
+    client = create_app(token="practice", desktop=True).test_client()
+    origin = "http://127.0.0.1:48317"
+
+    def post(route, body):
+        r = client.post(
+            "/api/" + route,
+            base_url=origin,
+            json=body,
+            headers={"Origin": origin, "X-ChemRefine-Token": "practice"},
+        )
+        assert r.status_code == 200, r.text[:120]
+        return r.get_json()
+
+    frame = molecules.handle({"action": "read", "format": "smiles", "text": "CCCCC"})["frames"][0]
+    assert frame["symbols"] == ["C"] * 5 + ["H"] * 12
+    # Edit in 3D copies coordinates only. Users review every suggested
+    # connection before the structure can be used for a surface scan.
+    graph = {
+        "symbols": frame["symbols"],
+        "positions": frame["positions"],
+        "charges": [0] * 17,
+        "isotopes": [0] * 17,
+        "bonds": [],
+        "connectivity": "none",
+    }
+    inferred = post("sketch/edit", {"action": "infer", "graph": graph})["graph"]
+    assert len(inferred["bonds"]) == 16 and all(order == 1 for _, _, order in inferred["bonds"])
+    graph = {**inferred, "connectivity": "explicit"}
+    checked = post("sketch/edit", {"action": "inspect", "graph": graph})
+    assert checked["approval"] and not checked["implicit_h"] and checked["formula"] == "C5H12"
+    axis = {"start": -150, "end": 150, "n": 5}
+    plan = {
+        "graph": graph,
+        "x": {**axis, "atoms": [1, 2, 3, 4]},
+        "y": {**axis, "atoms": [2, 3, 4, 5]},
+        "adaptive": False,
+        "relaxed": True,
+        "budget": 33,
+    }
+    review = post("landscape/review", plan)
+    assert review["method"] == "MMFF94" and review["points"] == review["size"] == 25

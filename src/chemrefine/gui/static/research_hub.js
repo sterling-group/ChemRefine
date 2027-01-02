@@ -29,6 +29,13 @@ function researchHub() {
     orbitals: "Frontier orbitals",
     electronic: "Electronic result",
     modeling: "Modeling",
+    protocol: "Protocols",
+    metalLab: "Metal lab",
+    flow: "Workflow canvas",
+    landscape: "Energy surfaces",
+    spectroscopy: "Spectroscopy",
+    atomistic: "Molecular dynamics",
+
     mechanism: "Mechanisms",
     bonding: "Bond analysis",
     dynamics: "Dynamics",
@@ -243,6 +250,7 @@ function researchHub() {
         dirty: false,
       });
       h.list = (await this.hubPost("project", { action: "list" })).items;
+      this.navStudy?.(p);
     },
     async hubProject(action, id) {
       const h = this.hub;
@@ -287,6 +295,13 @@ function researchHub() {
         network: "network",
         orbitals: "orbitals",
         mechanisms: "mechanism",
+        protocols: "protocol",
+        "metal-lab": "metalLab",
+        flow: "flow",
+        landscape: "landscape",
+        spectroscopy: "spectroscopy",
+        atomistic: "atomistic",
+
         modeling: "modeling",
         bonding: "bonding",
         dynamics: "dynamics",
@@ -385,6 +400,13 @@ function researchHub() {
             source: this.fo.result.source_sha256,
           });
         if (kind === "modeling") items = this.modelingRecords();
+        if (kind === "protocol") items = this.protocolRecords?.() || [];
+        if (kind === "metalLab") items = this.metalLabRecords?.() || [];
+        if (kind === "flow") items = this.flowRecords?.() || [];
+        if (kind === "landscape") items = this.landscapeRecords?.() || [];
+        if (kind === "spectroscopy") items = this.spectroscopyRecords?.() || [];
+        if (kind === "atomistic") items = this.atomisticRecords?.() || [];
+
         if (kind === "bonding") items = this.bondingRecords();
         if (kind === "mechanism") items = this.mechanismRecords();
         if (kind === "dynamics") items = this.dynamicsRecords();
@@ -464,7 +486,12 @@ function researchHub() {
         return;
       }
       if (e.kind === "archive") {
-        this.catalog.selected = e.data.revision;
+        Object.assign(this.catalog, {
+          query: e.data.revision,
+          engine: "",
+          evidence: "",
+          selected: e.data.revision,
+        });
         await this.showPage("results");
         if (this.catalog.selected === e.data.revision) this.catalog.stepIndex = e.data.step - 1;
         return;

@@ -47,6 +47,8 @@ class OrcaEngine(JobEngine):
     name: ClassVar[str] = "orca"
     monitor_format: ClassVar[str] = "cartesian"
     label: ClassVar[str] = "ORCA"
+    protocol_module: ClassVar[str] = __package__ + ".protocols"
+    metal_soc_module: ClassVar[str] = __package__ + ".metal_soc"
 
     @property
     def supports_role_forces(self) -> bool:

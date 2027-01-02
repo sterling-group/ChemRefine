@@ -1,0 +1,69 @@
+.sp-body .sp-fields {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 115px), 1fr));
+  align-items: end;
+}
+.sp-body input[type="number"] {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 6px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: var(--w-fill);
+  border: 1px solid var(--w-edge);
+  color: var(--w-ink);
+  font: inherit;
+  font-weight: 400;
+}
+.sp-body .sp-stat {
+  display: block;
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.sp-body .sp-plot {
+  width: 100%;
+  height: auto;
+  cursor: crosshair;
+  border-radius: 10px;
+}
+.sp-body .sp-table {
+  max-height: 350px;
+  overflow: auto;
+}
+.sp-body .sp-row {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 1.35fr 1fr 1fr 1fr 0.95fr;
+  gap: 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+  font-weight: 500;
+  text-align: right;
+  align-items: center;
+  border: 0;
+  border-bottom: 1px solid var(--w-edge);
+  border-radius: 0;
+  padding: 9px 6px;
+  box-sizing: border-box;
+}
+.sp-body .sp-row span:first-child {
+  text-align: left;
+  font-weight: 700;
+}
+.sp-body .sp-row:hover {
+  background: var(--w-tint);
+}
+.sp-body .sp-heading {
+  position: sticky;
+  top: 0;
+  background: var(--w-fill);
+  font-weight: 700;
+}
+.sp-body textarea {
+  font:
+    12px / 1.45 ui-monospace,
+    monospace;
+}

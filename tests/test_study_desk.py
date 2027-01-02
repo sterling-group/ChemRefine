@@ -6,6 +6,7 @@ import json
 import threading
 from copy import deepcopy
 from pathlib import Path
+from typing import Any
 
 import pytest
 from test_gui_electronic import _H2, _worker
@@ -18,7 +19,7 @@ from chemrefine.gui.app import create_app
 
 _HOST = "http://127.0.0.1:8021"
 _HEADERS = {"Origin": _HOST, "X-ChemRefine-Token": "test"}
-_SEED = {"label": "Hydrogen", "graph": _H2, "spin": 1}
+_SEED: dict[str, Any] = {"label": "Hydrogen", "graph": _H2, "spin": 1}
 
 
 @pytest.fixture
