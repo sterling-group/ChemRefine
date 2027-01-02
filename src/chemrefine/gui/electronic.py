@@ -365,3 +365,13 @@ def electronic() -> Row:
         raise ConfigError(
             "Check the electronic calculation, atom selection and numeric limits."
         ) from None
+
+
+def campaign_input(raw: Row) -> tuple[Row, Row]:
+    """Use the editor's exact graph, charge and configuration checks for a campaign row."""
+    return _input(_Plan.model_validate_json(canonical(raw)))
+
+
+def campaign_result(session: electronic_jobs.Session, key: str) -> Row:
+    """Validate a finished campaign observation with the editor's spin diagnostics."""
+    return _result(session, key)

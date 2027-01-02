@@ -31,9 +31,9 @@ def test_catalog_covers_every_workspace_and_searches_content():
         b.lessonBrowse("orbital-lab");
         send({missing,valid,ids:rows.map(r=>r.id),study,count,orbital:b.lessonResults().length});
     """)
-    assert result["ids"] == [f"{i:02d}" for i in range(1, 80)]
+    assert result["ids"] == [f"{i:02d}" for i in range(1, 102)]
     assert result["valid"] and not result["missing"]
-    assert "75" in result["study"] and result["orbital"] == 4 and result["count"] == 12
+    assert "75" in result["study"] and result["orbital"] == 4 and result["count"] == 34
 
 
 def test_guide_navigation_and_progress_do_not_invoke_product_actions():
@@ -107,3 +107,37 @@ def test_pointer_is_opt_in_passive_and_removable():
     assert result["move"] == "translate3d(34px,70px,0)"
     assert result["down"] == "translate3d(89px,110px,0)"
     assert result["hidden"] and result["left"] == 0 and "lesson-pop" in result["classes"]
+
+
+def test_research_lessons_only_navigate_and_keep_three_digit_progress():
+    result = run("""
+        const pages=[];
+        b.showPage=async page=>{pages.push(page); b.page=page;};
+        b.lessonShow();
+        const lessons=b.lessonResults().filter(item=>Number(item.id)>=80);
+        const counts={};
+        for(const row of lessons){
+           counts[row.page]=(counts[row.page]||0)+1;
+           b.lessonSelect(row.id);
+           await b.lessonGo();
+           if(!b.lessonHere())throw Error("Unreachable lesson "+row.id);
+           for(const step of row.steps)b.lessonStepBy(1);
+           b.lessonMark();
+        }
+        const saved=b.lessonDraft();
+        b.lessonRestore(saved);
+        g.query="activation barriers";
+        const hits=b.lessonResults().map(x=>x.id);
+        send({pages,counts,id:g.id,done:g.done,step:b.lessonNumber(),hits});
+    """)
+    assert result["pages"] == ["hub", "modeling", "bonding", "mechanisms", "dynamics"]
+    assert result["counts"] == {
+        "hub": 6,
+        "modeling": 5,
+        "bonding": 4,
+        "mechanisms": 3,
+        "dynamics": 4,
+    }
+    assert result["id"] == "101" and result["step"] == 3
+    assert result["done"] == [str(i) for i in range(80, 102)]
+    assert "85" in result["hits"]

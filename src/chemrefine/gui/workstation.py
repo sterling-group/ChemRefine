@@ -43,6 +43,10 @@ _KEYS = {
     "label",
     "electronic",
     "lesson",
+    "modeling",
+    "bonding",
+    "mechanism",
+    "dynamics",
 }
 _FORBIDDEN = {
     "__proto__",
@@ -87,6 +91,10 @@ def _draft(d: Row, *, resume: bool) -> Row:
     ):
         raise ConfigError("Name the workspace using 1-96 characters.")
     _check(d)
+    if d.get("modeling"):
+        from chemrefine.gui import modeling
+
+        d["modeling"] = modeling.portable_draft(d["modeling"], resume=resume)
     raw = d.get("graph")
     if raw:
         graph = sketch.Graph.model_validate_json(canonical(raw))

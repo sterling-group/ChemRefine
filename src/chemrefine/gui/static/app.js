@@ -2446,6 +2446,12 @@ function desktopStart() {
     destinations: {
       home: "Home",
       pathways: "Reaction paths",
+      hub: "Study desk",
+      modeling: "Modeling",
+      bonding: "Bond analysis",
+      mechanisms: "Mechanisms",
+      dynamics: "Dynamics",
+
       network: "Reaction network",
       screening: "Catalyst lab",
       "orbital-lab": "Orbital lab",
@@ -4055,6 +4061,13 @@ function builder() {
     ...catalystScreening(),
     ...guidedTutorials(),
     ...workspaceStudio(),
+    ...researchHub(),
+    ...barrierStudio(),
+    ...(typeof modelingStudio === "function" ? modelingStudio() : {}),
+    ...(typeof bondingStudio === "function" ? bondingStudio() : {}),
+    ...(typeof mechanismStudio === "function" ? mechanismStudio() : {}),
+    ...(typeof dynamicsStudio === "function" ? dynamicsStudio() : {}),
+
     ...pathStudio(),
     ...publicationStudio(),
     ...moleculeScenes(),
@@ -6647,6 +6660,8 @@ function builder() {
       this.stopSeries();
       this.stopMolecule();
       this.pathStop();
+      this.mechanismStop?.();
+      this.hubStop();
       if (this.page !== "sessions") this.desk.prior = this.page;
       this.molecule.revision++;
       if (this.page !== page) {
@@ -6661,6 +6676,12 @@ function builder() {
       if (page === "monitor") await this.openMonitor();
       if (page === "geometry") this.geoPaint();
       if (page === "pathways") await this.pathOpen();
+      if (page === "hub") await this.hubOpen?.();
+      if (page === "modeling") await this.modelingOpen?.();
+      if (page === "bonding") await this.bondingOpen?.();
+      if (page === "mechanisms") await this.mechanismOpen?.();
+      if (page === "dynamics") await this.dynamicsOpen?.();
+
       if (page === "sessions") await this.sessionsOpen();
       if (page === "orbital-lab") await this.orbitalLabOpen();
       if (page === "network") await this.networkOpen();

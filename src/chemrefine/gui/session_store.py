@@ -26,7 +26,15 @@ _VALID = re.compile("[a-f0-9]{24}")
 
 def _base(kind: str) -> Path:
     """Restrict file selectors to application-owned recovery records."""
-    if kind not in {"draft", "electronic", "transfer", "preference"}:
+    if kind not in {
+        "draft",
+        "electronic",
+        "transfer",
+        "preference",
+        "investigation",
+        "calculation",
+        "campaign",
+    }:
         raise ConfigError("Unknown recovery collection.")
     return paths.state_home() / "desktop-records-v1" / kind
 
@@ -78,9 +86,9 @@ def _write(path: Path, obj: Row) -> None:
 
 
 @contextlib.contextmanager
-def draft_edit() -> Iterator[None]:
+def draft_edit(kind: str = "draft") -> Iterator[None]:
     """Serialize read-compare-publish across independently opened desktop windows."""
-    folder = _base("draft")
+    folder = _base(kind)
     with _LOCK, io.user_write(folder):
         portable_files.mkdir_private(folder, parents=True, exist_ok=True)
         if folder.resolve() != folder:
@@ -98,29 +106,32 @@ def store(kind: str, key: str, data: Row, summary: Row) -> None:
             path.parent, directory=True
         ):
             raise ConfigError("Use a private recovery directory.")
-        if kind == "draft" and not io.absent(path):
+        if kind in {"draft", "investigation"} and not io.absent(path):
             try:
                 prior = _read(path)
             except ConfigError:
                 prior = None
             if prior is not None:
                 _write(path.with_suffix(".previous"), prior)
-        _write(path, {"id": key, "kind": kind, "data": data})
-        _write(
-            path.with_suffix(".index"),
-            {
-                **summary,
-                "id": key,
-                "saved": int(time.time()),
-                "previous": kind == "draft" and not io.absent(path.with_suffix(".previous")),
-            },
-        )
+        info = {
+            **summary,
+            "id": key,
+            "saved": int(time.time()),
+            "previous": kind == "draft" and not io.absent(path.with_suffix(".previous")),
+        }
+        _write(path, {"id": key, "kind": kind, "data": data, "summary": info})
+        # The payload is authoritative. An absent or older index is recoverable.
+        try:
+            _write(path.with_suffix(".index"), info)
+        except (OSError, ChemRefineError):
+            if kind not in ("campaign", "investigation"):
+                raise
 
 
 def read(kind: str, key: str, *, previous: bool = False) -> Row:
     """Load a completed save, checking that its name and collection still match."""
     path = _path(kind, key)
-    if previous and kind != "draft":
+    if previous and kind not in {"draft", "investigation"}:
         raise ConfigError("Only drafts have a prior edit.")
     with _LOCK:
         try:
@@ -136,15 +147,21 @@ def read(kind: str, key: str, *, previous: bool = False) -> Row:
         raise ConfigError("The local record belongs to a different save.")
 
 
-def listing(kind: str, limit: int = 100) -> list[Row]:
+def listing(kind: str, limit: int | None = 100) -> list[Row]:
     """Return summaries ordered by last save. A damaged entry cannot hide another."""
     rows = []
     with _LOCK:
         for f, d in io.tree_entries(_base(kind)):
-            if d or f.suffix != ".index" or not _VALID.fullmatch(f.stem):
+            if d or f.suffix != ".json" or not _VALID.fullmatch(f.stem):
                 continue
             try:
-                info = _read(f, 16384)
+                index = f.with_suffix(".index")
+                try:
+                    if index.stat().st_mtime_ns < f.stat().st_mtime_ns:
+                        raise ValueError
+                    info = _read(index, 16384)
+                except (OSError, ChemRefineError, ValueError):
+                    info = _read(f).get("summary", {})
                 if info.get("id") == f.stem and isinstance(info.get("saved"), int):
                     rows.append(info)
             except (OSError, ChemRefineError):

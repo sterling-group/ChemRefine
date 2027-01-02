@@ -221,6 +221,11 @@ def _field(pick: _Pick) -> Row:
     return record
 
 
+def density_field(token: str) -> Row:
+    """Resolve a sampled total density for downstream desktop analysis."""
+    return _field(_Pick(token=token, key="density"))
+
+
 @routes.post("/field")
 def field() -> Row:
     """Stream only the selected binary grid with its authenticated provenance."""

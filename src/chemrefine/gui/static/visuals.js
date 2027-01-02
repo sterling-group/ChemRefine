@@ -12,7 +12,7 @@ function visualStudio(workspace = "visuals") {
     spectrumSpec = null;
   const files = { cube: null, potential: null };
   const mb = 1024 * 1024;
-  const signed = (kind) => ["orbital", "homo", "lumo", "spin"].includes(kind);
+  const signed = (kind) => ["orbital", "homo", "lumo", "spin", "nocv"].includes(kind);
   const label = {
     orbital: "Orbital",
     homo: "HOMO",
@@ -429,7 +429,7 @@ function visualStudio(workspace = "visuals") {
         viewer.zoomTo();
         // zoomTo restores scale and centering but keeps the previous rotation.
         viewer.setView(camera || [...viewer.getView().slice(0, 4), 0, 0, 0, 1]);
-        if (!camera && workspace === "orbital-lab" && info.atoms.length <= 5) {
+        if (!camera && ["orbital-lab", "bonding"].includes(workspace) && info.atoms.length <= 5) {
           // Small molecules otherwise occupy a tiny fraction of the default scene.
           // Tilt the view so an out-of-plane pair remains visible on a planar input.
           viewer.rotate(55, "x");

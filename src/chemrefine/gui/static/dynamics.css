@@ -1,0 +1,67 @@
+.dyn .dyn-form {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr));
+}
+.dyn input[type="number"] {
+  display: block;
+  margin-top: 6px;
+  border: 1px solid var(--w-edge);
+  font: inherit;
+  box-sizing: border-box;
+  width: 100%;
+  color: var(--w-ink);
+  background: var(--w-fill);
+  padding: 9px 11px;
+  border-radius: 8px;
+}
+.dyn textarea {
+  font:
+    13px / 1.5 ui-monospace,
+    monospace;
+  white-space: pre;
+  overflow: auto;
+}
+.dyn .dyn-toggle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.dyn .dyn-toggle i {
+  width: 11px;
+  height: 11px;
+  margin-right: 6px;
+  display: inline-block;
+  border-radius: 50%;
+}
+.dyn .dyn-time {
+  height: 268px;
+}
+.dyn .dyn-heat {
+  height: 280px;
+}
+.dyn .dyn-bar {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--w-note);
+}
+.dyn .dyn-bar progress {
+  width: 100%;
+  height: 12px;
+  accent-color: var(--w-teal);
+}
+.dyn .dyn-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 8px;
+}
+.dyn .dyn-pair b {
+  color: var(--w-teal);
+  font-variant-numeric: tabular-nums;
+  font-size: 23px;
+}
+.dyn details[open] summary {
+  margin-bottom: 10px;
+}

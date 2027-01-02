@@ -1,0 +1,68 @@
+.mech .mech-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 162px), 1fr));
+  gap: 12px;
+}
+.mech .mech-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));
+  gap: 12px;
+}
+.mech input[type="number"] {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  font: inherit;
+  color: var(--w-ink);
+  border: 1px solid var(--w-edge);
+  border-radius: 8px;
+  background: var(--w-fill);
+  margin-top: 6px;
+  padding: 9px 11px;
+}
+.mech textarea {
+  font:
+    12px / 1.45 ui-monospace,
+    monospace;
+}
+.mech .mech-source {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.mech .mech-source button {
+  font-size: 12px;
+  padding: 5px 7px;
+}
+.mech .mech-step {
+  font-size: 12px;
+  color: var(--w-teal);
+  margin-right: 8px;
+}
+.mech .mech-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+.mech .mech-summary div {
+  flex: 1 1 92px;
+  display: grid;
+  gap: 5px;
+}
+.mech .mech-summary b {
+  font-variant-numeric: tabular-nums;
+  font-size: 22px;
+}
+.mech details[open] > summary {
+  margin-bottom: 9px;
+}
+.mech .mech-card {
+  background: var(--w-active);
+  color: var(--w-teal);
+  padding: 14px;
+  border-radius: 12px;
+}
+.mech .mech-card p {
+  color: inherit;
+}

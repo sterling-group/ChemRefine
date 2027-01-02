@@ -60,6 +60,12 @@ OURS = (
     "orbital_lab.js",
     "screening.js",
     "workstation.js",
+    "research_hub.js",
+    "barriers.js",
+    "modeling.js",
+    "bonding.js",
+    "mechanism.js",
+    "dynamics.js",
     "pathways.js",
     "publication.js",
 )

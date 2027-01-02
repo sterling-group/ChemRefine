@@ -217,6 +217,18 @@ class Session:
         self._pending: _Review | None = None
         self._jobs: dict[str, tuple[_Review, _Job]] = {}
 
+    def command(self) -> tuple[str, ...]:
+        """Select the registered worker for this session, also used by path searches."""
+        return _command()
+
+    def code_digest(self) -> str:
+        """Bind reusable results to the installed scientific worker implementation."""
+        import hashlib
+
+        file = Path(self.command()[-1])
+        with file.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+
     def _acquire(self, activity: _Activity) -> None:
         """Acquire before spawning anything, including a validation process."""
         if self._closed:
@@ -259,7 +271,7 @@ class Session:
             self._acquire(activity)
             self._pending = None
         try:
-            command = _command()
+            command = self.command()
             info = _worker(command, raw, None, activity)
             version = info.get("engine_version")
             if not isinstance(version, str) or not version:
@@ -303,7 +315,7 @@ class Session:
             self._acquire(job)
             self._pending = None
             try:
-                if _command() != pending.command:
+                if self.command() != pending.command:
                     raise ConfigError("The local engine changed. Review this calculation again.")
                 threading.Thread(target=self._execute, args=(pending, job), daemon=True).start()
             except ConfigError:

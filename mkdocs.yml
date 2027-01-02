@@ -188,6 +188,12 @@ nav:
   - Running a workflow:
       - Command line: running/cli.md
       - Prepare a desktop study: running/studies.md
+      - Study desk and discovery: running/study-desk.md
+      - Modeling and crystal structures: running/modeling.md
+      - Reaction mechanism discovery: running/mechanisms.md
+      - Catalytic dynamics: running/dynamics.md
+      - Activation barriers and selectivity: running/barriers.md
+      - Bond analysis: running/bonding.md
       - Desktop sessions and recovery: running/desktop-sessions.md
       - Guided tutorials: running/guided-tutorials.md
       - Reaction paths and H3: running/pathways.md

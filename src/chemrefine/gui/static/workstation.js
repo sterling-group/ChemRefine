@@ -111,6 +111,11 @@ function workspaceStudio() {
         orbitals: this.orbitalLabDraft(),
         paper: fields(this.pub.spec, paper),
         lesson: this.lessonDraft?.(),
+        modeling: this.modelingDraft?.(),
+        bonding: this.bondingDraft?.(),
+        mechanism: this.mechanismDraft?.(),
+        dynamics: this.dynamicsDraft?.(),
+
         workflow: s.including ? this.yamlText : "",
       };
     },
@@ -225,6 +230,11 @@ function workspaceStudio() {
         this.screeningRestore(d.screening);
         this.orbitalLabRestore(d.orbitals);
         this.lessonRestore?.(d.lesson);
+        this.modelingRestore?.(d.modeling);
+        if (d.bonding) this.bondingRestore?.(d.bonding);
+        if (d.mechanism) this.mechanismRestore?.(d.mechanism);
+        if (d.dynamics) this.dynamicsRestore?.(d.dynamics);
+
         Object.assign(
           this.way,
           fields(d.paths, "tab run text targets source labels changed drafts"),

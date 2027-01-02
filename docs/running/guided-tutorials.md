@@ -1,6 +1,6 @@
 # Guided tutorials
 
-Use **?** in the desktop toolbar or press **?** while focus is outside a text field. Search by feature, compound or lesson number. **For this workspace** filters to your current page. **New lessons** filters to lessons 68–79.
+Use **?** in the desktop toolbar or press **?** while focus is outside a text field. Search by feature, compound or lesson number. **For this workspace** filters to your current page. **New lessons** filters to lessons 68–101.
 
 Pick a lesson and use **Open** to visit the workspace. Opening the tutorial itself leaves the chemistry untouched. Normal workspace navigation can refresh status, including recent jobs and configured targets. If you are recording, use a clean practice profile and avoid opening a page that would reveal a private connection.
 
@@ -24,6 +24,11 @@ Use **Back** and **Next step** or the left and right arrow keys while focused in
 | 68–71 | Orbital lab, spin, natural transition orbitals and matrix decomposition |
 | 72–74 | Reaction networks, populations and catalyst screening |
 | 75–79 | Hydrogen transfer, mode inspection, IRC endpoints, publication and recovery |
+| 80–85 | Study desk, discovery, experiment planning, validation, local review and activation barriers |
+| 86–90 | Molecular drawing, stereochemistry, restraints, symmetry, periodic cells, solvent and animations |
+| 91–94 | Bond analysis, activation strain, orbital contributions, reactivity and 3D fields |
+| 95–97 | Atom mapping, elementary reaction searches and saddle validation |
+| 98–101 | Concentration trajectories, energetic span, conformer ensembles and isotope effects |
 
 The **Local** lessons use files, examples or desktop tools. **Evidence** lessons need suitable recorded outputs. **Engine** lessons can stop at review or use an existing result. **Tour** lessons explain controls. Choosing a lesson never authorizes a job, paid service, installation, account change or file write.
 
@@ -38,6 +43,17 @@ Search for **75**. The included calculation follows hydrogen transfer through fi
 5. In **Publication**, verify the H₃ evidence source and check every caption, axis and reference. Generate the preview and inspect the proof. Save the report and supporting files to a fresh destination when ready.
 
 For mode and endpoint checks, continue to lessons **76** and **77**. Those examples illustrate the checks independently. Their presence is not validation of a saddle point in the five sampled structures.
+
+## Practice across the research workspaces
+
+Start with a fresh practice draft. Each lesson names a control and ends with a check you can explain in your own words. A two-step review leaves the final launch, save or external transfer to you.
+
+1. In **Study desk**, use lesson **80** to associate a notebook observation with the correct structure. Lessons **81** and **85** let you compare a synthetic Pareto front with an activation barrier example. Keep illustrative observations separate from real candidates. Check whether uncertainty could reverse a ranking before deciding what to measure next.
+2. For a small structure you can build yourself, follow [Modeling](modeling.md) lessons **86–87**. Draw a carbon bonded to F, Cl and Br, generate coordinates including H and switch the stereocenter. Try a gentle distance restraint. Record both the target and the measured result. Continue with **88–90** for symmetry, periodic cells and explicit solvent.
+3. In [Bond analysis](bonding.md), lesson **91** changes one synthetic electronic energy by 0.001 hartree. Verify that the selected row changes by about 0.628 kcal/mol. In **92–94**, compare the meaning and units of an interaction energy, a donor–acceptor term and a signed density.
+4. Use [Mechanisms](mechanisms.md) lessons **95–96** to inspect the ammonia inversion map and review a search without launching it. Lesson **97** needs a completed search. If none is available, practice the separate mode and endpoint checks in **76–77**. An electronic energy profile alone cannot supply a free-energy barrier.
+5. In **Dynamics**, lesson **98** starts with a closed batch. Compare one product fraction at two observation times and check how changing a barrier affects the prediction. Continue with **99–101** to distinguish a single-cycle energetic span, a thermal ensemble and a kinetic isotope effect.
+6. Return to **Study desk**. Use **82** to review the dependencies of a water calculation without starting it, **83** to inspect matched benchmark coverage and **84** for a local evidence review. Keep the optional Swarm control off for local practice. Verify the note against the record IDs before adding it to a manuscript.
 
 ## Record the presentation pointer
 

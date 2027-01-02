@@ -1,0 +1,63 @@
+.rh-barriers .br-state,
+.rh-barriers .br-assign {
+  display: grid;
+  align-items: end;
+  gap: 9px;
+  grid-template-columns: repeat(auto-fit, minmax(min(142px, 100%), 1fr));
+}
+.rh-barriers .br-state {
+  border-top: 1px solid var(--w-edge);
+  padding-top: 13px;
+}
+.rh-barriers .br-assign {
+  grid-template-columns: repeat(auto-fit, minmax(min(194px, 100%), 1fr));
+}
+.rh-barriers .br-state input[type="number"] {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 38px;
+  margin-top: 6px;
+  padding: 7px 10px;
+  background: var(--w-fill);
+  color: var(--w-ink);
+  border: 1px solid var(--w-edge);
+  border-radius: 8px;
+}
+.rh-barriers .br-state label,
+.rh-barriers .br-assign label {
+  min-width: 0;
+}
+.rh-barriers .br-id {
+  display: block;
+  font-size: 11px;
+}
+.rh-barriers .br-notes {
+  padding: 12px 16px;
+  border-radius: 10px;
+  background: var(--w-tint);
+}
+.rh-barriers progress {
+  display: block;
+  width: 80px;
+  height: 8px;
+  accent-color: var(--w-teal);
+}
+.rh-barriers button.br-open {
+  display: inline;
+  padding: 0;
+  min-height: auto;
+  background: transparent;
+  color: var(--w-teal);
+  border: 0;
+  text-decoration: underline;
+}
+.rh-barriers label.ws-check {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+}
+.rh-barriers .ws-check input[type="checkbox"] {
+  width: auto;
+  min-height: 0;
+  margin: 3px 0;
+}

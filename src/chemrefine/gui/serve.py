@@ -211,6 +211,8 @@ def desktop_session(
                 app.extensions["desktop_tools"].shutdown(normal=normal and not browser)
             finally:
                 app.extensions["vendor_setup"].close()
+                app.extensions["campaign_jobs"].close()
+                app.extensions["mechanism_jobs"].close()
                 app.extensions["transfer_study"].close()
                 app.extensions["electronic_jobs"].close()
                 wasyncore.close_all(channels)

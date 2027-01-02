@@ -265,14 +265,21 @@ function guidedTutorials() {
       const term = this.lessonStep().control;
       const targets = [
         ...document.querySelectorAll(
-          "header button.theme-switch, #workspace button, #workspace [aria-label], #workspace summary, #workspace label, #workspace h2, #workspace h3, main button, main summary, main label, main h2, main h3",
+          "header button.theme-switch, #workspace button, #workspace [aria-label], #workspace summary, #workspace label, #workspace h2, #workspace h3, #workspace strong, main button, main summary, main label, main h2, main h3",
         ),
       ];
       // All targets are labels, never typed form values. A match only scrolls
       // and outlines an element. It cannot submit, select or toggle anything.
       const needle = normalize(term);
       const candidates = targets
-        .map((el) => [el, normalize(el.getAttribute("aria-label") || el.textContent)])
+        .map((el) => {
+          // Labels wrapping long option lists need only their visible caption.
+          const label =
+            el.tagName === "LABEL" && el.firstChild?.nodeType === 3
+              ? el.firstChild.textContent.trim()
+              : "";
+          return [el, normalize(el.getAttribute("aria-label") || label || el.textContent)];
+        })
         .filter(([, name]) => name.length <= 160 && name.includes(needle))
         .sort((a, b) => a[1].length - b[1].length);
       const match = this.lessonHere() ? candidates.find(([el]) => visible(el))?.[0] : null;
@@ -1702,6 +1709,604 @@ function lessonChapters() {
         ],
       ],
       "Restoring a draft must never be interpreted as confirmation to run a calculation.",
+    ],
+    [
+      "80",
+      "hub",
+      "Keep molecular evidence with a study",
+      "Local",
+      [
+        [
+          "Overview",
+          "Start in Overview. Choose a practice study or create a separate one with New study.",
+        ],
+        [
+          "Add from 3D builder",
+          "Check the current builder molecule, then add a copy. Select its entry under Molecules to limit the evidence list.",
+        ],
+        [
+          "Workspace or note",
+          "Choose Notebook entry. Enter a label and a short observation including its source, conditions and uncertainty.",
+        ],
+        [
+          "Add record",
+          "Check the target molecule before adding the observation. Find the saved entry and note its record ID.",
+        ],
+        [
+          "Draft and notes",
+          "Cite the record ID in a sentence. Choose Save edits and check the revision. Review project export shows what would leave the study.",
+        ],
+      ],
+      "Switch between the molecule and All records. Can you trace your claim back to its source and identify the saved revision?",
+    ],
+    [
+      "81",
+      "hub",
+      "Explore a Pareto front and active learning",
+      "Local",
+      [
+        [
+          "Discovery",
+          "Use a practice study. Open Discovery and inspect the metal, ligand, substituent and multiplicity choices.",
+        ],
+        [
+          "Illustration",
+          "Load the illustration to replace the practice design. Compare the observed barrier and selectivity on the teal Pareto front.",
+        ],
+        [
+          "Next experiments",
+          "Switch between expected improvement and highest uncertainty. Keep the objective and noise assumption fixed.",
+        ],
+        [
+          "Rank designs",
+          "Rank again. Compare the proposed rows, predicted means and uncertainties. Check which rows have a matching 3D structure.",
+        ],
+        [
+          "Clear illustration",
+          "Clear the example before using your own observations. Generate a fresh design and inspect its Input template.",
+        ],
+      ],
+      "Can you distinguish a measured tradeoff from a model estimate? A candidate label by itself has no calculable geometry.",
+    ],
+    [
+      "82",
+      "hub",
+      "Review a calculation batch and its dependencies",
+      "Tour",
+      [
+        [
+          "Experiments",
+          "Choose a practice study, then open Experiments. Check any existing stages and execution receipts first.",
+        ],
+        [
+          "Try water",
+          "Select the water seed. Choose one pose and a compatible multiplicity. Inspect the basis and time limit.",
+        ],
+        [
+          "Optimize before single-point energy",
+          "Enable optimization to introduce a dependency. Decide whether reuse of matching successful calculations is appropriate.",
+        ],
+        [
+          "Review local batch",
+          "Review method, basis, stage order and resource bounds. Stop at Dismiss. Running or resuming a batch requires a separate decision.",
+        ],
+        [
+          "Experiment graph",
+          "For an existing run, inspect the parent state, attempts and input identity. A flagged parent can block dependent work.",
+        ],
+      ],
+      "Explain which geometry a child stage needs and how you would check for interrupted or reused work before retrying.",
+    ],
+    [
+      "83",
+      "hub",
+      "Audit benchmark coverage and version drift",
+      "Local",
+      [
+        [
+          "Validation",
+          "Open Validation. Choose H₃ reference and inspect its observable, unit and provenance.",
+        ],
+        [
+          "Illustrative regression",
+          "Load the illustrative regression. Read the convergence and spin columns, including unknown observations.",
+        ],
+        [
+          "Baseline version",
+          "Check the baseline and tolerance. Match each method and version to the same reference cases.",
+        ],
+        [
+          "Compare versions",
+          "Compare MAE, RMSE and signed bias. Identify excluded rows and inspect the paired confidence intervals.",
+        ],
+        [
+          "Signed residuals by case",
+          "Change the tolerance and compare again. Identify a changed value that does or does not cross the new regression threshold.",
+        ],
+      ],
+      "Can you explain both the paired-case denominator and the sign of a residual? Report coverage alongside accuracy.",
+    ],
+    [
+      "84",
+      "hub",
+      "Review evidence locally and inspect optional sharing",
+      "Tour",
+      [
+        [
+          "Assistant",
+          "Select a practice study with evidence. Open Assistant and choose one or two records whose original calculations you can inspect.",
+        ],
+        [
+          "Review goal",
+          "Choose Check reliability or Compare calculations. Ask a focused question without private details. Leave optional external review off.",
+        ],
+        [
+          "Prepare review",
+          "Prepare the local checks. Match each cited record ID to its source and flag any missing evidence.",
+        ],
+        [
+          "Evidence note",
+          "Decide which claims belong in the manuscript. A separate Swarm plan can expose text outside the study. Stop before any import or dispatch.",
+        ],
+      ],
+      "Which statement is backed directly by a record and which needs another measurement? Never infer approval from a prepared review.",
+    ],
+    [
+      "85",
+      "hub",
+      "Compare activation barriers and assign a design",
+      "Evidence",
+      [
+        [
+          "Discovery",
+          "Open Discovery. Find Activation barriers. Check that competing channels start from one common reactant reference.",
+        ],
+        [
+          "Two-path example",
+          "Load the synthetic paths at 298.15 K. Compare the electronic ranking with the free-energy ranking and inspect how the barrier bounds overlap.",
+        ],
+        [
+          "Kinetic share",
+          "Compare the conditional kinetic shares with their worst-case ranges. State why this synthetic example cannot be assigned to a candidate.",
+        ],
+        [
+          "Use Results profile",
+          "For a real comparison choose an archived Gibbs profile or a network with original references. Match temperature, solvent, standard state and calculation settings.",
+        ],
+        [
+          "Review barriers",
+          "Check each source citation, mode, endpoint and convergence record. Verify that irreversible competition and equal prefactors are reasonable before reviewing.",
+        ],
+        [
+          "Assign to design",
+          "With a ranked design of your own, match the candidate and channel. Verify the source before assigning. Save study evidence can retain the checked profile separately.",
+        ],
+      ],
+      "What does an overlap in barrier bounds allow you to conclude? Distinguish a direct-channel estimate from full network selectivity.",
+    ],
+    [
+      "86",
+      "modeling",
+      "Draw in 2D and check a stereocenter in 3D",
+      "Local",
+      [
+        [
+          "Draw",
+          "Choose Draw and start a New drawing. Click the center of the sheet to place a carbon.",
+        ],
+        [
+          "Element",
+          "Choose fluorine and drag from the carbon into blank space. Repeat from the same carbon with chlorine and bromine. Leave all bonds single.",
+        ],
+        [
+          "Generate 3D",
+          "Generate the conformer. Verify that one H completes the central carbon. Compare the atom positions with the wedge or dash on the drawing.",
+        ],
+        [
+          "Stereochemistry",
+          "Read the assigned R or S label. Choose the other configuration and compare the updated drawing and stereochemical SMILES.",
+        ],
+        [
+          "Undo",
+          "Undo the change and confirm that the assignment returns. For a stereogenic double bond, inspect E and Z in the same section.",
+        ],
+      ],
+      "The two configurations have the same connectivity. Verify their labels from the 3D structures before transferring either one.",
+    ],
+    [
+      "87",
+      "modeling",
+      "Move atoms with live relaxation and restraints",
+      "Local",
+      [
+        [
+          "Edit",
+          "Load a finite, nonmetal molecule with explicit H and at least four connected atoms. Turn on Labels.",
+        ],
+        [
+          "Relax while dragging",
+          "Enable live relaxation. Drag an atom slightly and watch its neighbors respond. Hold Shift during a second drag to move in depth.",
+        ],
+        [
+          "Pick an atom by number",
+          "Choose two atoms for a distance. Set a nearby target. Repeat with three atoms for an angle or four for a signed dihedral.",
+        ],
+        [
+          "Set target",
+          "Use Set target after each selection. Check the ordered atom labels and the units of every restraint.",
+        ],
+        [
+          "Relax",
+          "Relax without a drag pin. Compare actual and target values and check the convergence message. Inspect Close contacts.",
+        ],
+      ],
+      "Which degree of freedom was fixed during the drag? Explain why a harmonic restraint may retain a nonzero residual.",
+    ],
+    [
+      "88",
+      "modeling",
+      "Find and enforce a symmetry operation",
+      "Local",
+      [
+        [
+          "Symmetry",
+          "Start with a nearly symmetric water molecule. Open Symmetry and set the tolerance to 0.05 Å.",
+        ],
+        [
+          "Find operations",
+          "Search for a mirror and a C2 rotation. Compare the plane normal or axis with the current geometry.",
+        ],
+        [
+          "Enforce",
+          "Enforce a C2 match that exchanges the two hydrogens. Check the O–H distances by picking each pair in turn.",
+        ],
+        [
+          "Find operations",
+          "Repeat the search at tighter tolerance. Check whether that same operation remains and inspect close contacts.",
+        ],
+      ],
+      "Can you verify the chosen operation independently? An incomplete search cannot rule out other symmetries.",
+    ],
+    [
+      "89",
+      "modeling",
+      "Inspect a crystal and periodic contacts",
+      "Evidence",
+      [
+        [
+          "Cell",
+          "Open Cell with a full-occupancy CIF 1.x structure. Start with one repeat in each direction.",
+        ],
+        [
+          "Import CIF",
+          "Import the file. Check the site count, lattice vectors and red, green and blue cell edges against the source.",
+        ],
+        [
+          "Close contacts",
+          "Compare the minimum-image contact distance with the direct Cartesian measurement between picked sites. Identify any close periodic copies.",
+        ],
+        [
+          "Rebuild from original CIF",
+          "Change one repeat to two and rebuild from the original file. Verify the corresponding cell vector and doubled site count.",
+        ],
+        [
+          "Export cell",
+          "Inspect the expanded CIF export settings. The resulting P1 file lists sites explicitly and omits bond and charge assignments.",
+        ],
+      ],
+      "Can you explain a short contact between two sites that look far apart in the displayed cell?",
+    ],
+    [
+      "90",
+      "modeling",
+      "Place explicit solvent and render a molecular animation",
+      "Local",
+      [
+        [
+          "Solvent",
+          "Start with a small finite molecule. Choose water, a small count, a placement seed and a shell width.",
+        ],
+        [
+          "Place solvent",
+          "Add the solvent and inspect Close contacts. Undo, repeat with the same seed, then try a different seed.",
+        ],
+        [
+          "Export",
+          "Open Export and choose a ray-traced PNG. Check the camera direction and the image dimensions.",
+        ],
+        [
+          "Export format",
+          "Choose Turntable GIF for rigid rotation or select four consecutive atoms around an open-chain single bond for a torsion GIF.",
+        ],
+        [
+          "Existing local folder",
+          "Review the destination before saving. For a saved file, verify its JSON geometry and record any omitted guides in the figure caption.",
+        ],
+      ],
+      "Distinguish the packed starting cluster from an equilibrated solvent ensemble, and the rigid animation from a dynamics trajectory.",
+    ],
+    [
+      "91",
+      "bonding",
+      "Compare activation strain with a pinned reference",
+      "Local",
+      [
+        [
+          "Tables & comparisons",
+          "Choose Activation strain. Load the synthetic example and identify the fixed, relaxed fragment references.",
+        ],
+        [
+          "Pin reference",
+          "Pin the table. In the current input change only the AB energy at coordinate 4 from −149.978 to −149.977 hartree, using an ASCII minus sign.",
+        ],
+        [
+          "Analyze table",
+          "Analyze again and select Total in Plot. Compare coordinate 4 with its matching reference label.",
+        ],
+        [
+          "Values",
+          "Check that the change is about +0.628 kcal/mol and the strain terms are unchanged. Check for unmatched labels before comparing other files.",
+        ],
+      ],
+      "A sampled maximum identifies a point to investigate. What additional evidence would establish a saddle?",
+    ],
+    [
+      "92",
+      "bonding",
+      "Trace orbital interactions and decomposition terms",
+      "Local",
+      [
+        [
+          "Tables & comparisons",
+          "Open Tables & comparisons. Choose Energy decomposition and load the example. Check signs and whether dispersion has already been included.",
+        ],
+        [
+          "Values",
+          "Compare the signed component sum with the reported interaction. Inspect the residual at the compressed geometry.",
+        ],
+        [
+          "Analysis",
+          "Switch to ETS-NOCV channels. Compare the eigenvalue magnitudes with the signed orbital contributions. Check which channels were included.",
+        ],
+        [
+          "Analysis",
+          "Switch to NBO donor–acceptor. Find the largest reported E(2), identify the donor and acceptor and check the units of the gap.",
+        ],
+        [
+          "Add findings",
+          "Review the example provenance before adding any findings to a practice report.",
+        ],
+      ],
+      "Can you distinguish a decomposition term, a deformation pair and a perturbative stabilization? None alone gives a bond dissociation energy.",
+    ],
+    [
+      "93",
+      "bonding",
+      "Check topology, reactivity and multireference diagnostics",
+      "Local",
+      [
+        [
+          "Tables & comparisons",
+          "Select QTAIM critical points. Inspect the signs of three ordered Hessian eigenvalues and verify their sum against the Laplacian.",
+        ],
+        [
+          "Analysis",
+          "Choose Condensed Fukui indices. Match all atoms across the three charge states. Check both sums and the dual descriptor.",
+        ],
+        [
+          "Analysis",
+          "Switch to Multireference occupations. Find the spatial orbitals furthest from zero and two and note the included orbital range.",
+        ],
+        [
+          "Analysis",
+          "Choose T1 and D1. Compare the saddle with its endpoints, keeping the reference and frozen-core convention fixed.",
+        ],
+      ],
+      "Which observations warrant a higher-level check? Neither supplied critical points nor diagnostic thresholds alone establish chemical accuracy.",
+    ],
+    [
+      "94",
+      "bonding",
+      "Read NCI, IGMH and localization fields",
+      "Local",
+      [
+        [
+          "3D fields",
+          "Open 3D fields. Choose NCI and load the Gaussian pair demo. Identify the density source and sampled grid.",
+        ],
+        [
+          "Isovalue",
+          "Change the isovalue slightly. Compare the rotated surface with the signed-density interaction plot.",
+        ],
+        [
+          "XY slice",
+          "Switch to XY slice and scan neighboring planes. Record the color limit before comparing views.",
+        ],
+        [
+          "Field",
+          "Inspect IGMH inputs. Derivation needs two matching Hirshfeld-partitioned fragment densities. Review the different inputs for ELF and LOL.",
+        ],
+        [
+          "Field",
+          "For an ETS-NOCV deformation cube, check the channel identity and sign convention before interpreting integrated gain and loss.",
+        ],
+      ],
+      "Can you identify which quantity sets the surface and which sets its color? Small features require grid and box convergence checks.",
+    ],
+    [
+      "95",
+      "mechanisms",
+      "Map an elementary step and preview ammonia inversion",
+      "Local",
+      [
+        [
+          "Ammonia inversion",
+          "In a practice draft select ammonia inversion. Check the neutral singlet and the repeated hydrogen rows in both endpoints.",
+        ],
+        [
+          "Auto-map",
+          "Inspect the proposed atom correspondence. Equivalent hydrogens can give competing matches.",
+        ],
+        [
+          "Product row for each reactant atom",
+          "Enter 1 2 3 4 for the supplied ordered example, then choose Preview map.",
+        ],
+        [
+          "Play",
+          "Play the interpolated geometry. Check that nitrogen crosses the plane of the three hydrogens and each hydrogen retains its identity.",
+        ],
+      ],
+      "An interpolation can reveal a bad atom map. What evidence would be needed to turn this preview into a calculated reaction path?",
+    ],
+    [
+      "96",
+      "mechanisms",
+      "Choose a saddle or intermediate search",
+      "Engine",
+      [
+        [
+          "Algorithm",
+          "Compare climbing NEB with growing string. For the ammonia example keep five images and inspect the HF basis.",
+        ],
+        [
+          "Waypoint or TS seed",
+          "Inspect how a waypoint follows reactant atom order. Direct TS refinement starts from a saddle guess. Intermediate tests a candidate minimum.",
+        ],
+        [
+          "Preview map",
+          "Return to climbing NEB and review the ordered endpoints. Leave Second spin off for this practice setup.",
+        ],
+        [
+          "Review local search",
+          "Review the basis count, engine version and limits. Stop at Dismiss. No launch is needed to complete the review.",
+        ],
+      ],
+      "How would you test whether a distinct minimum connects to both endpoints? Each adjacent step needs its own search.",
+    ],
+    [
+      "97",
+      "mechanisms",
+      "Validate an IRC and compare competing saddles",
+      "Evidence",
+      [
+        [
+          "Recent searches",
+          "Reopen a completed saddle search from this window. Record the ordered endpoints, charge, spin, method and basis.",
+        ],
+        [
+          "Lowest vibration",
+          "Inspect the lowest mode. Verify one significant imaginary frequency with the intended motion and check both endpoint frequency sets.",
+        ],
+        [
+          "Stationary point checks",
+          "Trace both IRC branches. Confirm each maps to a different optimized reference, then review gradients and spin diagnostics.",
+        ],
+        [
+          "Competing searches",
+          "Compare matched runs. Similar saddle geometries can indicate duplicate pathways. For a second-spin screen inspect clean sign-changing gaps.",
+        ],
+        [
+          "Add diagram",
+          "Check the reactant zero and energy convention before adding the electronic diagram to a practice report.",
+        ],
+      ],
+      "A vertical gap bracket suggests a possible crossing. Which thermodynamic and nonadiabatic information is still missing?",
+    ],
+    [
+      "98",
+      "dynamics",
+      "Simulate concentrations, selectivity and uncertainty",
+      "Local",
+      [
+        [
+          "Concentrations",
+          "Open the example closed batch. Read the initial concentrations and follow each reactant through the intermediate to the product channels.",
+        ],
+        [
+          "Solve trajectories",
+          "Solve the example and compare the times of maximum intermediate concentration and product formation. Check for conservation and integration warnings.",
+        ],
+        [
+          "Observation frame",
+          "Move the time slider and switch between Light and Heavy. Compare the total product ratio with the isotope factor for the selected step.",
+        ],
+        [
+          "Pressure order",
+          "Inspect the temperature and pressure grid. Set extra pressure order to zero, solve again and compare rows at the same temperature.",
+        ],
+        [
+          "Barrier σ",
+          "Change the barrier uncertainty and solve again. Compare the light and heavy trajectories and the spread from sampled barriers.",
+        ],
+      ],
+      "Can you explain why the final product fraction depends on observation time? A sensitivity scan is conditional on the supplied rate model.",
+    ],
+    [
+      "99",
+      "dynamics",
+      "Trace energetic span around a catalytic cycle",
+      "Local",
+      [
+        [
+          "Energetic span",
+          "Choose Energetic span. Read each ordered row as one intermediate and its following saddle. Keep a common free-energy reference.",
+        ],
+        [
+          "Analyze cycle",
+          "Check the net reaction free energy and run the analysis. Identify the turnover-determining transition state and intermediate.",
+        ],
+        [
+          "Intermediate | G",
+          "Inspect the pair contributions and compare the dominant span with the largest adjacent barrier. Change one saddle and analyze again.",
+        ],
+      ],
+      "The cycle can cross its starting point between the determining states. How does the net reaction free energy enter that comparison?",
+    ],
+    [
+      "100",
+      "dynamics",
+      "Combine conformers with qRRHO corrections",
+      "Local",
+      [
+        [
+          "Ensembles",
+          "Open Ensembles and compare conformer energies, degeneracies and positive vibrational mode counts. Check that vibrational terms have not already been added.",
+        ],
+        [
+          "Calculate ensemble",
+          "Calculate the ensemble. Identify the most populated conformer and check that all Boltzmann weights sum to one within display precision.",
+        ],
+        [
+          "qRRHO cutoff",
+          "Change the low-frequency cutoff. Recalculate and compare the free-energy lowering and population shifts with the first result.",
+        ],
+      ],
+      "Can you distinguish degeneracy from a duplicate conformer? Check the input energy reference before attributing a population shift to entropy.",
+    ],
+    [
+      "101",
+      "dynamics",
+      "Estimate a kinetic isotope effect",
+      "Local",
+      [
+        [
+          "Isotope effect",
+          "Choose Isotope effect. Match light and heavy spectra for the same reactant and saddle. Each transition state needs one negative mode.",
+        ],
+        [
+          "Estimate isotope effect",
+          "Estimate the light-to-heavy rate ratio. Check the sign of the heavy-minus-light activation free-energy difference.",
+        ],
+        [
+          "Temperature",
+          "Keep any external correction fixed and repeat at a second temperature. Compare the harmonic and low-frequency contributions.",
+        ],
+        [
+          "Concentrations",
+          "In Concentrations, distinguish the isotope dependence of a single step from a network’s apparent product ratio.",
+        ],
+      ],
+      "Which terms came from vibrations and which were supplied separately? A transition-state estimate alone cannot establish tunneling.",
     ],
   ];
 }
